@@ -1,0 +1,24 @@
+[package]
+name = "burn-itransformer"
+version = "0.1.0"
+edition = "2021"
+authors = ["eris contributors"]
+description = "iTransformer (Inverted Transformer) implementation for Burn - multivariate time series forecasting"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yourusername/eris"
+keywords = ["burn", "transformer", "time-series", "forecasting", "deep-learning"]
+categories = ["science", "machine-learning"]
+
+[dependencies]
+burn = { version = "0.20", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+burn = { version = "0.20", features = ["std", "train", "autodiff"] }
+
+[features]
+default = ["cpu"]
+cpu = ["burn/ndarray"]
+wgpu = ["burn/wgpu"]
+cuda = ["burn/cuda"]
+autodiff = ["burn/autodiff"]

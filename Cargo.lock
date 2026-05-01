@@ -754,6 +754,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "burn-itransformer"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "serde",
+]
+
+[[package]]
 name = "burn-ndarray"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
