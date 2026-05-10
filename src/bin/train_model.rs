@@ -699,7 +699,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         Box::new(|features| {
             // Importance is features.mean_dim(1) normalized to [0,1]
             // For simplicity: use tanh(mean) * 0.5 + 0.5
-            let shape = features.shape().dims[0];
+            let shape = features.shape()[0];
             let mean = features.mean_dim(1).reshape([shape, 1]);
             mean.tanh() * 0.5 + 0.5
         });

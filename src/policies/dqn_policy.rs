@@ -991,12 +991,12 @@ mod tests {
         // Test with Features state
         let state = State::Features(vec![1.0; 15]);
         let tensor: Tensor<TestBackend, 2> = state_to_tensor(&state, 15, &device);
-        assert_eq!(tensor.shape().dims, [1, 15]);
+        assert_eq!(tensor.dims(), [1, 15]);
 
         // Test with Empty state
         let empty_state = State::Empty;
         let empty_tensor: Tensor<TestBackend, 2> = state_to_tensor(&empty_state, 15, &device);
-        assert_eq!(empty_tensor.shape().dims, [1, 15]);
+        assert_eq!(empty_tensor.dims(), [1, 15]);
     }
 
     #[test]
@@ -1006,12 +1006,12 @@ mod tests {
         // Test with batch of states
         let states = vec![vec![1.0; 10], vec![2.0; 10], vec![3.0; 10]];
         let tensor: Tensor<TestBackend, 2> = states_to_tensor(&states, &device);
-        assert_eq!(tensor.shape().dims, [3, 10]);
+        assert_eq!(tensor.dims(), [3, 10]);
 
         // Test with empty batch
         let empty: Vec<Vec<f32>> = vec![];
         let empty_tensor: Tensor<TestBackend, 2> = states_to_tensor(&empty, &device);
-        assert_eq!(empty_tensor.shape().dims, [0, 0]);
+        assert_eq!(empty_tensor.dims(), [0, 0]);
     }
 
     #[test]

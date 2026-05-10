@@ -642,7 +642,7 @@ mod tests {
         let state = State::Features(vec![1.0; 32]);
         let tensor = state_to_tensor::<TestBackend>(&state, config.state_dim, &device);
 
-        assert_eq!(tensor.shape().dims, [1, 32]);
+        assert_eq!(tensor.dims(), [1, 32]);
     }
 
     #[test]

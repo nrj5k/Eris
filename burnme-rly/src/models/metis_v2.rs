@@ -267,7 +267,7 @@ where
     ///
     /// Joint loss = dqn_loss + bandit_loss_weight * bandit_loss
     pub fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
-        let batch_size = batch.states.shape().dims[0];
+        let batch_size = batch.states.shape()[0];
 
         // 1. Forward through model_a (bandit) for features
         let features = self.model.forward_a(batch.states.clone());

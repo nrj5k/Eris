@@ -433,7 +433,7 @@ mod tests {
 
         let input = Tensor::zeros([2, 8], &device);
         let output = compose.forward(input);
-        assert_eq!(output.shape().dims, [2, 4]);
+        assert_eq!(output.dims(), [2, 4]);
     }
 
     #[test]
@@ -445,7 +445,7 @@ mod tests {
 
         let input = Tensor::zeros([2, 8], &device);
         let features = compose.forward_a(input);
-        assert_eq!(features.shape().dims, [2, 16]);
+        assert_eq!(features.dims(), [2, 16]);
     }
 
     #[test]
@@ -457,7 +457,7 @@ mod tests {
 
         let input = Tensor::zeros([2, 8], &device);
         let output = compose.forward(input);
-        assert_eq!(output.shape().dims, [2, 3]);
+        assert_eq!(output.dims(), [2, 3]);
     }
 
     #[test]
@@ -470,8 +470,8 @@ mod tests {
         let input = Tensor::zeros([2, 8], &device);
         let pred_a = compose.forward_a(input.clone());
         let pred_b = compose.forward_b(input);
-        assert_eq!(pred_a.shape().dims, [2, 6]);
-        assert_eq!(pred_b.shape().dims, [2, 4]);
+        assert_eq!(pred_a.dims(), [2, 6]);
+        assert_eq!(pred_b.dims(), [2, 4]);
     }
 
     #[test]

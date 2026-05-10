@@ -32,7 +32,7 @@ fn test_qnetwork_forward() {
     let output = qnetwork.forward(input);
 
     // Output: [batch_size=1, action_dim=10]
-    assert_eq!(output.shape().dims, [1, 10]);
+    assert_eq!(output.dims(), [1, 10]);
 
     // Check values are finite
     let values: Vec<f32> = output
@@ -56,10 +56,10 @@ fn test_contextual_bandit_forward() {
     let (features, importance) = bandit.forward(input);
 
     // Features: [batch_size=1, feature_dim=20]
-    assert_eq!(features.shape().dims, [1, 20]);
+    assert_eq!(features.dims(), [1, 20]);
 
     // Importance: [batch_size=1, 1]
-    assert_eq!(importance.shape().dims, [1, 1]);
+    assert_eq!(importance.dims(), [1, 1]);
 
     // Importance should be in [0, 1] (sigmoid)
     let importance_vec: Vec<f32> = importance
@@ -86,9 +86,9 @@ fn test_combined_model_forward() {
     let (features, importance, q_values) = combined.forward(input);
 
     // Check shapes
-    assert_eq!(features.shape().dims, [1, 20]);
-    assert_eq!(importance.shape().dims, [1, 1]);
-    assert_eq!(q_values.shape().dims, [1, 10]);
+    assert_eq!(features.dims(), [1, 20]);
+    assert_eq!(importance.dims(), [1, 1]);
+    assert_eq!(q_values.dims(), [1, 10]);
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn test_qnetwork_batch_processing() {
     let output = qnetwork.forward(input);
 
     // Output: [batch_size=3, action_dim=10]
-    assert_eq!(output.shape().dims, [3, 10]);
+    assert_eq!(output.dims(), [3, 10]);
 }
 
 #[test]
@@ -163,8 +163,8 @@ fn test_bandit_batch_processing() {
     let input = Tensor::<Backend, 2>::zeros([4, 10], &device);
     let (features, importance) = bandit.forward(input);
 
-    assert_eq!(features.shape().dims, [4, 20]);
-    assert_eq!(importance.shape().dims, [4, 1]);
+    assert_eq!(features.dims(), [4, 20]);
+    assert_eq!(importance.dims(), [4, 1]);
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn test_combined_model_batch_processing() {
     let input = Tensor::<Backend, 2>::zeros([5, 10], &device);
     let (features, importance, q_values) = combined.forward(input);
 
-    assert_eq!(features.shape().dims, [5, 20]);
-    assert_eq!(importance.shape().dims, [5, 1]);
-    assert_eq!(q_values.shape().dims, [5, 10]);
+    assert_eq!(features.dims(), [5, 20]);
+    assert_eq!(importance.dims(), [5, 1]);
+    assert_eq!(q_values.dims(), [5, 10]);
 }

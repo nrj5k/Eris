@@ -1,3 +1,9 @@
+#![deprecated(
+    since = "0.1.0",
+    note = "burn-itransformer is experimental and not currently integrated into eris. \
+            It may be removed or significantly changed in future versions."
+)]
+
 //! burn-itransformer
 //!
 //! iTransformer (Inverted Transformer) implementation for the Burn deep learning framework.

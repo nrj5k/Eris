@@ -134,9 +134,9 @@ impl<B: Backend> Checkpointable<B> for ContextualBandit<B> {
     fn checkpoint_metadata(&self) -> CheckpointMetadata {
         // Get dimensions from the FC layer weights
         // fc1.weight shape: [hidden_dim, state_dim]
-        let state_dim = self.fc1.weight.shape().dims[1];
+        let state_dim = self.fc1.weight.shape()[1];
         // feature_head.weight shape: [feature_dim, hidden_dim * 2]
-        let feature_dim = self.feature_head.weight.shape().dims[0];
+        let feature_dim = self.feature_head.weight.shape()[0];
 
         CheckpointMetadata::new_with_dims(
             "ContextualBandit".to_string(),

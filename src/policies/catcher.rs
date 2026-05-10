@@ -407,7 +407,7 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let target_q_1d: Tensor<B, 1> = target_q.squeeze();
 
         // y = r + (1 - done) * gamma * Q'(s', a')
-        let ones = Tensor::<B, 1>::ones([rewards.shape().dims[0]], &self.device);
+        let ones = Tensor::<B, 1>::ones([rewards.shape()[0]], &self.device);
         let not_dones = ones - dones;
         let target = rewards
             + not_dones * target_q_1d * Tensor::from_floats([self.gamma as f64], &self.device);
@@ -1252,7 +1252,7 @@ mod tests {
         let state = Tensor::zeros([1, 128], &device);
         let action = actor.forward(state);
 
-        assert_eq!(action.shape().dims, [1, 1]);
+        assert_eq!(action.dims(), [1, 1]);
 
         // Should be in [-1, 1] due to tanh
         let val: f32 = action
@@ -1275,7 +1275,7 @@ mod tests {
 
         let q_value = critic.forward(state, action);
 
-        assert_eq!(q_value.shape().dims, [1, 1]);
+        assert_eq!(q_value.dims(), [1, 1]);
 
         // Q-value should be a finite scalar
         let val: f32 = q_value
@@ -1357,17 +1357,17 @@ mod tests {
         // Test Raw state conversion
         let raw_state = State::Raw(vec![1.0; 100]); // Shorter than 128
         let tensor = state_to_tensor::<NdArray>(&raw_state, &device);
-        assert_eq!(tensor.shape().dims, [1, 128]);
+        assert_eq!(tensor.dims(), [1, 128]);
 
         // Test Features state conversion
         let feat_state = State::Features(vec![0.5; 200]); // Longer than 128
         let tensor = state_to_tensor::<NdArray>(&feat_state, &device);
-        assert_eq!(tensor.shape().dims, [1, 128]);
+        assert_eq!(tensor.dims(), [1, 128]);
 
         // Test Empty state
         let empty_state = State::Empty;
         let tensor = state_to_tensor::<NdArray>(&empty_state, &device);
-        assert_eq!(tensor.shape().dims, [1, 128]);
+        assert_eq!(tensor.dims(), [1, 128]);
     }
 
     #[test]

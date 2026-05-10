@@ -73,12 +73,12 @@ use burn::tensor::{Int, Tensor, TensorData};
 /// // Features variant
 /// let state = State::Features(vec![1.0, 0.5, 0.8]);
 /// let tensor = state_to_tensor(&state, 3, &device);
-/// assert_eq!(tensor.shape().dims, [1, 3]);
+/// assert_eq!(tensor.dims(), [1, 3]);
 ///
 /// // Empty variant returns zeros
 /// let empty = State::Empty;
 /// let empty_tensor = state_to_tensor(&empty, 10, &device);
-/// assert_eq!(empty_tensor.shape().dims, [1, 10]);
+/// assert_eq!(empty_tensor.dims(), [1, 10]);
 /// ```
 pub fn state_to_tensor<B: Backend>(
     state: &State,
@@ -130,15 +130,14 @@ pub fn state_to_tensor<B: Backend>(
 /// let states = vec![
 ///     vec![1.0, 2.0, 3.0],
 ///     vec![4.0, 5.0, 0.6],
-///     vec![7.0, 8.0, 9.0],
 /// ];
 /// let tensor = states_to_tensor(&states, &device);
-/// assert_eq!(tensor.shape().dims, [3, 3]);
+/// assert_eq!(tensor.dims(), [3, 3]);
 ///
 /// // Empty batch
 /// let empty: Vec<Vec<f32>> = vec![];
 /// let empty_tensor = states_to_tensor(&empty, &device);
-/// assert_eq!(empty_tensor.shape().dims[0], 0);
+/// assert_eq!(empty_tensor.dims()[0], 0);
 /// ```
 pub fn states_to_tensor<B: Backend>(states: &[Vec<f32>], device: &B::Device) -> Tensor<B, 2> {
     if states.is_empty() {
@@ -212,9 +211,9 @@ pub fn states_to_tensor<B: Backend>(states: &[Vec<f32>], device: &B::Device) -> 
 /// let (states, actions, rewards, next_states, dones) =
 ///     batch_to_tensors::<NdArray>(&batch, 2, &device);
 ///
-/// assert_eq!(states.shape().dims, [2, 2]);
-/// assert_eq!(actions.shape().dims, [2, 1]);
-/// assert_eq!(rewards.shape().dims, [2, 1]);
+/// assert_eq!(states.dims(), [2, 2]);
+/// assert_eq!(actions.dims(), [2, 1]);
+/// assert_eq!(rewards.dims(), [2, 1]);
 /// ```
 pub fn batch_to_tensors<B: Backend>(
     batch: &[Transition],
@@ -308,7 +307,7 @@ mod tests {
         let state = State::Features(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
         let tensor = state_to_tensor::<TestBackend>(&state, 5, &device);
 
-        assert_eq!(tensor.shape().dims, [1, 5]);
+        assert_eq!(tensor.dims(), [1, 5]);
 
         let values: Vec<f32> = tensor
             .into_data()
@@ -324,7 +323,7 @@ mod tests {
         let state = State::Raw(vec![1.5, 2.5, 3.5]);
         let tensor = state_to_tensor::<TestBackend>(&state, 3, &device);
 
-        assert_eq!(tensor.shape().dims, [1, 3]);
+        assert_eq!(tensor.dims(), [1, 3]);
 
         let values: Vec<f32> = tensor
             .into_data()
@@ -343,7 +342,7 @@ mod tests {
         let state = State::Empty;
         let tensor = state_to_tensor::<TestBackend>(&state, 10, &device);
 
-        assert_eq!(tensor.shape().dims, [1, 10]);
+        assert_eq!(tensor.dims(), [1, 10]);
 
         let values: Vec<f32> = tensor
             .into_data()
@@ -363,7 +362,7 @@ mod tests {
         ];
         let tensor = states_to_tensor::<TestBackend>(&states, &device);
 
-        assert_eq!(tensor.shape().dims, [3, 3]);
+        assert_eq!(tensor.dims(), [3, 3]);
 
         let values: Vec<f32> = tensor
             .into_data()
@@ -379,7 +378,7 @@ mod tests {
         let states: Vec<Vec<f32>> = vec![];
         let tensor = states_to_tensor::<TestBackend>(&states, &device);
 
-        assert_eq!(tensor.shape().dims, [0, 0]);
+        assert_eq!(tensor.dims(), [0, 0]);
     }
 
     #[test]
@@ -388,7 +387,7 @@ mod tests {
         let states = vec![vec![1.0, 2.0]];
         let tensor = states_to_tensor::<TestBackend>(&states, &device);
 
-        assert_eq!(tensor.shape().dims, [1, 2]);
+        assert_eq!(tensor.dims(), [1, 2]);
 
         let values: Vec<f32> = tensor
             .into_data()
@@ -421,11 +420,11 @@ mod tests {
         let (states, actions, rewards, next_states, dones) =
             batch_to_tensors::<TestBackend>(&batch, 2, &device);
 
-        assert_eq!(states.shape().dims, [2, 2]);
-        assert_eq!(actions.shape().dims, [2, 1]);
-        assert_eq!(rewards.shape().dims, [2, 1]);
-        assert_eq!(next_states.shape().dims, [2, 2]);
-        assert_eq!(dones.shape().dims, [2, 1]);
+        assert_eq!(states.dims(), [2, 2]);
+        assert_eq!(actions.dims(), [2, 1]);
+        assert_eq!(rewards.dims(), [2, 1]);
+        assert_eq!(next_states.dims(), [2, 2]);
+        assert_eq!(dones.dims(), [2, 1]);
 
         // Verify state values
         let state_values: Vec<f32> = states
@@ -476,7 +475,7 @@ mod tests {
         let (states, actions, rewards, next_states, dones) =
             batch_to_tensors::<TestBackend>(&batch, 1, &device);
 
-        assert_eq!(states.shape().dims, [1, 1]);
+        assert_eq!(states.dims(), [1, 1]);
 
         // Continuous actions should use fallback index 0
         let action_values: Vec<i32> = actions
@@ -495,11 +494,11 @@ mod tests {
         let (states, actions, rewards, next_states, dones) =
             batch_to_tensors::<TestBackend>(&batch, 10, &device);
 
-        assert_eq!(states.shape().dims, [0, 10]);
-        assert_eq!(actions.shape().dims, [0, 1]);
-        assert_eq!(rewards.shape().dims, [0, 1]);
-        assert_eq!(next_states.shape().dims, [0, 10]);
-        assert_eq!(dones.shape().dims, [0, 1]);
+        assert_eq!(states.dims(), [0, 10]);
+        assert_eq!(actions.dims(), [0, 1]);
+        assert_eq!(rewards.dims(), [0, 1]);
+        assert_eq!(next_states.dims(), [0, 10]);
+        assert_eq!(dones.dims(), [0, 1]);
     }
 
     #[test]
@@ -589,11 +588,11 @@ mod tests {
         let (states, actions, rewards, next_states, dones) =
             batch_to_tensors::<TestBackend>(&batch, 2, &device);
 
-        assert_eq!(states.shape().dims, [2, 2]);
-        assert_eq!(actions.shape().dims, [2, 1]);
-        assert_eq!(rewards.shape().dims, [2, 1]);
-        assert_eq!(next_states.shape().dims, [2, 2]);
-        assert_eq!(dones.shape().dims, [2, 1]);
+        assert_eq!(states.dims(), [2, 2]);
+        assert_eq!(actions.dims(), [2, 1]);
+        assert_eq!(rewards.dims(), [2, 1]);
+        assert_eq!(next_states.dims(), [2, 2]);
+        assert_eq!(dones.dims(), [2, 1]);
 
         // First state is Features, should retain values
         let state_values: Vec<f32> = states

@@ -74,7 +74,7 @@ pub fn epsilon_greedy_select<B: AutodiffBackend>(
     epsilon: f32,
     device: &B::Device,
 ) -> Vec<usize> {
-    let batch_size = q_values.shape().dims[0];
+    let batch_size = q_values.shape()[0];
 
     // Generate random actions for exploration [batch_size]
     let random_float = Tensor::<B, 1>::random(

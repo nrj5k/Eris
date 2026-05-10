@@ -275,7 +275,7 @@ impl<B: Backend> TensorRingBuffer<B> {
         dones: Tensor<B, 1>,
         start_idx: usize,
     ) {
-        let batch_size = states.shape().dims[0];
+        let batch_size = states.shape()[0];
 
         // Build new tensors by concatenating: before + batch + after
         let before_count = start_idx;

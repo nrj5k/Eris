@@ -249,7 +249,7 @@ pub fn compute_double_dqn_loss<B: AutodiffBackend>(
     gamma: f32,
 ) -> Tensor<B, 1> {
     let device = q_values.device();
-    let batch_size = rewards.shape().dims[0];
+    let batch_size = rewards.shape()[0];
 
     // Gather Q-values for taken actions
     let current_q = q_values.gather(1, actions.clone());

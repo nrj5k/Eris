@@ -185,12 +185,12 @@ pub struct TensorTransitionBatch<B: Backend> {
 impl<B: Backend> TensorTransitionBatch<B> {
     /// Get batch size
     pub fn batch_size(&self) -> usize {
-        self.states.shape().dims[0]
+        self.states.shape()[0]
     }
 
     /// Get state dimension
     pub fn state_dim(&self) -> usize {
-        self.states.shape().dims[1]
+        self.states.shape()[1]
     }
 
     /// Convert a batch of CPU transitions to GPU tensors.
@@ -1318,12 +1318,12 @@ pub struct GpuTransitionBatch<B: Backend> {
 impl<B: Backend> GpuTransitionBatch<B> {
     /// Get batch size
     pub fn batch_size(&self) -> usize {
-        self.states.shape().dims[0]
+        self.states.shape()[0]
     }
 
     /// Get state dimension
     pub fn state_dim(&self) -> usize {
-        self.states.shape().dims[1]
+        self.states.shape()[1]
     }
 }
 
@@ -1409,18 +1409,18 @@ impl<B: Backend> GpuRingBuffer<B> {
     ) {
         // Validate shapes
         assert_eq!(
-            state.shape().dims::<2>(),
+            state.dims(),
             [1, self.state_dim],
             "State tensor shape must be [1, {}], got {:?}",
             self.state_dim,
-            state.shape().dims::<2>()
+            state.dims()
         );
         assert_eq!(
-            next_state.shape().dims::<2>(),
+            next_state.dims(),
             [1, self.state_dim],
             "Next state tensor shape must be [1, {}], got {:?}",
             self.state_dim,
-            next_state.shape().dims::<2>()
+            next_state.dims()
         );
 
         // Lazy allocation on first push
@@ -2081,11 +2081,11 @@ mod tests {
         assert_eq!(batch.state_dim(), 2);
 
         // Verify shapes
-        assert_eq!(batch.states.shape().dims, [3, 2]);
-        assert_eq!(batch.actions.shape().dims, [3, 1]);
-        assert_eq!(batch.rewards.shape().dims, [3, 1]);
-        assert_eq!(batch.next_states.shape().dims, [3, 2]);
-        assert_eq!(batch.dones.shape().dims, [3, 1]);
+        assert_eq!(batch.states.dims(), [3, 2]);
+        assert_eq!(batch.actions.dims(), [3, 1]);
+        assert_eq!(batch.rewards.dims(), [3, 1]);
+        assert_eq!(batch.next_states.dims(), [3, 2]);
+        assert_eq!(batch.dones.dims(), [3, 1]);
 
         // Verify values
         let states_data: Vec<f32> = batch
@@ -2210,8 +2210,8 @@ mod tests {
 
             assert_eq!(batch.batch_size(), 32);
             assert_eq!(batch.state_dim(), 8);
-            assert_eq!(batch.states.shape().dims, [32, 8]);
-            assert_eq!(batch.actions.shape().dims, [32, 1]);
+            assert_eq!(batch.states.dims(), [32, 8]);
+            assert_eq!(batch.actions.dims(), [32, 1]);
         } else {
             panic!("Should have sampled batch");
         }
@@ -2245,14 +2245,14 @@ mod tests {
         );
 
         // Verify actions shape is rank-2 [batch_size, 1]
-        assert_eq!(actions.shape().dims, [4, 1]);
+        assert_eq!(actions.dims(), [4, 1]);
 
         // Use gather operation to extract Q(s, a) values
         // gather(dim=1, indices=actions) extracts values along dimension 1
         let gathered = q_values.gather(1, actions);
 
         // Verify output shape is [batch_size, 1]
-        assert_eq!(gathered.shape().dims, [4, 1]);
+        assert_eq!(gathered.dims(), [4, 1]);
 
         // Verify gathered values match expected Q(s, a) values
         // Expected: [Q(s0,a1)=2, Q(s1,a2)=6, Q(s2,a0)=7, Q(s3,a1)=11]
@@ -2302,7 +2302,7 @@ mod tests {
             TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 2, &device);
 
         // Verify actions tensor shape
-        assert_eq!(batch.actions.shape().dims, [3, 1]);
+        assert_eq!(batch.actions.dims(), [3, 1]);
 
         // Create Q-values for each sample [batch_size, num_actions]
         // Assuming 3 possible actions
@@ -2320,7 +2320,7 @@ mod tests {
         let gathered = q_values.gather(1, batch.actions.clone());
 
         // Verify shape
-        assert_eq!(gathered.shape().dims, [3, 1]);
+        assert_eq!(gathered.dims(), [3, 1]);
 
         // Verify values match expected Q(s, a)
         // Actions: [0, 2, 1] -> Expected: [Q(s0,0)=1, Q(s1,2)=6, Q(s2,1)=8]
@@ -2753,11 +2753,11 @@ mod tests {
         assert_eq!(batch.state_dim(), 4); // state_dim
 
         // Verify tensor shapes
-        assert_eq!(batch.states.shape().dims, [32, 4]);
-        assert_eq!(batch.actions.shape().dims, [32]);
-        assert_eq!(batch.rewards.shape().dims, [32]);
-        assert_eq!(batch.next_states.shape().dims, [32, 4]);
-        assert_eq!(batch.dones.shape().dims, [32]);
+        assert_eq!(batch.states.dims(), [32, 4]);
+        assert_eq!(batch.actions.dims(), [32]);
+        assert_eq!(batch.rewards.dims(), [32]);
+        assert_eq!(batch.next_states.dims(), [32, 4]);
+        assert_eq!(batch.dones.dims(), [32]);
     }
 
     #[test]
@@ -2880,7 +2880,7 @@ mod tests {
         let batch = buffer.sample(3).expect("Should sample");
 
         // Verify dones tensor shape
-        assert_eq!(batch.dones.shape().dims, [3]);
+        assert_eq!(batch.dones.dims(), [3]);
     }
 
     #[test]
@@ -2899,7 +2899,7 @@ mod tests {
 
         // Verify actions tensor has Int type (compile-time check)
         // and correct shape
-        assert_eq!(batch.actions.shape().dims, [10]);
+        assert_eq!(batch.actions.dims(), [10]);
     }
 
     #[test]
@@ -3018,27 +3018,27 @@ mod tests {
 
         // Verify all tensor shapes explicitly
         assert_eq!(
-            batch.states.shape().dims,
+            batch.states.dims(),
             [2, 3],
             "states should be [batch_size, state_dim]"
         );
         assert_eq!(
-            batch.actions.shape().dims,
+            batch.actions.dims(),
             [2, 1],
             "actions should be [batch_size, 1] for gather()"
         );
         assert_eq!(
-            batch.rewards.shape().dims,
+            batch.rewards.dims(),
             [2, 1],
             "rewards should be [batch_size, 1] for broadcast"
         );
         assert_eq!(
-            batch.next_states.shape().dims,
+            batch.next_states.dims(),
             [2, 3],
             "next_states should be [batch_size, state_dim]"
         );
         assert_eq!(
-            batch.dones.shape().dims,
+            batch.dones.dims(),
             [2, 1],
             "dones should be [batch_size, 1] for broadcast"
         );
@@ -3068,11 +3068,11 @@ mod tests {
 
         // Verify single-element batch shapes
         assert_eq!(batch.batch_size(), 1);
-        assert_eq!(batch.states.shape().dims, [1, 2]);
-        assert_eq!(batch.actions.shape().dims, [1, 1]);
-        assert_eq!(batch.rewards.shape().dims, [1, 1]);
-        assert_eq!(batch.next_states.shape().dims, [1, 2]);
-        assert_eq!(batch.dones.shape().dims, [1, 1]);
+        assert_eq!(batch.states.dims(), [1, 2]);
+        assert_eq!(batch.actions.dims(), [1, 1]);
+        assert_eq!(batch.rewards.dims(), [1, 1]);
+        assert_eq!(batch.next_states.dims(), [1, 2]);
+        assert_eq!(batch.dones.dims(), [1, 1]);
 
         // Verify values
         let states_data: Vec<f32> = batch
@@ -3115,11 +3115,11 @@ mod tests {
         // Verify large batch shapes
         assert_eq!(batch.batch_size(), 256);
         assert_eq!(batch.state_dim(), 64);
-        assert_eq!(batch.states.shape().dims, [256, 64]);
-        assert_eq!(batch.actions.shape().dims, [256, 1]);
-        assert_eq!(batch.rewards.shape().dims, [256, 1]);
-        assert_eq!(batch.next_states.shape().dims, [256, 64]);
-        assert_eq!(batch.dones.shape().dims, [256, 1]);
+        assert_eq!(batch.states.dims(), [256, 64]);
+        assert_eq!(batch.actions.dims(), [256, 1]);
+        assert_eq!(batch.rewards.dims(), [256, 1]);
+        assert_eq!(batch.next_states.dims(), [256, 64]);
+        assert_eq!(batch.dones.dims(), [256, 1]);
     }
 
     // ==================== HybridRingBuffer Tests ====================
@@ -3181,8 +3181,8 @@ mod tests {
         assert_eq!(batch.batch_size(), 16);
         assert_eq!(batch.state_dim(), 4);
         // Check shapes are rank-2
-        assert_eq!(batch.states.shape().dims, [16, 4]);
-        assert_eq!(batch.actions.shape().dims, [16, 1]);
+        assert_eq!(batch.states.dims(), [16, 4]);
+        assert_eq!(batch.actions.dims(), [16, 1]);
     }
 
     #[test]

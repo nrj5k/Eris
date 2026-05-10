@@ -113,7 +113,7 @@ impl<B: Backend> PpoModel<B> {
 
         // Compute log_probs for taken actions
         let log_probs_full = log_softmax(logits.clone(), 1); // [batch, action_dim]
-        let batch_size = actions.shape().dims[0];
+        let batch_size = actions.shape()[0];
         let actions_2d = actions.reshape([batch_size, 1]);
         let log_probs: Tensor<B, 1> = log_probs_full.clone().gather(1, actions_2d).squeeze();
 

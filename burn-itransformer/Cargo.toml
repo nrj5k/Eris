@@ -10,11 +10,11 @@ keywords = ["burn", "transformer", "time-series", "forecasting", "deep-learning"
 categories = ["science", "machine-learning"]
 
 [dependencies]
-burn = { version = "0.20", default-features = false }
+burn = { version = "0.21", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
-burn = { version = "0.20", features = ["std", "train", "autodiff"] }
+burn = { version = "0.21", features = ["std", "train", "autodiff"] }
 
 [features]
 default = ["cpu"]

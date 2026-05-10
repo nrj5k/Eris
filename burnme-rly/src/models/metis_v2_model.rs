@@ -74,7 +74,7 @@ impl<B: AutodiffBackend> MetisV2Model<B> {
     /// Single fused forward pass
     /// Returns: (features, importance, q_values)
     pub fn forward(&self, states: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>, Tensor<B, 2>) {
-        let batch_size = states.shape().dims[0];
+        let batch_size = states.shape()[0];
 
         // Bandit forward
         let x = relu(self.bandit_fc1.forward(states));
@@ -127,8 +127,8 @@ mod tests {
         let model = MetisV2Model::<TestBackend>::new(32, 20, 10, &device);
         let states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
         let (features, importance, q_values) = model.forward(states);
-        assert_eq!(features.shape().dims, [4, 20]);
-        assert_eq!(importance.shape().dims, [4, 1]);
-        assert_eq!(q_values.shape().dims, [4, 10]);
+        assert_eq!(features.dims(), [4, 20]);
+        assert_eq!(importance.dims(), [4, 1]);
+        assert_eq!(q_values.dims(), [4, 10]);
     }
 }
