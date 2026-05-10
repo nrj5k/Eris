@@ -1244,7 +1244,7 @@ mod tests {
 
     #[test]
     fn test_actor_forward() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let config = ActorConfig::new();
         let actor: Actor<NdArray> = config.init(&device);
 
@@ -1265,7 +1265,7 @@ mod tests {
 
     #[test]
     fn test_critic_forward() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let config = CriticConfig::new();
         let critic: Critic<NdArray> = config.init(&device);
 
@@ -1288,7 +1288,7 @@ mod tests {
 
     #[test]
     fn test_catcher_policy_creation() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
 
         assert_eq!(policy.state_dim, 128);
@@ -1300,7 +1300,7 @@ mod tests {
 
     #[test]
     fn test_action_selection() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
 
         // Test with Features state
@@ -1338,7 +1338,7 @@ mod tests {
 
     #[test]
     fn test_action_selection_no_noise() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
 
         let state = State::Features(vec![0.5; 128]);
@@ -1352,7 +1352,7 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor_conversion() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Test Raw state conversion
         let raw_state = State::Raw(vec![1.0; 100]); // Shorter than 128
@@ -1372,7 +1372,7 @@ mod tests {
 
     #[test]
     fn test_policy_type() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
 
         assert_eq!(policy.policy_type(), PolicyType::Catcher);

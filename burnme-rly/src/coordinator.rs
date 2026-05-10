@@ -585,7 +585,7 @@ mod integration_tests {
         epsilon: f32,
         epsilon_end: f32,
         epsilon_decay: f32,
-        device: <NdArray as burn::prelude::Backend>::Device,
+        device: <NdArray as burn::tensor::backend::BackendTypes>::Device,
         state_dim: usize,
     }
 
@@ -598,7 +598,7 @@ mod integration_tests {
                 epsilon: 1.0,
                 epsilon_end: 0.01,
                 epsilon_decay: 0.995,
-                device: <NdArray as burn::prelude::Backend>::Device::default(),
+                device: Default::default(),
                 state_dim: 4,
             }
         }
@@ -613,7 +613,7 @@ mod integration_tests {
             &self.buffer
         }
 
-        fn device(&self) -> &<TestBackend as burn::tensor::backend::Backend>::Device {
+        fn device(&self) -> &<TestBackend as burn::tensor::backend::BackendTypes>::Device {
             &self.device
         }
 
@@ -628,7 +628,7 @@ mod integration_tests {
         fn train_step_gpu_native(
             &mut self,
             _steps: usize,
-            _device: &<TestBackend as burn::tensor::backend::Backend>::Device,
+            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
         ) -> Option<f32> {
             // Mock training: just return a fake loss
             self.step_count += 1;
@@ -705,7 +705,7 @@ mod integration_tests {
         fn select_actions_batched(
             &self,
             _observations: &[Vec<f64>],
-            _device: &<TestBackend as burn::tensor::backend::Backend>::Device,
+            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
             action_dim: usize,
             _epsilon: f32,
         ) -> Vec<usize> {
@@ -818,7 +818,7 @@ mod integration_tests {
         let coordinator = GpuTrainingCoordinator::new(config);
         let mut agent = ToyAgent::new();
         let mut env = ToyEnv::new(2);
-        let device = <NdArray as burn::prelude::Backend>::Device::default();
+        let device = Default::default();
 
         let result =
             coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_checkpoint");

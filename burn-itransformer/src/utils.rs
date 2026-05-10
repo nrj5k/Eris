@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn test_transpose_last_two() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let x = Tensor::<TestBackend, 3>::zeros([2, 3, 4], &device);
         let y = transpose_last_two(x);
         assert_eq!(y.dims(), [2, 4, 3]);
@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn test_normalize_denormalize_roundtrip() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let x = Tensor::<TestBackend, 3>::random(
             [2, 10, 5],
             burn::tensor::Distribution::Normal(0.0, 1.0),
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn test_split_predictions() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let x = Tensor::<TestBackend, 3>::zeros([2, 5, 12], &device);
         let splits = split_predictions(x, &[3, 4, 5]);
 

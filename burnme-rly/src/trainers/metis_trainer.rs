@@ -376,7 +376,7 @@ mod tests {
         use burn::backend::{Autodiff, NdArray};
         type TestBackend = Autodiff<NdArray>;
 
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
         let config = MetisTrainerConfig::default();
         let model_config = crate::models::CombinedModelConfig::new(
             10,       // state_dim
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn test_warmup_initial_state() {
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
         let config = MetisTrainerConfig::default();
         let model = CombinedModel::new(
             crate::models::CombinedModelConfig::new(10, vec![16], 8, vec![32], 4),
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn test_effective_batch_size_during_warmup() {
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
         let config = MetisTrainerConfig::default()
             .with_batch_size(2048)
             .with_warmup_batch_size(256)
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn test_effective_batch_size_after_warmup() {
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
         let config = MetisTrainerConfig::default()
             .with_batch_size(2048)
             .with_warmup_batch_size(256)

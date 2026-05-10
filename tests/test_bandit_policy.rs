@@ -42,7 +42,7 @@ fn create_test_bandit_config() -> BanditPolicyConfig {
 #[test]
 fn test_bandit_creation() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     assert_eq!(
@@ -64,7 +64,7 @@ fn test_bandit_creation() {
 
 #[test]
 fn test_bandit_with_different_tiers() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
 
     // Test with 3 tiers
     let bandit_config = BanditConfig::builder()
@@ -106,7 +106,7 @@ fn test_bandit_with_different_tiers() {
 #[test]
 fn test_importance_mapping() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     // Test importance to tier mapping
@@ -161,7 +161,7 @@ fn test_importance_mapping() {
 #[test]
 fn test_bandit_select_action() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     let state = State::Features(vec![1.0; 15]);
@@ -178,7 +178,7 @@ fn test_bandit_select_action() {
 #[test]
 fn test_bandit_online_update() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     // Create transition
@@ -202,7 +202,7 @@ fn test_bandit_online_update() {
 #[test]
 fn test_bandit_update_with_different_rewards() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     let state = State::Features(vec![0.5; 15]);
@@ -257,7 +257,7 @@ fn test_bandit_update_with_different_rewards() {
 #[test]
 fn test_cache_policy_impl() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     // Test select_action
@@ -293,7 +293,7 @@ fn test_cache_policy_impl() {
 #[test]
 fn test_online_policy_impl() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     // Test learning_rate
@@ -322,7 +322,7 @@ fn test_online_policy_impl() {
 #[test]
 fn test_policy_type() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     assert_eq!(policy.policy_type(), PolicyType::Bandit);
@@ -335,7 +335,7 @@ fn test_policy_type() {
 #[test]
 fn test_get_importance() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     let state = State::Features(vec![0.5; 15]);
@@ -352,7 +352,7 @@ fn test_get_importance() {
 #[test]
 fn test_forward_pass() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     use burn::tensor::TensorData;
@@ -385,7 +385,7 @@ fn test_forward_pass() {
 
 #[test]
 fn test_different_num_tiers() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
 
     for num_tiers in [3, 5, 7].iter() {
         let bandit_config = BanditConfig::builder()
@@ -438,7 +438,7 @@ fn test_different_num_tiers() {
 #[test]
 fn test_training_progression() {
     let config = create_test_bandit_config();
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
     let mut losses = Vec::new();

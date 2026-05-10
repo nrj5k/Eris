@@ -755,7 +755,7 @@ mod tests {
     type TestBackend = burn::backend::Autodiff<NdArray<f32>>;
 
     fn create_test_state(
-        device: &<TestBackend as Backend>::Device,
+        device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
         value: f32,
     ) -> Tensor<TestBackend, 1> {
         Tensor::from_data(

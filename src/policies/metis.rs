@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn test_state_to_tensor() {
         type TestBackend = Autodiff<NdArray>;
-        let device = <NdArray as burn::prelude::Backend>::Device::default();
+        let device = Default::default();
         let config = MetisConfig::default();
 
         // Test state_to_tensor utility directly
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn test_select_action_exploration() {
         type TestBackend = Autodiff<NdArray>;
-        let device = <NdArray as burn::prelude::Backend>::Device::default();
+        let device = Default::default();
         let mut config = MetisConfig::default();
 
         // Use epsilon-greedy with high exploration
@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn test_policy_type() {
         type TestBackend = Autodiff<NdArray>;
-        let device = <NdArray as burn::prelude::Backend>::Device::default();
+        let device = Default::default();
         let config = MetisConfig::default();
 
         #[allow(deprecated)]
@@ -727,7 +727,7 @@ mod tests {
     #[test]
     fn test_new_epsilon_greedy_backward_compat() {
         type TestBackend = Autodiff<NdArray>;
-        let device = <NdArray as burn::prelude::Backend>::Device::default();
+        let device = Default::default();
         let config = MetisConfig::default();
 
         #[allow(deprecated)]

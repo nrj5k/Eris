@@ -28,7 +28,7 @@
 //!     .with_n_heads(8)
 //!     .with_n_layers(4);
 //!
-//! let device = <Backend as burn::tensor::backend::Backend>::Device::default();
+//! let device = Default::default();
 //! let model = config.init::<Backend>(&device);
 //! ```
 

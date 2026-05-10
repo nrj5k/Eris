@@ -87,7 +87,7 @@ fn create_test_transitions(count: usize, state_dim: usize, action_dim: usize) ->
 /// Benchmark a specific batch size
 /// Returns milliseconds per training step
 fn benchmark_batch_size(batch_size: usize) -> f64 {
-    let device = &<TestBackend as burn::tensor::backend::Backend>::Device::default();
+    let device = &Default::default();
 
     let state_dim = 32;
     let action_dim = 10;

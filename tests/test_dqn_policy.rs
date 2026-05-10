@@ -35,7 +35,7 @@ fn create_test_exploration_epsilon() -> ExplorationConfig {
 
 #[test]
 fn test_dqn_creation() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
@@ -57,7 +57,7 @@ fn test_dqn_creation() {
 
 #[test]
 fn test_dqn_with_config_builders() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
 
@@ -75,7 +75,7 @@ fn test_dqn_with_config_builders() {
 
 #[test]
 fn test_dqn_with_exploration_strategies() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
 
     // Test with EpsilonGreedy
@@ -106,7 +106,7 @@ fn test_dqn_with_exploration_strategies() {
 
 #[test]
 fn test_dqn_select_action() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
@@ -125,7 +125,7 @@ fn test_dqn_select_action() {
 
 #[test]
 fn test_dqn_epsilon_greedy() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
 
     // Create policy with epsilon=0 (pure exploitation)
@@ -158,7 +158,7 @@ fn test_dqn_epsilon_greedy() {
 
 #[test]
 fn test_dqn_thompson_sampling() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = ExplorationConfig::ThompsonSampling {
         prior_mean: 0.0,
@@ -191,7 +191,7 @@ fn test_dqn_thompson_sampling() {
 
 #[test]
 fn test_dqn_train_step() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
@@ -216,7 +216,7 @@ fn test_dqn_train_step() {
 
 #[test]
 fn test_dqn_multiple_train_steps() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
@@ -264,7 +264,7 @@ fn test_dqn_multiple_train_steps() {
 
 #[test]
 fn test_cache_policy_impl() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
@@ -287,7 +287,7 @@ fn test_cache_policy_impl() {
 
 #[test]
 fn test_replay_policy_impl() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
@@ -316,7 +316,7 @@ fn test_replay_policy_impl() {
 
 #[test]
 fn test_policy_type() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
@@ -331,7 +331,7 @@ fn test_policy_type() {
 
 #[test]
 fn test_dqn_different_hidden_layers() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
 
     // Test with single hidden layer
     let dqn_config_single = DQNConfig::builder()
@@ -370,7 +370,7 @@ fn test_dqn_different_hidden_layers() {
 
 #[test]
 fn test_dqn_exploration_param_management() {
-    let device = <NdArray as Backend>::Device::default();
+    let device = Default::default();
     let dqn_config = create_test_dqn_config();
     let exploration = ExplorationConfig::EpsilonGreedy {
         epsilon_start: 0.8,

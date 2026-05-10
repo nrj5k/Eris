@@ -57,7 +57,7 @@
 //! );
 //!
 //! // Initialize policy
-//! let device = <NdArray as Backend>::Device::default();
+//! let device = Default::default();
 //! let policy = BanditPolicy::new(config, &device);
 //! ```
 //!
@@ -277,7 +277,7 @@ impl BanditPolicyConfig {
 /// use eris::policies::policy::{State, Action};
 /// use burn::backend::NdArray;
 ///
-/// let device = NdArray::Device::default();
+/// let device = Default::default();
 /// let policy = BanditPolicy::<NdArray>::new(config, &device);
 ///
 /// // Select action for a state
@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn test_bandit_policy_creation() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         assert_eq!(policy.action_dim(), 10); // 5 tiers * 2 operations
@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn test_importance_to_tier_mapping() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         // Test boundary conditions
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn test_state_to_tensor_features() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         let state = State::Features(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
         let tensor =
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn test_state_to_tensor_raw() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         let state = State::Raw(vec![1.0, 2.0, 3.0]);
         let tensor =
@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn test_state_to_tensor_empty() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         let state = State::Empty;
         let tensor =
@@ -664,7 +664,7 @@ mod tests {
     #[test]
     fn test_select_action() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         let state = State::Features(vec![0.5; 15]);
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn test_policy_type() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         assert_eq!(policy.policy_type(), PolicyType::Bandit);
@@ -692,7 +692,7 @@ mod tests {
     #[test]
     fn test_learning_rate_management() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         assert_eq!(policy.learning_rate(), 0.001);
@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn test_importance_extraction() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         let state = State::Features(vec![0.5; 15]);
@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn test_update_returns_loss() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         let state = State::Features(vec![0.5; 15]);
@@ -741,7 +741,7 @@ mod tests {
     #[test]
     fn test_forward_pass() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         // Create batch of states
@@ -766,7 +766,7 @@ mod tests {
     #[test]
     fn test_multiple_tier_selections() {
         let config = create_test_config();
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         // Create different states and check actions are valid

@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn test_epsilon_greedy_explore() {
         let strategy = EpsilonGreedy::new(1.0, 0.01, 0.995);
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Create Q-values tensor [batch=2, actions=4]
         let q_values = Tensor::<TestBackend, 2>::from_floats(
@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn test_epsilon_greedy_exploit() {
         let strategy = EpsilonGreedy::new(0.0, 0.0, 0.995);
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Create Q-values tensor
         let q_values = Tensor::<TestBackend, 2>::from_floats(
@@ -756,7 +756,7 @@ mod tests {
 
     #[test]
     fn test_ucb_unvisited_actions() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let strategy: UCBExplorer<TestBackend> = UCBExplorer::new(3, 1.0);
 
         // Create Q-values for testing
@@ -860,7 +860,7 @@ mod tests {
     #[test]
     fn test_epsilon_greedy_batch_processing() {
         let strategy = EpsilonGreedy::new(0.0, 0.0, 0.995);
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Test with larger batch
         let q_values = Tensor::<TestBackend, 2>::from_floats(
@@ -888,7 +888,7 @@ mod tests {
     #[test]
     fn test_thompson_sampling_batch_processing() {
         let strategy: ThompsonSampling<TestBackend> = ThompsonSampling::new(4, 0.0, 1.0);
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Test batch processing
         let q_values = Tensor::<TestBackend, 2>::from_floats(
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn test_ucb_batch_processing() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut strategy: UCBExplorer<TestBackend> = UCBExplorer::new(4, 2.0);
 
         // Initialize some visit counts

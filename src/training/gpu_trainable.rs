@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn test_effective_batch_size_warmup() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut policy = MockPolicy::new(1000, 10);
         let full_batch_size = policy.full_batch_size();
         let warmup_batch_size = policy.warmup_batch_size();
@@ -630,7 +630,7 @@ mod tests {
         }
 
         // Training should work with full_batch_size
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let loss = train_step_with_warmup(&mut policy, full_batch_size, &device);
         assert!(loss.is_some());
         assert_eq!(loss.unwrap(), 0.5);
@@ -684,7 +684,7 @@ mod tests {
             );
         }
 
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Call the new method with coordinator's batch sizes
         let loss = policy.train_step_gpu_native_with_config(
@@ -720,7 +720,7 @@ mod tests {
             );
         }
 
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Use the new helper function
         let loss = train_step_with_warmup_config(

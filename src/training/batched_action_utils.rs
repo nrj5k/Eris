@@ -120,7 +120,7 @@ mod tests {
     #[test]
     fn test_observations_to_tensor() {
         type TestBackend = Autodiff<NdArray>;
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
 
         let observations = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
 
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn test_epsilon_greedy_select() {
         type TestBackend = Autodiff<NdArray>;
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
 
         // Create Q-values that strongly favor action 2
         let q_data = TensorData::new(vec![0.1f32, 0.2, 0.9, 0.1, 0.3, 0.8], [2, 3]);
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn test_observations_to_tensor_empty() {
         type TestBackend = Autodiff<NdArray>;
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
 
         let observations: Vec<Vec<f64>> = vec![];
         let tensor = observations_to_tensor::<TestBackend>(&observations, &device);

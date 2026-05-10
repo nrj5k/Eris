@@ -26,7 +26,7 @@
 //! use burn::backend::NdArray;
 //! use burn::tensor::backend::Backend;
 //!
-//! let device = <NdArray as Backend>::Device::default();
+//! let device = Default::default();
 //!
 //! // Single state conversion
 //! let state = State::Features(vec![1.0, 0.5, 0.8]);
@@ -68,7 +68,7 @@ use burn::tensor::{Int, Tensor, TensorData};
 /// use burn::backend::NdArray;
 /// use burn::tensor::backend::Backend;
 ///
-/// let device = <NdArray as Backend>::Device::default();
+/// let device = Default::default();
 ///
 /// // Features variant
 /// let state = State::Features(vec![1.0, 0.5, 0.8]);
@@ -124,7 +124,7 @@ pub fn state_to_tensor<B: Backend>(
 /// use burn::backend::NdArray;
 /// use burn::tensor::backend::Backend;
 ///
-/// let device = <NdArray as Backend>::Device::default();
+/// let device = Default::default();
 ///
 /// // Batch of states
 /// let states = vec![
@@ -188,7 +188,7 @@ pub fn states_to_tensor<B: Backend>(states: &[Vec<f32>], device: &B::Device) -> 
 /// use burn::backend::NdArray;
 /// use burn::tensor::backend::Backend;
 ///
-/// let device = <NdArray as Backend>::Device::default();
+/// let device = Default::default();
 ///
 /// // Create batch of transitions
 /// let batch = vec![
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor_features() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let state = State::Features(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
         let tensor = state_to_tensor::<TestBackend>(&state, 5, &device);
 
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor_raw() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let state = State::Raw(vec![1.5, 2.5, 3.5]);
         let tensor = state_to_tensor::<TestBackend>(&state, 3, &device);
 
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor_empty() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let state = State::Empty;
         let tensor = state_to_tensor::<TestBackend>(&state, 10, &device);
 
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn test_states_to_tensor_batch() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let states = vec![
             vec![1.0, 2.0, 3.0],
             vec![4.0, 5.0, 6.0],
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn test_states_to_tensor_empty() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let states: Vec<Vec<f32>> = vec![];
         let tensor = states_to_tensor::<TestBackend>(&states, &device);
 
@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn test_states_to_tensor_single() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let states = vec![vec![1.0, 2.0]];
         let tensor = states_to_tensor::<TestBackend>(&states, &device);
 
@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_discrete_actions() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let batch = vec![
             Transition {
                 state: State::Features(vec![1.0, 2.0]),
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_continuous_actions() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let batch = vec![Transition {
             state: State::Features(vec![1.0]),
             action: Action::Continuous(vec![0.5, 0.3]),
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_empty_batch() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let batch: Vec<Transition> = vec![];
 
         let (states, actions, rewards, next_states, dones) =
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_raw_states() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let batch = vec![Transition {
             state: State::Raw(vec![1.5, 2.5]),
             action: Action::Discrete(0),
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_empty_states() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let batch = vec![Transition {
             state: State::Empty,
             action: Action::Discrete(1),
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_mixed_states() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let batch = vec![
             Transition {
                 state: State::Features(vec![1.0, 2.0]),

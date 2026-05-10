@@ -55,7 +55,7 @@
 //!     .with_target_update_freq(1000);
 //!
 //! // Initialize policy
-//! let device = <NdArray as Backend>::Device::default();
+//! let device = Default::default();
 //! let policy = DQNPolicy::<Autodiff<NdArray>>::new(config, device);
 //! ```
 //!
@@ -287,7 +287,7 @@ impl DQNExplorerConfig {
 /// };
 ///
 /// let config = DQNExplorerConfig::new(dqn_config, exploration);
-/// let device = <NdArray as Backend>::Device::default();
+/// let device = Default::default();
 /// let policy = DQNPolicy::<Autodiff<NdArray>>::new(config, device);
 /// ```
 pub struct DQNPolicy<B: AutodiffBackend> {
@@ -962,7 +962,7 @@ mod tests {
 
     #[test]
     fn test_dqn_policy_creation() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(15)
@@ -986,7 +986,7 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Test with Features state
         let state = State::Features(vec![1.0; 15]);
@@ -1001,7 +1001,7 @@ mod tests {
 
     #[test]
     fn test_states_to_tensor() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         // Test with batch of states
         let states = vec![vec![1.0; 10], vec![2.0; 10], vec![3.0; 10]];
@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn test_select_action() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(15)
@@ -1045,7 +1045,7 @@ mod tests {
 
     #[test]
     fn test_train_step() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1080,7 +1080,7 @@ mod tests {
 
     #[test]
     fn test_exploration_param() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1110,7 +1110,7 @@ mod tests {
 
     #[test]
     fn test_target_update() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1152,7 +1152,7 @@ mod tests {
 
     #[test]
     fn test_thompson_sampling_exploration() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1180,7 +1180,7 @@ mod tests {
 
     #[test]
     fn test_ucb_exploration() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)

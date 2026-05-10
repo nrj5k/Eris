@@ -355,6 +355,20 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
             self.push(t.state, t.action, t.reward, t.next_state, t.done);
         }
     }
+
+    fn fill_with_strategy(&mut self, config: &burnme_rly::warmup::WarmupConfig) {
+        match &config.strategy {
+            burnme_rly::warmup::WarmupStrategy::PureRandom => {
+                self.fill_random(config.strategy.num_transitions(), config.action_dim, config.state_dim);
+            }
+            _ => {
+                let transitions = burnme_rly::warmup::generate_all_stratified(config);
+                for t in transitions {
+                    self.push(t.state, t.action, t.reward, t.next_state, t.done);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -405,7 +419,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_batch() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 8);
 
         // Fill buffer
@@ -434,7 +448,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_none_when_empty() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let buffer = HybridRingBuffer::<TestBackend>::new(100, 8);
 
         assert!(buffer.sample_batch(10, &device).is_none());
@@ -442,7 +456,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_none_when_insufficient() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 8);
 
         // Push only 5 items
@@ -520,7 +534,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_batch_values() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = HybridRingBuffer::<TestBackend>::new(10, 4);
 
         // Push known values

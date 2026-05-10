@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn test_revin_normalize_denormalize() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let revin = RevIN::<TestBackend>::new(3, false, 1e-5, &device);
 
         // Create test input [batch=1, time=4, variates=3]

@@ -33,7 +33,7 @@
 ///
 /// ```rust
 /// # use eris::device::Device;
-/// # fn run_training<B: burn::tensor::backend::AutodiffBackend>(device: &<B as burn::tensor::backend::Backend>::Device) {}
+/// # fn run_training<B: burn::tensor::backend::AutodiffBackend>(device: &B::Device) {}
 /// fn train(device: Device) {
 ///     dispatch_training!(device, |B, dev| {
 ///         run_training::<B>(dev)

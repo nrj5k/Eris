@@ -13,7 +13,7 @@ fn main() {
 
     // Use CPU backend
     type Backend = NdArray;
-    let device = <Backend as burn::tensor::backend::Backend>::Device::default();
+    let device = Default::default();
 
     // Configure model
     println!("Creating iTransformer configuration...");

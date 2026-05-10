@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn test_variate_embedding_shape() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let config = VariateEmbeddingConfig::new(96, 512);
         let embedding: VariateEmbedding<TestBackend> = config.init(&device);
 
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn test_variate_embedding_single_variate() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let config = VariateEmbeddingConfig::new(24, 64);
         let embedding: VariateEmbedding<TestBackend> = config.init(&device);
 

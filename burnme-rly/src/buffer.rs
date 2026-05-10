@@ -2066,7 +2066,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_from_transitions() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         let transitions = vec![
             Transition::new(vec![1.0, 2.0], 0, 0.5, vec![1.1, 2.1], false),
@@ -2125,7 +2125,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_padding() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         // Transitions with states smaller than state_dim
         let transitions = vec![
@@ -2151,7 +2151,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_truncation() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         // Transitions with states larger than state_dim
         let transitions = vec![
@@ -2189,7 +2189,7 @@ mod tests {
 
     #[test]
     fn test_cpu_ring_buffer_sample_batch_integration() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = CpuRingBuffer::new(1000);
 
         // Fill buffer
@@ -2221,7 +2221,7 @@ mod tests {
     fn test_gather_operation_with_rank2_actions() {
         use burn::tensor::{Tensor, TensorData};
 
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         // Create Q-values tensor [batch_size, num_actions]
         // Each row represents Q-values for different actions
@@ -2288,7 +2288,7 @@ mod tests {
     fn test_tensor_batch_gather_compatibility() {
         use burn::tensor::{Tensor, TensorData};
 
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         // Create transitions with specific actions
         let transitions = vec![
@@ -2577,7 +2577,7 @@ mod tests {
     fn test_gpu_ring_buffer_sample_with_rng_reproducible() {
         use rand::{rngs::StdRng, SeedableRng};
 
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(1000, 4, &device);
 
         // Fill buffer with distinct transitions
@@ -2636,7 +2636,7 @@ mod tests {
     fn test_gpu_ring_buffer_sample_with_rng_different_seeds() {
         use rand::{rngs::StdRng, SeedableRng};
 
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(1000, 4, &device);
 
         // Fill buffer with distinct transitions
@@ -2686,7 +2686,7 @@ mod tests {
     fn test_gpu_ring_buffer_sample_with_rng_insufficient_samples() {
         use rand::{rngs::StdRng, SeedableRng};
 
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Push only 5 transitions
@@ -2711,7 +2711,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_creation() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
         assert_eq!(buffer.capacity(), 100);
         assert_eq!(buffer.len(), 0);
@@ -2721,7 +2721,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_push() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Create sample tensors
@@ -2737,7 +2737,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_sample() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Push multiple transitions
@@ -2763,7 +2763,7 @@ mod tests {
     #[test]
     fn test_gpu_ring_buffer_circular() {
         // Test that buffer wraps around correctly
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(10, 4, &device);
 
         // Fill beyond capacity
@@ -2785,7 +2785,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_clear() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Fill buffer
@@ -2807,7 +2807,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_insufficient_samples() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Push only 5 transitions
@@ -2827,7 +2827,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_sample_varied_results() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(1000, 4, &device);
 
         // Fill buffer with distinct transitions
@@ -2848,7 +2848,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_lazy_allocation() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Before first push, tensors are not allocated
@@ -2866,7 +2866,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_done_flags() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Push transitions with specific done flags
@@ -2885,7 +2885,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_actions_int_type() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
 
         // Push transitions with different actions
@@ -2904,7 +2904,7 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_capacity_boundary() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = GpuRingBuffer::<TestBackend>::new(10, 4, &device);
 
         // Fill exactly to capacity
@@ -3003,7 +3003,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_all_tensor_shapes() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         let transitions = vec![
             Transition::new(vec![1.0, 2.0, 3.0], 0, 0.5, vec![1.1, 2.1, 3.1], false),
@@ -3053,7 +3053,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_single_element_batch() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         let transitions = vec![Transition::new(
             vec![7.0, 8.0],
@@ -3094,7 +3094,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_large_batch() {
-        let device = <TestBackend as Backend>::Device::default();
+        let device = Default::default();
 
         // Create a larger batch
         let transitions: Vec<Transition> = (0..256)
@@ -3164,7 +3164,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_batch() {
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
         let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
         for i in 0..50 {
             buffer.push(
@@ -3187,7 +3187,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_none_when_empty() {
-        let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+        let device = Default::default();
         let buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
         assert!(buffer.sample_batch(10, &device).is_none());
     }

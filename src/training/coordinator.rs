@@ -465,9 +465,8 @@ pub fn train_agent_with_metrics<
             };
             let metadata = MetricMetadata {
                 progress: Progress::new(episode + 1, num_episodes),
-                epoch: episode + 1,
-                epoch_total: num_episodes,
-                iteration: episode + 1,
+                global_progress: Progress::new(episode + 1, num_episodes),
+                iteration: Some(episode + 1),
                 lr: None,
             };
             let entry = tier_metric.update(&tier_input, &metadata);

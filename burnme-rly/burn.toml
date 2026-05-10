@@ -1,0 +1,27 @@
+# Burn 0.21.0 Performance Configuration for burnme-rly
+# This file controls runtime performance tuning without recompilation
+
+[cubecl]
+# Enable autotuning for kernel selection
+autotune = true
+
+[cubecl.autotune]
+# Autotuning level: minimal, balanced, or exhaustive
+level = "balanced"
+
+[cubecl.memory]
+# Persistent memory management for faster episode resets
+persistent_memory = "enabled"
+
+[cubecl.streaming]
+# Number of parallel streams for multi-GPU training
+max_streams = 8
+
+[training]
+# Default training configuration
+backend = "cuda"
+autodiff = true
+
+[compilation]
+# Optimization level for generated kernels
+opt_level = 3

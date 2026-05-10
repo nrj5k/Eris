@@ -256,7 +256,7 @@ fn select_action<B: AutodiffBackend>(
 
 fn run_online_inference(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize device
-    let device = <B as burn::tensor::backend::Backend>::Device::default();
+    let device = <B as burn::tensor::backend::BackendTypes>::Device::default();
 
     // Initialize tier selector with default tiers
     let tiers = vec![

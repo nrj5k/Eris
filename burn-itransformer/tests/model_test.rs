@@ -9,7 +9,7 @@ type TestAutodiff = Autodiff<TestBackend>;
 
 #[test]
 fn test_itransformer_forward_pass() {
-    let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+    let device = Default::default();
 
     let config = ITransformerConfig::new()
         .with_lookback_len(96)
@@ -33,7 +33,7 @@ fn test_itransformer_forward_pass() {
 
 #[test]
 fn test_itransformer_gradient_flow() {
-    let device = <TestAutodiff as burn::tensor::backend::Backend>::Device::default();
+    let device = Default::default();
 
     let config = ITransformerConfig::new()
         .with_lookback_len(48)
@@ -62,7 +62,7 @@ fn test_itransformer_gradient_flow() {
 
 #[test]
 fn test_itransformer_different_configs() {
-    let device = <TestBackend as burn::tensor::backend::Backend>::Device::default();
+    let device = Default::default();
 
     // Test with different prediction lengths
     for pred_len in [12, 24, 48, 96].iter() {

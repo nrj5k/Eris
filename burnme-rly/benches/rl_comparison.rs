@@ -138,7 +138,7 @@ fn main() {
     println!("  {} transitions created\n", transitions.len());
 
     // Device for computation
-    let device = &<TestBackend as burn::tensor::backend::Backend>::Device::default();
+    let device = &Default::default();
 
     // Results table
     let mut results = Vec::new();

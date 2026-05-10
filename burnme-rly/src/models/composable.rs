@@ -204,6 +204,14 @@ where
             _backend: std::marker::PhantomData,
         }
     }
+
+    fn from_inner(inner: Self::InnerModule) -> Self {
+        SequentialCompose {
+            model_a: A::from_inner(inner.model_a),
+            model_b: M::from_inner(inner.model_b),
+            _backend: std::marker::PhantomData,
+        }
+    }
 }
 
 impl<B, A, M> SequentialCompose<B, A, M>

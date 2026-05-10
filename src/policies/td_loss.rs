@@ -116,7 +116,7 @@ use burn::tensor::{Int, Tensor};
 /// use burn::prelude::Backend;
 ///
 /// type TestBackend = Autodiff<NdArray>;
-/// let device = <NdArray as Backend>::Device::default();
+/// let device = Default::default();
 ///
 /// // Batch of 4 samples, 10 actions
 /// let q_values: Tensor<TestBackend, 2> = Tensor::zeros([4, 10], &device);
@@ -200,7 +200,7 @@ pub fn compute_td_loss<B: AutodiffBackend>(
 /// use burn::prelude::Backend;
 ///
 /// type TestBackend = Autodiff<NdArray>;
-/// let device = <NdArray as Backend>::Device::default();
+/// let device = Default::default();
 ///
 /// // Batch of 4 samples, 10 actions
 /// let q_values: Tensor<TestBackend, 2> = Tensor::zeros([4, 10], &device);
@@ -282,7 +282,7 @@ mod tests {
 
     /// Helper to create test tensors with known values
     fn create_test_tensors(
-        device: &<NdArray as Backend>::Device,
+        device: &<NdArray as burn::tensor::backend::BackendTypes>::Device,
         batch_size: usize,
         action_dim: usize,
     ) -> (
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_returns_scalar() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let (q_values, target_q, actions, rewards, dones) = create_test_tensors(&device, 4, 10);
 
         let loss = compute_td_loss(q_values, target_q, &actions, &rewards, &dones, 0.99);
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_positive() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let (q_values, target_q, actions, rewards, dones) = create_test_tensors(&device, 4, 10);
 
         let loss = compute_td_loss(q_values, target_q, &actions, &rewards, &dones, 0.99);
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_with_dones() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 4;
         let action_dim = 10;
 
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_gamma_effect() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 1;
         let action_dim = 2;
 
@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn test_compute_double_dqn_loss_returns_scalar() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 4;
         let action_dim = 10;
 
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn test_compute_double_dqn_loss_positive() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 4;
         let action_dim = 10;
 
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn test_compute_double_dqn_action_selection() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 2;
         let action_dim = 3;
 
@@ -548,7 +548,7 @@ mod tests {
         // Standard DQN would use max(target) = 6
         // Double DQN uses target.gather(argmax(policy)) = 3
 
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 1;
         let action_dim = 3;
 
@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn test_batch_computation() {
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 8;
         let action_dim = 5;
 
@@ -669,7 +669,7 @@ mod tests {
         // We can't test gradients directly in a unit test without autodiff context,
         // but we can verify the loss is computed correctly with different inputs
 
-        let device = <NdArray as Backend>::Device::default();
+        let device = Default::default();
         let batch_size = 2;
         let action_dim = 3;
 

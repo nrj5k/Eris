@@ -28,7 +28,7 @@ fn create_dummy_transition(idx: usize) -> Transition {
     }
 }
 
-fn get_test_device() -> <TestBackend as Backend>::Device {
+fn get_test_device() -> <TestBackend as burn::tensor::backend::BackendTypes>::Device {
     Default::default()
 }
 
