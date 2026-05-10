@@ -71,7 +71,11 @@ pub use trainers::{
     TrainerConfig, TrainerConfigBase,
 };
 pub use traits::{BatchedActionSelector, GpuTrainable, GpuTrainableExt, VecEnvironment};
-pub use warmup::{should_train, train_step_with_warmup, train_step_with_warmup_config};
+// Export warmup module and types
+pub use warmup::{
+    should_train, train_step_with_warmup, train_step_with_warmup_config, AccessPattern,
+    StratumConfig, WarmupConfig, WarmupStrategy, WarmupStratum,
+};
 
 // Version info
 pub const VERSION: &str = "0.1.0";

@@ -27,6 +27,8 @@ pub struct TrainingConfig {
     pub progress_interval: usize,
     /// Whether to use parallel environment stepping (default: false, sequential fallback)
     pub use_parallel: bool,
+    /// Warmup strategy for initial buffer filling
+    pub warmup_strategy: crate::warmup::WarmupStrategy,
 }
 
 impl TrainingConfig {
@@ -41,6 +43,7 @@ impl TrainingConfig {
             train_frequency: 4,
             progress_interval: 1000,
             use_parallel: false,
+            warmup_strategy: crate::warmup::WarmupStrategy::PureRandom,
         }
     }
 
@@ -72,6 +75,31 @@ impl TrainingConfig {
     pub fn with_parallel(mut self) -> Self {
         self.use_parallel = true;
         self
+    }
+
+    /// Set warmup strategy.
+    pub fn with_warmup_strategy(mut self, strategy: crate::warmup::WarmupStrategy) -> Self {
+        self.warmup_strategy = strategy;
+        self
+    }
+
+    /// Create WarmupConfig from TrainingConfig.
+    ///
+    /// # Arguments
+    ///
+    /// * `action_dim` - Dimension of the action space
+    /// * `state_dim` - Dimension of the state space
+    pub fn warmup_config(
+        &self,
+        action_dim: usize,
+        state_dim: usize,
+    ) -> crate::warmup::WarmupConfig {
+        crate::warmup::WarmupConfig {
+            strategy: self.warmup_strategy.clone(),
+            action_dim,
+            state_dim,
+            seed: None, // Could add seed field to TrainingConfig if needed
+        }
     }
 
     /// Validate training configuration.
@@ -201,21 +229,36 @@ impl GpuTrainingCoordinator {
 
         log::info!("Starting training: {} episodes", self.config.episodes);
 
-        // Pre-fill buffer with random transitions for fast warmup
-        // (standard DQN practice — avoids slow cold-start where GPU is idle)
+        // Pre-fill buffer using configured warmup strategy
         let buffer_len = agent.buffer().len();
         if buffer_len < self.config.warmup_batch_size {
-            let needed = self.config.warmup_batch_size - buffer_len;
             let action_dim = env.action_space().n;
             let state_dim = env.observation_dim();
-            agent
-                .buffer_mut()
-                .fill_random(needed, action_dim, state_dim);
-            log::info!(
-                "[STAGE:WARMUP] Pre-filled buffer with {} random transitions (buffer now has {})",
-                needed,
-                agent.buffer().len()
-            );
+
+            // Create warmup config from training config
+            let warmup_config = self.config.warmup_config(action_dim, state_dim);
+
+            match &self.config.warmup_strategy {
+                crate::warmup::WarmupStrategy::PureRandom => {
+                    // Use existing fill_random for PureRandom
+                    let needed = self.config.warmup_batch_size - buffer_len;
+                    agent
+                        .buffer_mut()
+                        .fill_random(needed, action_dim, state_dim);
+                    log::info!(
+                        "[STAGE:WARMUP] Pre-filled buffer with {} random transitions",
+                        needed
+                    );
+                }
+                _ => {
+                    // Use stratified warmup for better coverage
+                    agent.buffer_mut().fill_with_strategy(&warmup_config);
+                    log::info!(
+                        "[STAGE:WARMUP] Pre-filled buffer with {:?} transitions",
+                        self.config.warmup_strategy
+                    );
+                }
+            }
         }
 
         // Episode loop

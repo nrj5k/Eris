@@ -51,6 +51,15 @@ pub trait BufferOps {
     fn can_sample(&self, batch_size: usize) -> bool;
     fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize);
     fn push_batch(&mut self, transitions: Vec<Transition>);
+
+    /// Fill buffer using specified warmup strategy
+    ///
+    /// This method dispatches to the appropriate fill method based on
+    /// the strategy in the config.
+    ///
+    /// # Arguments
+    /// * `config` - Warmup configuration including strategy
+    fn fill_with_strategy(&mut self, config: &crate::warmup::WarmupConfig);
 }
 
 impl BufferOps for CpuRingBuffer {
@@ -69,6 +78,23 @@ impl BufferOps for CpuRingBuffer {
     fn push_batch(&mut self, transitions: Vec<Transition>) {
         self.push_batch(transitions);
     }
+
+    fn fill_with_strategy(&mut self, config: &crate::warmup::WarmupConfig) {
+        match &config.strategy {
+            crate::warmup::WarmupStrategy::PureRandom => {
+                // Use existing fill_random for PureRandom
+                self.fill_random(
+                    config.strategy.num_transitions(),
+                    config.action_dim,
+                    config.state_dim,
+                );
+            }
+            _ => {
+                // Use stratified fill for other strategies
+                self.fill_stratified(config);
+            }
+        }
+    }
 }
 
 impl<B: Backend> BufferOps for HybridRingBuffer<B> {
@@ -86,6 +112,21 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
 
     fn push_batch(&mut self, transitions: Vec<Transition>) {
         self.push_batch_transitions(transitions);
+    }
+
+    fn fill_with_strategy(&mut self, config: &crate::warmup::WarmupConfig) {
+        match &config.strategy {
+            crate::warmup::WarmupStrategy::PureRandom => {
+                self.fill_random(
+                    config.strategy.num_transitions(),
+                    config.action_dim,
+                    config.state_dim,
+                );
+            }
+            _ => {
+                self.fill_stratified(config);
+            }
+        }
     }
 }
 
@@ -667,6 +708,40 @@ impl CpuRingBuffer {
             count, action_dim, state_dim
         );
     }
+
+    /// Fill buffer with stratified transitions for better state space coverage
+    ///
+    /// # Arguments
+    /// * `config` - Warmup configuration with strategy
+    pub fn fill_stratified(&mut self, config: &crate::warmup::WarmupConfig) {
+        use crate::warmup::{
+            generate_all_stratified, generate_zipfian_transitions, WarmupStrategy,
+        };
+
+        let transitions = match &config.strategy {
+            WarmupStrategy::PureRandom => {
+                // Should not be called with PureRandom - use fill_random instead
+                log::warn!("fill_stratified called with PureRandom strategy, using default");
+                return;
+            }
+            WarmupStrategy::Stratified { .. } => generate_all_stratified(config),
+            WarmupStrategy::Zipfian { .. } => generate_zipfian_transitions(config),
+        };
+
+        // Push transitions up to capacity
+        let capacity_remaining = self.core.capacity().saturating_sub(self.core.len());
+        let to_push = transitions.len().min(capacity_remaining);
+
+        for transition in transitions.into_iter().take(to_push) {
+            self.push(transition);
+        }
+
+        log::info!(
+            "[STAGE:WARMUP] Filled buffer with {} stratified transitions (strategy: {:?})",
+            to_push,
+            config.strategy
+        );
+    }
 }
 
 impl Default for CpuRingBuffer {
@@ -1102,6 +1177,46 @@ impl<B: Backend> HybridRingBuffer<B> {
         log::info!(
             "[STAGE:WARMUP] Pre-filled buffer with {} random transitions (action_dim={}, state_dim={})",
             count, action_dim, state_dim
+        );
+    }
+
+    /// Fill buffer with stratified transitions for better state space coverage
+    ///
+    /// # Arguments
+    /// * `config` - Warmup configuration with strategy
+    pub fn fill_stratified(&mut self, config: &crate::warmup::WarmupConfig) {
+        use crate::warmup::{
+            generate_all_stratified, generate_zipfian_transitions, WarmupStrategy,
+        };
+
+        let transitions = match &config.strategy {
+            WarmupStrategy::PureRandom => {
+                log::warn!("fill_stratified called with PureRandom strategy, using default");
+                return;
+            }
+            WarmupStrategy::Stratified { .. } => generate_all_stratified(config),
+            WarmupStrategy::Zipfian { .. } => generate_zipfian_transitions(config),
+        };
+
+        // Push transitions up to capacity
+        let capacity_remaining = self.core.capacity().saturating_sub(self.core.len());
+        let to_push = transitions.len().min(capacity_remaining);
+
+        for transition in transitions.into_iter().take(to_push) {
+            // Decompose Transition into components for HybridRingBuffer::push
+            self.push(
+                transition.state,
+                transition.action,
+                transition.reward,
+                transition.next_state,
+                transition.done,
+            );
+        }
+
+        log::info!(
+            "[STAGE:WARMUP] Filled HybridRingBuffer with {} stratified transitions (strategy: {:?})",
+            to_push,
+            config.strategy
         );
     }
 }
@@ -1707,6 +1822,84 @@ impl<B: Backend> GpuRingBuffer<B> {
         self.actions = Some(Tensor::zeros([self.core.capacity()], &self.device));
         self.rewards = Some(Tensor::zeros([self.core.capacity()], &self.device));
         self.dones = Some(Tensor::zeros([self.core.capacity()], &self.device));
+    }
+
+    /// Fill buffer with stratified transitions
+    ///
+    /// Generates stratified transitions on CPU, converts to tensors,
+    /// and pushes to GPU buffer.
+    ///
+    /// # Arguments
+    /// * `config` - Warmup configuration
+    ///
+    /// # Note
+    /// This method respects buffer capacity and will not overwrite existing
+    /// transitions beyond what's needed to fill the buffer.
+    pub fn fill_stratified(&mut self, config: &crate::warmup::WarmupConfig) {
+        use crate::warmup::{
+            generate_all_stratified, generate_zipfian_transitions, WarmupStrategy,
+        };
+
+        // Generate transitions on CPU
+        let transitions = match &config.strategy {
+            WarmupStrategy::PureRandom => {
+                log::warn!("fill_stratified called with PureRandom on GpuRingBuffer");
+                return;
+            }
+            WarmupStrategy::Stratified { .. } => generate_all_stratified(config),
+            WarmupStrategy::Zipfian { .. } => generate_zipfian_transitions(config),
+        };
+
+        // Calculate how many we can actually push
+        let capacity_remaining = self.capacity().saturating_sub(self.len());
+        let to_push = transitions.len().min(capacity_remaining);
+
+        if to_push == 0 {
+            log::debug!("[STAGE:WARMUP] GpuRingBuffer already full, skipping fill_stratified");
+            return;
+        }
+
+        // Take only the transitions we can fit
+        let transitions_to_push: Vec<_> = transitions.into_iter().take(to_push).collect();
+
+        // Push each transition individually
+        for transition in transitions_to_push {
+            self.push_transition_cpu(transition);
+        }
+
+        log::info!(
+            "[STAGE:WARMUP] Filled GpuRingBuffer with {} stratified transitions (strategy: {:?})",
+            to_push,
+            config.strategy
+        );
+    }
+
+    /// Helper to push a CPU transition to GPU buffer
+    ///
+    /// Converts Transition components to GPU tensors and pushes.
+    fn push_transition_cpu(&mut self, transition: Transition) {
+        // Convert state to tensor [1, state_dim]
+        let state_len = transition.state.len();
+        let state = Tensor::from_data(
+            TensorData::new(transition.state, [1, state_len]).convert::<f32>(),
+            &self.device,
+        );
+
+        // Convert next_state to tensor [1, state_dim]
+        let next_state_len = transition.next_state.len();
+        let next_state = Tensor::from_data(
+            TensorData::new(transition.next_state, [1, next_state_len]).convert::<f32>(),
+            &self.device,
+        );
+
+        // Push using existing push method
+        self.push(
+            &state,
+            transition.action,
+            transition.reward,
+            &next_state,
+            transition.done,
+        );
     }
 }
 
@@ -3031,5 +3224,96 @@ mod tests {
         buffer.fill_random(50, 10, 4);
         assert_eq!(buffer.len(), 10); // Capped at capacity
         assert!(buffer.is_full());
+    }
+
+    // ==================== Buffer Fill Stratified Tests (Task 05b) ====================
+
+    #[test]
+    fn test_cpu_ring_buffer_fill_stratified() {
+        use crate::warmup::{WarmupConfig, WarmupStrategy};
+
+        let mut buffer = CpuRingBuffer::new(100);
+        let config = WarmupConfig::new(10, 20).with_strategy(WarmupStrategy::stratified(10));
+
+        buffer.fill_stratified(&config);
+
+        // Should have 80 transitions (8 strata * 10 samples)
+        assert_eq!(buffer.len(), 80);
+
+        // Sample a transition and verify structure
+        let batch = buffer.sample(1).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].state.len(), 20);
+    }
+
+    #[test]
+    fn test_hybrid_ring_buffer_fill_stratified() {
+        use crate::warmup::{WarmupConfig, WarmupStrategy};
+
+        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 20);
+        let config = WarmupConfig::new(10, 20).with_strategy(WarmupStrategy::stratified(10));
+
+        buffer.fill_stratified(&config);
+
+        // Should have 80 transitions (8 strata * 10 samples)
+        assert_eq!(buffer.len(), 80);
+    }
+
+    #[test]
+    fn test_fill_stratified_respects_capacity() {
+        use crate::warmup::{WarmupConfig, WarmupStrategy};
+
+        let mut buffer = CpuRingBuffer::new(50); // Small capacity
+        let config = WarmupConfig::new(10, 20).with_strategy(WarmupStrategy::stratified(10));
+
+        buffer.fill_stratified(&config);
+
+        // Should be capped at capacity (50), since 80 > 50
+        assert_eq!(buffer.len(), 50);
+
+        // Test with even smaller capacity
+        let mut buffer2 = CpuRingBuffer::new(20); // Very small capacity
+        buffer2.fill_stratified(&config);
+
+        // Should be capped at capacity (20)
+        assert_eq!(buffer2.len(), 20);
+    }
+
+    #[test]
+    fn test_fill_random_still_works() {
+        let mut buffer = CpuRingBuffer::new(100);
+        // Use fill_random directly (not via fill_with_strategy with PureRandom)
+        // since PureRandom's num_transitions() returns 0
+        buffer.fill_random(50, 10, 20);
+
+        // Should have transitions (fill_random generates them)
+        assert_eq!(buffer.len(), 50);
+    }
+
+    #[test]
+    fn test_fill_stratified_all_strata_present() {
+        use crate::warmup::{WarmupConfig, WarmupStrategy};
+
+        let mut buffer = CpuRingBuffer::new(200);
+        let config = WarmupConfig::new(10, 20).with_strategy(WarmupStrategy::stratified(20));
+
+        buffer.fill_stratified(&config);
+
+        // Sample multiple transitions and verify variety
+        let batch = buffer.sample(50).unwrap();
+
+        // Calculate variance in states - should be diverse
+        let states: Vec<f32> = batch.iter().flat_map(|t| t.state.iter().cloned()).collect();
+
+        let mean: f32 = states.iter().sum::<f32>() / states.len() as f32;
+        let variance: f32 =
+            states.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / states.len() as f32;
+
+        // High variance indicates diverse samples from different strata
+        assert!(
+            variance > 0.01,
+            "States should be diverse (variance: {})",
+            variance
+        );
     }
 }
