@@ -741,7 +741,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     // Note: VecEnv implements burnme_rly::VecEnvironment via re-export
     let training_config = burnme_rly::coordinator::TrainingConfig::new(
         args.episodes,
-        args.max_steps,
+        args.max_steps * args.episodes,
         args.batch_size,
     )
     .with_warmup_batch_size(args.warmup_batch_size)
@@ -1372,7 +1372,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     // Create training coordinator with configuration
     let training_config = burnme_rly::coordinator::TrainingConfig::new(
         args.episodes,
-        args.max_steps,
+        args.max_steps * args.episodes,
         args.batch_size,
     )
     .with_warmup_batch_size(args.warmup_batch_size)
@@ -1547,7 +1547,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     // Create training coordinator with configuration
     let training_config = burnme_rly::coordinator::TrainingConfig::new(
         args.episodes,
-        args.max_steps,
+        args.max_steps * args.episodes,
         args.batch_size,
     )
     .with_warmup_batch_size(args.warmup_batch_size)
