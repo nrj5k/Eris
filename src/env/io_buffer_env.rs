@@ -16,8 +16,16 @@ const MISS_PENALTY: f64 = -0.5; // Penalty for cache miss
 ///
 /// Range: 0.0 (tape/worst) to 1.0 (memory/best)
 /// Formula: (worst_latency - actual_latency) / worst_latency
-fn calculate_latency_reward(latency: f64) -> f64 {
-    let savings = (WORST_LATENCY - latency) / WORST_LATENCY;
+fn calculate_latency_reward(latency: f64, noise_std: f64, rng: &mut rand_pcg::Pcg64) -> f64 {
+    let actual_latency = if noise_std > 0.0 {
+        use rand_distr::{Distribution, Normal};
+        let normal = Normal::new(0.0, noise_std).unwrap();
+        let noise = normal.sample(rng);
+        (latency + noise).max(0.0) // Latency can't be negative
+    } else {
+        latency
+    };
+    let savings = (WORST_LATENCY - actual_latency) / WORST_LATENCY;
     savings.max(0.0).min(1.0) // Clamp to [0, 1]
 }
 
@@ -54,6 +62,8 @@ pub struct IOBufferEnv {
     max_blob_size: f64,
     /// Maximum access frequency for normalization
     max_frequency: u32,
+    /// Standard deviation of Gaussian noise added to latency (0.0 = no noise)
+    noise_std: f64,
 }
 
 impl IOBufferEnv {
@@ -66,6 +76,7 @@ impl IOBufferEnv {
     /// * `max_steps` - Maximum steps per episode
     /// * `max_blob_size` - Optional max blob size for normalization (default: 2_000_000.0)
     /// * `max_frequency` - Optional max access frequency for normalization (default: 100)
+    /// * `noise_std` - Optional standard deviation of Gaussian noise added to latency (default: 0.0)
     ///
     /// # Errors
     /// Returns error if config or trace files cannot be loaded.
@@ -76,6 +87,7 @@ impl IOBufferEnv {
         max_steps: usize,
         max_blob_size: Option<f64>,
         max_frequency: Option<u32>,
+        noise_std: Option<f64>,
     ) -> Result<Self> {
         use crate::config::Config;
         use rand::SeedableRng;
@@ -112,6 +124,7 @@ impl IOBufferEnv {
             random: rand_pcg::Pcg64::seed_from_u64(42),
             max_blob_size,
             max_frequency,
+            noise_std: noise_std.unwrap_or(0.0),
         })
     }
 
@@ -127,6 +140,7 @@ impl IOBufferEnv {
     /// * `max_steps` - Maximum steps per episode
     /// * `max_blob_size` - Optional max blob size for normalization (default: 2_000_000.0)
     /// * `max_frequency` - Optional max access frequency for normalization (default: 100)
+    /// * `noise_std` - Optional standard deviation of Gaussian noise added to latency (default: 0.0)
     ///
     /// # Errors
     /// Returns error if config file cannot be loaded.
@@ -136,6 +150,7 @@ impl IOBufferEnv {
         max_steps: usize,
         max_blob_size: Option<f64>,
         max_frequency: Option<u32>,
+        noise_std: Option<f64>,
     ) -> Result<Self> {
         use crate::config::Config;
         use rand::SeedableRng;
@@ -164,6 +179,7 @@ impl IOBufferEnv {
             random: rand_pcg::Pcg64::seed_from_u64(42),
             max_blob_size,
             max_frequency,
+            noise_std: noise_std.unwrap_or(0.0),
         })
     }
 
@@ -232,7 +248,11 @@ impl IOBufferEnv {
         if let Some(tier) = self.buffer.get_tier(tier_idx) {
             if tier.write(blob_id, size).is_ok() {
                 let latency = self.tier_configs[tier_idx].access_latency as f64;
-                return Ok(calculate_latency_reward(latency));
+                return Ok(calculate_latency_reward(
+                    latency,
+                    self.noise_std,
+                    &mut self.random,
+                ));
             }
         }
 
@@ -270,7 +290,11 @@ impl IOBufferEnv {
                     if let Some(tier) = self.buffer.get_tier(tier_idx) {
                         if tier.write(blob_id, size).is_ok() {
                             let latency = self.tier_configs[tier_idx].access_latency as f64;
-                            return Ok(calculate_latency_reward(latency));
+                            return Ok(calculate_latency_reward(
+                                latency,
+                                self.noise_std,
+                                &mut self.random,
+                            ));
                         }
                     }
                     // Still full - loop to evict another blob
@@ -284,7 +308,11 @@ impl IOBufferEnv {
         if let Some(tape) = self.buffer.get_tier(last) {
             if tape.write(blob_id, size).is_ok() {
                 let latency = self.tier_configs[last].access_latency as f64;
-                return Ok(calculate_latency_reward(latency));
+                return Ok(calculate_latency_reward(
+                    latency,
+                    self.noise_std,
+                    &mut self.random,
+                ));
             }
         }
 
@@ -329,7 +357,11 @@ impl IOBufferEnv {
                 if tier.contains(blob_id) {
                     // Found, return normalized reward
                     let latency = tier.config.access_latency as f64;
-                    return Ok(calculate_latency_reward(latency));
+                    return Ok(calculate_latency_reward(
+                        latency,
+                        self.noise_std,
+                        &mut self.random,
+                    ));
                 }
             }
         }
@@ -433,6 +465,11 @@ impl IOBufferEnv {
     /// Get tier utilization states [0.0, 1.0] for all tiers
     pub fn get_tier_utilization(&self) -> Vec<f32> {
         self.buffer.get_state()
+    }
+
+    /// Get the configured noise standard deviation
+    pub fn noise_std(&self) -> f64 {
+        self.noise_std
     }
 }
 
@@ -560,6 +597,7 @@ mod tests {
             trace_path,
             TraceFormat::Autodetect,
             100,
+            None,
             None,
             None,
         )
@@ -707,10 +745,12 @@ mod tests {
     #[test]
     fn test_calculate_latency_reward() {
         // Test reward function produces values in [0, 1] range
+        use rand::SeedableRng;
+        let mut rng = rand_pcg::Pcg64::seed_from_u64(42);
 
         // Worst case (tape) - should be near 0
         let tape_latency = 1_000_000.0;
-        let tape_reward = calculate_latency_reward(tape_latency);
+        let tape_reward = calculate_latency_reward(tape_latency, 0.0, &mut rng);
         assert!((0.0..=1.0).contains(&tape_reward));
         assert!(
             tape_reward < 0.01,
@@ -720,7 +760,7 @@ mod tests {
 
         // Best case (memory) - should be near 1
         let memory_latency = 0.01;
-        let memory_reward = calculate_latency_reward(memory_latency);
+        let memory_reward = calculate_latency_reward(memory_latency, 0.0, &mut rng);
         assert!((0.0..=1.0).contains(&memory_reward));
         assert!(
             memory_reward > 0.99,
@@ -730,7 +770,7 @@ mod tests {
 
         // Middle tier (SSD) - should be in between
         let ssd_latency = 100.0;
-        let ssd_reward = calculate_latency_reward(ssd_latency);
+        let ssd_reward = calculate_latency_reward(ssd_latency, 0.0, &mut rng);
         assert!((0.0..=1.0).contains(&ssd_reward));
         assert!(ssd_reward > tape_reward && ssd_reward < memory_reward);
 
@@ -741,19 +781,22 @@ mod tests {
     #[test]
     fn test_reward_range() {
         // Test that rewards are properly bounded
+        use rand::SeedableRng;
+        let mut rng = rand_pcg::Pcg64::seed_from_u64(42);
+
         // Very high latency should clamp to 0
         let high_latency = 2_000_000.0;
-        let high_reward = calculate_latency_reward(high_latency);
+        let high_reward = calculate_latency_reward(high_latency, 0.0, &mut rng);
         assert_eq!(high_reward, 0.0, "Very high latency should clamp to 0");
 
         // Zero latency should give max reward
         let zero_latency = 0.0;
-        let zero_reward = calculate_latency_reward(zero_latency);
+        let zero_reward = calculate_latency_reward(zero_latency, 0.0, &mut rng);
         assert_eq!(zero_reward, 1.0, "Zero latency should give max reward 1.0");
 
         // Negative latency doesn't make sense, but should clamp to 1
         let negative_latency = -10.0;
-        let negative_reward = calculate_latency_reward(negative_latency);
+        let negative_reward = calculate_latency_reward(negative_latency, 0.0, &mut rng);
         assert_eq!(negative_reward, 1.0, "Negative latency should clamp to 1.0");
     }
 

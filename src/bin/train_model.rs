@@ -157,6 +157,15 @@ struct Args {
     #[arg(long, default_value = "100000")]
     buffer_capacity: usize,
 
+    /// Random seed for reproducibility (affects environment RNG and exploration)
+    #[arg(long, default_value = "42")]
+    seed: u64,
+
+    /// Standard deviation of Gaussian noise added to latency measurements (0.0 = no noise)
+    /// Used for accuracy degradation experiments. Value is relative to tier latency.
+    #[arg(long, default_value = "0.0")]
+    noise_std: f64,
+
     /// Exploration strategy for DQN and Bandit policies
     #[arg(long, value_enum, default_value = "epsilon-greedy")]
     exploration: ExplorationStrategy,
@@ -449,6 +458,8 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
         trace_path,
         to_trace_format(&args.trace_format),
         args.max_steps,
+        args.seed,
+        args.noise_std,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -659,6 +670,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         trace_path,
         to_trace_format(&args.trace_format),
         args.max_steps,
+        args.seed,
+        args.noise_std,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -905,8 +918,10 @@ fn run_training<B: burn::tensor::backend::AutodiffBackend>(
         args.max_steps,
         None,
         None,
+        Some(args.noise_std),
     )
     .map_err(|e| format!("Failed to create environment: {}", e))?;
+    env.seed(args.seed);
     #[cfg(debug_assertions)]
     eprintln!("DEBUG: Environment created");
 
@@ -1150,6 +1165,7 @@ fn save_checkpoint<B: burn::tensor::backend::AutodiffBackend>(
 
 /// Train CACHEUS policy (tabular bandit, no deep learning).
 fn run_cacheus_training(args: &Args) -> Result<(), String> {
+    use eris::env::Environment;
     use eris::env::IOBufferEnv;
     use eris::policies::cacheus::CacheusPolicy;
     use eris::policies::{Action, CachePolicy, OnlinePolicy, State, Transition};
@@ -1172,8 +1188,10 @@ fn run_cacheus_training(args: &Args) -> Result<(), String> {
         args.max_steps,
         None,
         None,
+        Some(args.noise_std),
     )
     .map_err(|e| format!("Failed to create env: {}", e))?;
+    env.seed(args.seed);
 
     // Training loop (online learning)
     let mut episode_rewards = Vec::new();
@@ -1311,6 +1329,8 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         trace_path,
         to_trace_format(&args.trace_format),
         args.max_steps,
+        args.seed,
+        args.noise_std,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -1454,6 +1474,8 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         trace_path,
         to_trace_format(&args.trace_format),
         args.max_steps,
+        args.seed,
+        args.noise_std,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -1612,8 +1634,10 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         args.max_steps,
         None,
         None,
+        Some(args.noise_std),
     )
     .map_err(|e| format!("Failed to create env: {}", e))?;
+    env.seed(args.seed);
 
     // Get dimensions from environment
     let state_dim = env.observation_space().dim();

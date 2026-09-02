@@ -29,12 +29,16 @@ impl VecEnv {
     /// * `trace_path` - Path to trace file (CSV or other formats)
     /// * `format` - Format of the trace file (e.g., CSV, Parquet, Autodetect)
     /// * `max_steps` - Maximum steps per episode
+    /// * `base_seed` - Base random seed; each environment gets `base_seed + i`
+    /// * `noise_std` - Standard deviation of Gaussian noise added to latency measurements (0.0 = no noise)
     pub fn new(
         num_envs: usize,
         config_path: &Path,
         trace_path: &Path,
         format: TraceFormat,
         max_steps: usize,
+        base_seed: u64,
+        noise_std: f64,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         // Load trace ONCE (shared across all environments)
         println!("Loading trace file once for {} environments...", num_envs);
@@ -56,10 +60,11 @@ impl VecEnv {
                 max_steps,
                 None,
                 None,
+                Some(noise_std),
             )
             .map_err(|e| format!("Failed to create env {}: {}", i, e))?;
             // FIX: Each env gets unique seed to avoid correlation
-            env.seed(42 + i as u64);
+            env.seed(base_seed + i as u64);
             envs.push(env);
         }
 
@@ -394,7 +399,17 @@ impl BurnmeRlyVecEnvironment for VecEnv {
         }
         #[cfg(not(feature = "parallel"))]
         {
-            self.step_all(actions)
+            let results = self.step_all(actions)?;
+            Ok(results
+                .into_iter()
+                .map(|r| burnme_rly::env::StepResult {
+                    action: r.action,
+                    observation: r.observation,
+                    reward: r.reward,
+                    done: r.done,
+                    info: burnme_rly::env::Info::default(),
+                })
+                .collect())
         }
     }
 

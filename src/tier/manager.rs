@@ -49,6 +49,33 @@ impl BufferEnv {
         self.tiers.iter().map(|t| t.access_count()).collect()
     }
 
+    /// Get hit counts for all tiers
+    pub fn tier_hit_counts(&self) -> Vec<u64> {
+        self.tiers.iter().map(|t| t.hit_count()).collect()
+    }
+
+    /// Get miss counts for all tiers
+    pub fn tier_miss_counts(&self) -> Vec<u64> {
+        self.tiers.iter().map(|t| t.miss_count()).collect()
+    }
+
+    /// Get hit rates for all tiers [0.0, 1.0]
+    pub fn tier_hit_rates(&self) -> Vec<f64> {
+        self.tiers.iter().map(|t| t.hit_rate()).collect()
+    }
+
+    /// Get overall hit rate across all tiers
+    pub fn overall_hit_rate(&self) -> f64 {
+        let total_hits: u64 = self.tiers.iter().map(|t| t.hit_count()).sum();
+        let total_misses: u64 = self.tiers.iter().map(|t| t.miss_count()).sum();
+        let total = total_hits + total_misses;
+        if total > 0 {
+            total_hits as f64 / total as f64
+        } else {
+            0.0
+        }
+    }
+
     /// Get mutable access to a tier by index
     pub fn get_tier(&mut self, idx: usize) -> Option<&mut Tier> {
         self.tiers.get_mut(idx)

@@ -17,6 +17,10 @@ pub struct Tier {
     current_size: f64,
     /// Total number of read operations (for metrics)
     access_count: Cell<u64>,
+    /// Number of successful reads (cache hits)
+    hit_count: Cell<u64>,
+    /// Number of failed reads (cache misses)
+    miss_count: Cell<u64>,
 }
 
 impl Tier {
@@ -27,6 +31,8 @@ impl Tier {
             storage: HashMap::new(),
             current_size: 0.0,
             access_count: Cell::new(0),
+            hit_count: Cell::new(0),
+            miss_count: Cell::new(0),
         }
     }
 
@@ -58,7 +64,13 @@ impl Tier {
     /// Increments access count for metrics tracking
     pub fn read(&self, blob_id: &str) -> Option<f64> {
         self.access_count.set(self.access_count.get() + 1);
-        self.storage.get(blob_id).copied()
+        let result = self.storage.get(blob_id).copied();
+        if result.is_some() {
+            self.hit_count.set(self.hit_count.get() + 1);
+        } else {
+            self.miss_count.set(self.miss_count.get() + 1);
+        }
+        result
     }
 
     /// Remove a blob from this tier
@@ -78,6 +90,8 @@ impl Tier {
         self.storage.clear();
         self.current_size = 0.0;
         self.access_count.set(0);
+        self.hit_count.set(0);
+        self.miss_count.set(0);
     }
 
     /// Get available capacity in this tier
@@ -102,6 +116,26 @@ impl Tier {
     /// Get total access count for this tier
     pub fn access_count(&self) -> u64 {
         self.access_count.get()
+    }
+
+    /// Get number of cache hits for this tier
+    pub fn hit_count(&self) -> u64 {
+        self.hit_count.get()
+    }
+
+    /// Get number of cache misses for this tier
+    pub fn miss_count(&self) -> u64 {
+        self.miss_count.get()
+    }
+
+    /// Get hit rate for this tier [0.0, 1.0]
+    pub fn hit_rate(&self) -> f64 {
+        let total = self.hit_count.get() + self.miss_count.get();
+        if total > 0 {
+            self.hit_count.get() as f64 / total as f64
+        } else {
+            0.0
+        }
     }
 
     /// Get current stored size
