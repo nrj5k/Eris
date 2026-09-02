@@ -2,21 +2,24 @@
 # ============================================================================
 # Eris Experiment Runner Script
 # 
-# Runs all R1/R2/R4 experiments for the paper:
-# - R1: Accuracy degradation (inject noise into latencies)
-# - R1: Per-tier hit rates
-# - R1: 5x runs with error bars
-# - R1: Multi-trace training (HACC, LAMMPS, etc.)
-# - R1: Tiered-LRU baseline
-# - R2/R4: DiskSim throughput comparison
+# Runs R1 experiments for the paper in PRIORITY ORDER:
+#
+# Priority 1: 5x runs with error bars (R1, R4) - HIGH impact
+# Priority 2: Per-tier hit rates (R1) - HIGH impact  
+# Priority 3: Accuracy degradation (R1) - MEDIUM impact
+# Priority 4: Multi-trace training (R1) - MEDIUM impact
+# Priority 5: Tiered-LRU baseline (R1) - MEDIUM impact
+#
+# Note: R2/R4 DiskSim comparison is BLOCKED (needs real DiskSim installed)
 #
 # Usage:
 #   ./scripts/run_experiments.sh [experiment_name]
-#   ./scripts/run_experiments.sh all          # Run all experiments
-#   ./scripts/run_experiments.sh noise        # Run noise injection only
-#   ./scripts/run_experiments.sh multitrace   # Run multi-trace only
-#   ./scripts/run_experiments.sh seed         # Run 5x seed experiments only
-#   ./scripts/run_experiments.sh baseline     # Run LRU baseline only
+#   ./scripts/run_experiments.sh all          # Run all in priority order
+#   ./scripts/run_experiments.sh seeds        # Priority 1: 5x runs
+#   ./scripts/run_experiments.sh hitrates     # Priority 2: Per-tier hit rates
+#   ./scripts/run_experiments.sh noise        # Priority 3: Accuracy degradation
+#   ./scripts/run_experiments.sh multitrace   # Priority 4: Multi-trace training
+#   ./scripts/run_experiments.sh baseline     # Priority 5: Tiered-LRU baseline
 # ============================================================================
 
 set -euo pipefail
@@ -109,33 +112,11 @@ run_train() {
 }
 
 # ============================================================================
-# Experiment 1: R1 Accuracy Degradation (Noise Injection)
+# Priority 1: R1 5x Runs with Error Bars
 # ============================================================================
-run_noise_experiment() {
+run_seeds_experiment() {
     log "========================================"
-    log "EXPERIMENT 1: R1 Accuracy Degradation"
-    log "========================================"
-    
-    local trace="recorder-csv/NWChem-64_combined.csv"
-    local seed=42
-    
-    for policy in "${POLICIES[@]}"; do
-        for noise in "${NOISE_LEVELS[@]}"; do
-            run_train "$policy" "$trace" "$seed" "$noise" \
-                "$RESULTS_DIR/noise" \
-                "noise"
-        done
-    done
-    
-    log "Experiment 1 complete!"
-}
-
-# ============================================================================
-# Experiment 2+3: R1 5x Runs with Error Bars (also captures per-tier hit rates)
-# ============================================================================
-run_seed_experiment() {
-    log "========================================"
-    log "EXPERIMENT 2+3: R1 5x Runs with Error Bars"
+    log "PRIORITY 1: R1 5x Runs with Error Bars"
     log "========================================"
     
     local trace="recorder-csv/NWChem-64_combined.csv"
@@ -149,15 +130,58 @@ run_seed_experiment() {
         done
     done
     
-    log "Experiment 2+3 complete!"
+    log "Priority 1 complete!"
 }
 
 # ============================================================================
-# Experiment 4: R1 Multi-Trace Training
+# Priority 2: R1 Per-Tier Hit Rates
+# ============================================================================
+run_hitrates_experiment() {
+    log "========================================"
+    log "PRIORITY 2: R1 Per-Tier Hit Rates"
+    log "========================================"
+    
+    local trace="recorder-csv/NWChem-64_combined.csv"
+    local seed=42
+    local noise=0.0
+    
+    for policy in "${POLICIES[@]}"; do
+        run_train "$policy" "$trace" "$seed" "$noise" \
+            "$RESULTS_DIR/hitrates" \
+            "hitrates"
+    done
+    
+    log "Priority 2 complete!"
+}
+
+# ============================================================================
+# Priority 3: R1 Accuracy Degradation (Noise Injection)
+# ============================================================================
+run_noise_experiment() {
+    log "========================================"
+    log "PRIORITY 3: R1 Accuracy Degradation"
+    log "========================================"
+    
+    local trace="recorder-csv/NWChem-64_combined.csv"
+    local seed=42
+    
+    for policy in "${POLICIES[@]}"; do
+        for noise in "${NOISE_LEVELS[@]}"; do
+            run_train "$policy" "$trace" "$seed" "$noise" \
+                "$RESULTS_DIR/noise" \
+                "noise"
+        done
+    done
+    
+    log "Priority 3 complete!"
+}
+
+# ============================================================================
+# Priority 4: R1 Multi-Trace Training
 # ============================================================================
 run_multitrace_experiment() {
     log "========================================"
-    log "EXPERIMENT 4: R1 Multi-Trace Training"
+    log "PRIORITY 4: R1 Multi-Trace Training"
     log "========================================"
     
     local seed=42
@@ -171,15 +195,15 @@ run_multitrace_experiment() {
         done
     done
     
-    log "Experiment 4 complete!"
+    log "Priority 4 complete!"
 }
 
 # ============================================================================
-# Experiment 5: R1 Tiered-LRU Baseline
+# Priority 5: R1 Tiered-LRU Baseline
 # ============================================================================
 run_baseline_experiment() {
     log "========================================"
-    log "EXPERIMENT 5: R1 Tiered-LRU Baseline"
+    log "PRIORITY 5: R1 Tiered-LRU Baseline"
     log "========================================"
     
     local seed=42
@@ -192,7 +216,7 @@ run_baseline_experiment() {
         "$RESULTS_DIR/baseline" \
         "baseline_lru"
     
-    log "Experiment 5 complete!"
+    log "Priority 5 complete!"
 }
 
 # ============================================================================
@@ -209,16 +233,20 @@ main() {
     
     case "$experiment" in
         all)
+            run_seeds_experiment
+            run_hitrates_experiment
             run_noise_experiment
-            run_seed_experiment
             run_multitrace_experiment
             run_baseline_experiment
             ;;
+        seeds)
+            run_seeds_experiment
+            ;;
+        hitrates)
+            run_hitrates_experiment
+            ;;
         noise)
             run_noise_experiment
-            ;;
-        seed|seeds)
-            run_seed_experiment
             ;;
         multitrace)
             run_multitrace_experiment
@@ -228,7 +256,7 @@ main() {
             ;;
         *)
             echo "Unknown experiment: $experiment"
-            echo "Usage: $0 [all|noise|seed|multitrace|baseline]"
+            echo "Usage: $0 [all|seeds|hitrates|noise|multitrace|baseline]"
             exit 1
             ;;
     esac
