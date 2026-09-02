@@ -19,7 +19,7 @@ type TestBackend = Autodiff<NdArray>;
 
 #[test]
 fn test_dqn_different_tier_counts() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
 
     for num_tiers in [3, 5, 7].iter() {
         // DQN action_dim = num_tiers * 2 (read/write operations)
@@ -71,7 +71,7 @@ fn test_dqn_different_tier_counts() {
 
 #[test]
 fn test_bandit_different_tier_counts() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
 
     for num_tiers in [3, 5, 7].iter() {
         let bandit_config = BanditConfig::builder()
@@ -125,7 +125,7 @@ fn test_bandit_different_tier_counts() {
 
 #[test]
 fn test_action_dimensions_match_tiers() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
 
     // Test that action dimensions correctly scale with tier count
     for num_tiers in [1, 2, 3, 5, 10].iter() {
@@ -192,7 +192,7 @@ fn test_action_dimensions_match_tiers() {
 
 #[test]
 fn test_dqn_different_exploration_strategies() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
     let dqn_config = DQNConfig::builder()
         .input_dim(10)
         .hidden_layers(vec![64])
@@ -249,7 +249,7 @@ fn test_dqn_different_exploration_strategies() {
 
 #[test]
 fn test_bandit_different_exploration_strategies() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
 
     let bandit_config = BanditConfig::builder()
         .input_dim(10)
@@ -312,7 +312,7 @@ fn test_bandit_different_exploration_strategies() {
 
 #[test]
 fn test_dqn_short_training_run() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
     let dqn_config = DQNConfig::builder()
         .input_dim(15)
         .hidden_layers(vec![64])
@@ -368,7 +368,7 @@ fn test_dqn_short_training_run() {
 
 #[test]
 fn test_bandit_short_training_run() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
 
     let bandit_config = BanditConfig::builder()
         .input_dim(15)
@@ -433,7 +433,7 @@ fn test_bandit_short_training_run() {
 
 #[test]
 fn test_policy_type_distinction() {
-    let device = Default::default();
+    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
 
     // Create DQN
     let dqn_config = DQNConfig::builder()

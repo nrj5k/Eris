@@ -3,7 +3,6 @@
 
 [cubecl]
 # Enable autotuning for optimal kernel selection
-autotune = true
 
 [cubecl.autotune]
 # Balanced autotuning - good performance without excessive compile time

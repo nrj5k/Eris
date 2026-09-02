@@ -3,7 +3,6 @@
 
 [cubecl]
 # Enable autotuning for kernel selection
-autotune = true
 
 [cubecl.autotune]
 # Autotuning level: minimal, balanced, or exhaustive
