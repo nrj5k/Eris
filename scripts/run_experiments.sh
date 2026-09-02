@@ -17,7 +17,6 @@
 #   ./scripts/run_experiments.sh multitrace   # Run multi-trace only
 #   ./scripts/run_experiments.sh seed         # Run 5x seed experiments only
 #   ./scripts/run_experiments.sh baseline     # Run LRU baseline only
-#   ./scripts/run_experiments.sh disksim      # Run DiskSim comparison only
 # ============================================================================
 
 set -euo pipefail
@@ -109,28 +108,6 @@ run_train() {
     log "Completed: $label (log: $log_file)"
 }
 
-run_disksim() {
-    local trace=$1
-    local policy=${2:-lru}
-    local output_dir=$3
-    
-    local trace_name=$(basename "$trace" .csv)
-    local log_file="$LOG_DIR/disksim_${policy}_${trace_name}.log"
-    
-    log "Running DiskSim: policy=$policy | trace=$trace_name"
-    
-    mkdir -p "$output_dir"
-    
-    cargo run --release --bin disksim_benchmark --features $FEATURES -- \
-        --trace-file "$trace" \
-        --policy "$policy" \
-        --steps 10000 \
-        --output "$output_dir" \
-        2>&1 | tee "$log_file"
-    
-    log "Completed DiskSim (log: $log_file)"
-}
-
 # ============================================================================
 # Experiment 1: R1 Accuracy Degradation (Noise Injection)
 # ============================================================================
@@ -215,27 +192,7 @@ run_baseline_experiment() {
         "$RESULTS_DIR/baseline" \
         "baseline_lru"
     
-    # Also run DiskSim LRU for comparison
-    run_disksim "$trace" "lru" "$RESULTS_DIR/baseline"
-    
     log "Experiment 5 complete!"
-}
-
-# ============================================================================
-# Experiment 6: R2/R4 DiskSim Throughput Comparison
-# ============================================================================
-run_disksim_experiment() {
-    log "========================================"
-    log "EXPERIMENT 6: R2/R4 DiskSim Throughput Comparison"
-    log "========================================"
-    
-    for trace in "${TRACES[@]}"; do
-        run_disksim "$trace" "lru" "$RESULTS_DIR/disksim"
-        run_disksim "$trace" "fifo" "$RESULTS_DIR/disksim"
-        run_disksim "$trace" "random" "$RESULTS_DIR/disksim"
-    done
-    
-    log "Experiment 6 complete!"
 }
 
 # ============================================================================
@@ -256,7 +213,6 @@ main() {
             run_seed_experiment
             run_multitrace_experiment
             run_baseline_experiment
-            run_disksim_experiment
             ;;
         noise)
             run_noise_experiment
@@ -270,12 +226,9 @@ main() {
         baseline)
             run_baseline_experiment
             ;;
-        disksim)
-            run_disksim_experiment
-            ;;
         *)
             echo "Unknown experiment: $experiment"
-            echo "Usage: $0 [all|noise|seed|multitrace|baseline|disksim]"
+            echo "Usage: $0 [all|noise|seed|multitrace|baseline]"
             exit 1
             ;;
     esac
