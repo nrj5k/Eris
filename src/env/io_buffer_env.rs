@@ -64,6 +64,10 @@ pub struct IOBufferEnv {
     max_frequency: u32,
     /// Standard deviation of Gaussian noise added to latency (0.0 = no noise)
     noise_std: f64,
+    /// Cumulative hits across all episodes (never reset)
+    cumulative_hits: u64,
+    /// Cumulative misses across all episodes (never reset)
+    cumulative_misses: u64,
 }
 
 impl IOBufferEnv {
@@ -125,6 +129,8 @@ impl IOBufferEnv {
             max_blob_size,
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
+            cumulative_hits: 0,
+            cumulative_misses: 0,
         })
     }
 
@@ -180,6 +186,8 @@ impl IOBufferEnv {
             max_blob_size,
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
+            cumulative_hits: 0,
+            cumulative_misses: 0,
         })
     }
 
@@ -355,6 +363,8 @@ impl IOBufferEnv {
         for i in 0..self.buffer.num_tiers() {
             if let Some(tier) = self.buffer.get_tier_ref(i) {
                 if tier.contains(blob_id) {
+                    // Record the cache hit for per-tier statistics (R1 experiment)
+                    tier.record_hit();
                     // Found, return normalized reward
                     let latency = tier.config.access_latency as f64;
                     return Ok(calculate_latency_reward(
@@ -364,6 +374,11 @@ impl IOBufferEnv {
                     ));
                 }
             }
+        }
+
+        // Record the miss on tier 0 (the requested/default tier) for statistics
+        if let Some(tier) = self.buffer.get_tier_ref(0) {
+            tier.record_miss();
         }
 
         // Blob not found, return miss penalty
@@ -401,7 +416,7 @@ impl IOBufferEnv {
 
             if score < lowest_score {
                 lowest_score = score;
-                if let Some(size) = tier.read(blob_id) {
+                if let Some(size) = tier.peek_size(blob_id) {
                     evict_candidate = Some((blob_id.clone(), size));
                 }
             }
@@ -467,6 +482,45 @@ impl IOBufferEnv {
         self.buffer.get_state()
     }
 
+    /// Get per-tier hit rates [0.0, 1.0] for this environment
+    pub fn tier_hit_rates(&self) -> Vec<f64> {
+        self.buffer.tier_hit_rates()
+    }
+
+    /// Get overall hit rate [0.0, 1.0] for this environment
+    pub fn overall_hit_rate(&self) -> f64 {
+        self.buffer.overall_hit_rate()
+    }
+
+    /// Get total hit count across all tiers for this environment
+    pub fn total_hits(&self) -> u64 {
+        let current: u64 = self.buffer.tier_hit_counts().iter().sum();
+        self.cumulative_hits + current
+    }
+
+    /// Get total miss count across all tiers for this environment
+    pub fn total_misses(&self) -> u64 {
+        let current: u64 = self.buffer.tier_miss_counts().iter().sum();
+        self.cumulative_misses + current
+    }
+
+    /// Get hits and misses for a specific tier: (hits, misses)
+    pub fn tier_hit_miss_for(&self, tier_idx: usize) -> (u64, u64) {
+        let hits = self
+            .buffer
+            .tier_hit_counts()
+            .get(tier_idx)
+            .copied()
+            .unwrap_or(0);
+        let misses = self
+            .buffer
+            .tier_miss_counts()
+            .get(tier_idx)
+            .copied()
+            .unwrap_or(0);
+        (hits, misses)
+    }
+
     /// Get the configured noise standard deviation
     pub fn noise_std(&self) -> f64 {
         self.noise_std
@@ -477,6 +531,12 @@ impl IOBufferEnv {
 impl IOBufferEnv {
     /// Reset the environment and return initial observation
     pub fn reset(&mut self) -> Vec<f64> {
+        // Accumulate stats before buffer reset clears them
+        let hits: u64 = self.buffer.tier_hit_counts().iter().sum();
+        let misses: u64 = self.buffer.tier_miss_counts().iter().sum();
+        self.cumulative_hits += hits;
+        self.cumulative_misses += misses;
+
         // Reset trace
         self.trace.reset();
 

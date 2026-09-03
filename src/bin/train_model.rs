@@ -755,10 +755,67 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .run_training(&mut policy, &mut vec_env, &device, "checkpoints/metis_v2")
         .map_err(|e| format!("Training failed: {}", e))?;
 
+    // Per-tier hit rate logging (R1 experiment)
+    let tier_hit_rates = vec_env.aggregate_tier_hit_rates();
+    let overall_hit_rate = vec_env.aggregate_overall_hit_rate();
+    println!("[TIER-STATS] Overall hit rate: {:.4}", overall_hit_rate);
+    for (tier_idx, rate) in tier_hit_rates.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
+    }
+
     println!(
         "Training complete! Episodes: {}, Avg reward: {:.2}",
         metrics.total_episodes, metrics.avg_reward
     );
+
+    // Write structured JSON results for experiment analysis
+    let elapsed = std::time::Duration::from_secs_f64(metrics.training_time_secs.unwrap_or(0.0));
+    let results_json = serde_json::json!({
+        "policy": "metis",
+        "trace_file": trace_path.to_str().unwrap_or("unknown"),
+        "seed": args.seed,
+        "noise_std": args.noise_std,
+        "episodes": metrics.total_episodes,
+        "total_steps": metrics.total_steps,
+        "avg_reward": metrics.avg_reward,
+        "final_loss": metrics.final_loss,
+        "best_reward": metrics.best_reward,
+        "elapsed_secs": metrics.training_time_secs.unwrap_or(elapsed.as_secs_f64()),
+        "steps_per_second": metrics.steps_per_second.or_else(|| {
+            let secs = metrics.training_time_secs.unwrap_or_else(|| std::time::Instant::now().elapsed().as_secs_f64());
+            if secs > 0.0 { Some(metrics.total_steps as f64 / secs) } else { None }
+        }),
+        "overall_hit_rate": overall_hit_rate,
+        "tier_hit_rates": tier_hit_rates,
+        "config": {
+            "episodes": args.episodes,
+            "max_steps": args.max_steps,
+            "batch_size": args.batch_size,
+            "warmup_batch_size": args.warmup_batch_size,
+            "num_envs": args.num_envs,
+            "buffer_capacity": args.buffer_capacity,
+            "learning_rate": args.learning_rate,
+            "backend": args.backend,
+        }
+    });
+
+    let results_dir = std::path::Path::new("results/experiments");
+    std::fs::create_dir_all(results_dir)
+        .map_err(|e| format!("Failed to create results dir: {}", e))?;
+    let trace_name = trace_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("trace");
+    let results_path = results_dir.join(format!(
+        "{}_{}_seed{}_noise{:.2}.json",
+        "metis", trace_name, args.seed, args.noise_std
+    ));
+    std::fs::write(
+        &results_path,
+        serde_json::to_string_pretty(&results_json).unwrap(),
+    )
+    .map_err(|e| format!("Failed to write results: {}", e))?;
+    println!("[RESULTS] Saved to: {:?}", results_path);
 
     Ok(())
 }
@@ -1403,6 +1460,14 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
 
+    // Per-tier hit rate logging (R1 experiment)
+    let tier_hit_rates = vec_env.aggregate_tier_hit_rates();
+    let overall_hit_rate = vec_env.aggregate_overall_hit_rate();
+    println!("[TIER-STATS] Overall hit rate: {:.4}", overall_hit_rate);
+    for (tier_idx, rate) in tier_hit_rates.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
+    }
+
     // Print final metrics
     println!("\n{}", "=".repeat(60));
     tracing::info!("[STAGE:DONE] Catcher Training Complete!");
@@ -1422,6 +1487,51 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         metrics.total_steps as f64 / elapsed.as_secs_f64()
     );
     println!("\nCheckpoints saved to: checkpoints/catcher_episode_*.mpk");
+
+    // Write structured JSON results for experiment analysis
+    let results_json = serde_json::json!({
+        "policy": "catcher",
+        "trace_file": trace_path.to_str().unwrap_or("unknown"),
+        "seed": args.seed,
+        "noise_std": args.noise_std,
+        "episodes": metrics.total_episodes,
+        "total_steps": metrics.total_steps,
+        "avg_reward": metrics.avg_reward,
+        "final_loss": metrics.final_loss,
+        "best_reward": metrics.best_reward,
+        "elapsed_secs": metrics.training_time_secs.unwrap_or(elapsed.as_secs_f64()),
+        "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
+        "overall_hit_rate": overall_hit_rate,
+        "tier_hit_rates": tier_hit_rates,
+        "config": {
+            "episodes": args.episodes,
+            "max_steps": args.max_steps,
+            "batch_size": args.batch_size,
+            "warmup_batch_size": args.warmup_batch_size,
+            "num_envs": args.num_envs,
+            "buffer_capacity": args.buffer_capacity,
+            "learning_rate": args.learning_rate,
+            "backend": args.backend,
+        }
+    });
+
+    let results_dir = std::path::Path::new("results/experiments");
+    std::fs::create_dir_all(results_dir)
+        .map_err(|e| format!("Failed to create results dir: {}", e))?;
+    let trace_name = trace_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("trace");
+    let results_path = results_dir.join(format!(
+        "{}_{}_seed{}_noise{:.2}.json",
+        "catcher", trace_name, args.seed, args.noise_std
+    ));
+    std::fs::write(
+        &results_path,
+        serde_json::to_string_pretty(&results_json).unwrap(),
+    )
+    .map_err(|e| format!("Failed to write results: {}", e))?;
+    println!("[RESULTS] Saved to: {:?}", results_path);
 
     Ok(())
 }
@@ -1578,6 +1688,14 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
 
+    // Per-tier hit rate logging (R1 experiment)
+    let tier_hit_rates = vec_env.aggregate_tier_hit_rates();
+    let overall_hit_rate = vec_env.aggregate_overall_hit_rate();
+    println!("[TIER-STATS] Overall hit rate: {:.4}", overall_hit_rate);
+    for (tier_idx, rate) in tier_hit_rates.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
+    }
+
     // Print final metrics
     println!("\n{}", "=".repeat(60));
     tracing::info!("[STAGE:DONE] Training Complete!");
@@ -1597,6 +1715,51 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         metrics.total_steps as f64 / elapsed.as_secs_f64()
     );
     println!("\nCheckpoints saved to: checkpoints/dqn_episode_*.mpk");
+
+    // Write structured JSON results for experiment analysis
+    let results_json = serde_json::json!({
+        "policy": "dqn",
+        "trace_file": trace_path.to_str().unwrap_or("unknown"),
+        "seed": args.seed,
+        "noise_std": args.noise_std,
+        "episodes": metrics.total_episodes,
+        "total_steps": metrics.total_steps,
+        "avg_reward": metrics.avg_reward,
+        "final_loss": metrics.final_loss,
+        "best_reward": metrics.best_reward,
+        "elapsed_secs": metrics.training_time_secs.unwrap_or(elapsed.as_secs_f64()),
+        "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
+        "overall_hit_rate": overall_hit_rate,
+        "tier_hit_rates": tier_hit_rates,
+        "config": {
+            "episodes": args.episodes,
+            "max_steps": args.max_steps,
+            "batch_size": args.batch_size,
+            "warmup_batch_size": args.warmup_batch_size,
+            "num_envs": args.num_envs,
+            "buffer_capacity": args.buffer_capacity,
+            "learning_rate": args.learning_rate,
+            "backend": args.backend,
+        }
+    });
+
+    let results_dir = std::path::Path::new("results/experiments");
+    std::fs::create_dir_all(results_dir)
+        .map_err(|e| format!("Failed to create results dir: {}", e))?;
+    let trace_name = trace_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("trace");
+    let results_path = results_dir.join(format!(
+        "{}_{}_seed{}_noise{:.2}.json",
+        "dqn", trace_name, args.seed, args.noise_std
+    ));
+    std::fs::write(
+        &results_path,
+        serde_json::to_string_pretty(&results_json).unwrap(),
+    )
+    .map_err(|e| format!("Failed to write results: {}", e))?;
+    println!("[RESULTS] Saved to: {:?}", results_path);
 
     Ok(())
 }

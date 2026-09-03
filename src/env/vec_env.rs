@@ -212,6 +212,40 @@ impl VecEnv {
         results.iter().map(|r| r.reward).collect()
     }
 
+    /// Aggregate per-tier hit rates across all environments (weighted by access counts)
+    pub fn aggregate_tier_hit_rates(&self) -> Vec<f64> {
+        let num_tiers = self
+            .envs
+            .first()
+            .map(|e| e.tier_hit_rates().len())
+            .unwrap_or(0);
+        let mut rates = Vec::with_capacity(num_tiers);
+
+        for t in 0..num_tiers {
+            let hits: u64 = self.envs.iter().map(|e| e.tier_hit_miss_for(t).0).sum();
+            let misses: u64 = self.envs.iter().map(|e| e.tier_hit_miss_for(t).1).sum();
+            let total = hits + misses;
+            rates.push(if total > 0 {
+                hits as f64 / total as f64
+            } else {
+                0.0
+            });
+        }
+        rates
+    }
+
+    /// Aggregate overall hit rate across all environments
+    pub fn aggregate_overall_hit_rate(&self) -> f64 {
+        let hits: u64 = self.envs.iter().map(|e| e.total_hits()).sum();
+        let misses: u64 = self.envs.iter().map(|e| e.total_misses()).sum();
+        let total = hits + misses;
+        if total > 0 {
+            hits as f64 / total as f64
+        } else {
+            0.0
+        }
+    }
+
     /// Step all environments in parallel using Rayon
     ///
     /// This uses CPU parallelism to step multiple environments simultaneously,

@@ -118,6 +118,33 @@ impl Tier {
         self.access_count.get()
     }
 
+    /// Record a cache hit without performing a read lookup
+    ///
+    /// Used when the caller checks existence via `contains()` and wants
+    /// the hit counted in statistics without incrementing access_count
+    /// (which `read()` would do).
+    pub fn record_hit(&self) {
+        self.hit_count.set(self.hit_count.get() + 1);
+    }
+
+    /// Record a cache miss without performing a read lookup
+    ///
+    /// Used when the caller determines a blob is absent via `contains()`
+    /// and wants the miss counted in statistics without incrementing
+    /// access_count (which `read()` would do).
+    pub fn record_miss(&self) {
+        self.miss_count.set(self.miss_count.get() + 1);
+    }
+
+    /// Look up a blob's size WITHOUT touching any counters
+    ///
+    /// Unlike `read()`, this does not increment access_count, hit_count,
+    /// or miss_count. Used by eviction candidate scoring, which needs the
+    /// size but should not pollute cache statistics.
+    pub fn peek_size(&self, blob_id: &str) -> Option<f64> {
+        self.storage.get(blob_id).copied()
+    }
+
     /// Get number of cache hits for this tier
     pub fn hit_count(&self) -> u64 {
         self.hit_count.get()
