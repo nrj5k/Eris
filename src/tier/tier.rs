@@ -21,6 +21,8 @@ pub struct Tier {
     hit_count: Cell<u64>,
     /// Number of failed reads (cache misses)
     miss_count: Cell<u64>,
+    /// Number of write operations to this tier
+    write_count: Cell<u64>,
 }
 
 impl Tier {
@@ -33,6 +35,7 @@ impl Tier {
             access_count: Cell::new(0),
             hit_count: Cell::new(0),
             miss_count: Cell::new(0),
+            write_count: Cell::new(0),
         }
     }
 
@@ -55,6 +58,7 @@ impl Tier {
         }
 
         self.storage.insert(blob_id.to_string(), size);
+        self.write_count.set(self.write_count.get() + 1);
         self.current_size += size;
         Ok(())
     }
@@ -92,6 +96,7 @@ impl Tier {
         self.access_count.set(0);
         self.hit_count.set(0);
         self.miss_count.set(0);
+        self.write_count.set(0);
     }
 
     /// Get available capacity in this tier
@@ -168,6 +173,16 @@ impl Tier {
     /// Get current stored size
     pub fn current_size(&self) -> f64 {
         self.current_size
+    }
+
+    /// Get number of distinct blobs stored in this tier
+    pub fn item_count(&self) -> usize {
+        self.storage.len()
+    }
+
+    /// Get number of successful write operations to this tier
+    pub fn write_count(&self) -> u64 {
+        self.write_count.get()
     }
 
     /// Get number of blobs in this tier

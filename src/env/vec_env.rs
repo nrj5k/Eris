@@ -234,6 +234,49 @@ impl VecEnv {
         rates
     }
 
+    /// Aggregate per-tier utilization across all environments (mean)
+    pub fn aggregate_tier_utilizations(&self) -> Vec<f32> {
+        let num_tiers = self
+            .envs
+            .first()
+            .map(|e| e.tier_utilizations().len())
+            .unwrap_or(0);
+        (0..num_tiers)
+            .map(|t| {
+                let sum: f32 = self.envs.iter().map(|e| e.tier_utilizations()[t]).sum();
+                sum / self.envs.len().max(1) as f32
+            })
+            .collect()
+    }
+
+    /// Aggregate per-tier item counts across all environments (mean)
+    pub fn aggregate_tier_item_counts(&self) -> Vec<f64> {
+        let num_tiers = self
+            .envs
+            .first()
+            .map(|e| e.tier_item_counts().len())
+            .unwrap_or(0);
+        (0..num_tiers)
+            .map(|t| {
+                let sum: usize = self.envs.iter().map(|e| e.tier_item_counts()[t]).sum();
+                sum as f64 / self.envs.len().max(1) as f64
+            })
+            .collect()
+    }
+
+    /// Aggregate per-tier write counts across all environments (sum)
+    pub fn aggregate_tier_write_counts(&self) -> Vec<u64> {
+        let num_tiers = self
+            .envs
+            .first()
+            .map(|e| e.tier_write_count_for(0))
+            .map(|_| self.envs[0].tier_utilizations().len())
+            .unwrap_or(0);
+        (0..num_tiers)
+            .map(|t| self.envs.iter().map(|e| e.tier_write_count_for(t)).sum())
+            .collect()
+    }
+
     /// Aggregate overall hit rate across all environments
     pub fn aggregate_overall_hit_rate(&self) -> f64 {
         let hits: u64 = self.envs.iter().map(|e| e.total_hits()).sum();

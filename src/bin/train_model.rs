@@ -763,6 +763,20 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
     }
 
+    // Per-tier usage logging (R1 experiment: is there data in each tier?)
+    let tier_utilizations = vec_env.aggregate_tier_utilizations();
+    let tier_item_counts = vec_env.aggregate_tier_item_counts();
+    let tier_write_counts = vec_env.aggregate_tier_write_counts();
+    for tier_idx in 0..tier_utilizations.len() {
+        println!(
+            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
+            tier_idx,
+            tier_utilizations[tier_idx],
+            tier_item_counts[tier_idx],
+            tier_write_counts[tier_idx]
+        );
+    }
+
     println!(
         "Training complete! Episodes: {}, Avg reward: {:.2}",
         metrics.total_episodes, metrics.avg_reward
@@ -787,6 +801,9 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         }),
         "overall_hit_rate": overall_hit_rate,
         "tier_hit_rates": tier_hit_rates,
+        "tier_utilizations": tier_utilizations,
+        "tier_item_counts": tier_item_counts,
+        "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
             "max_steps": args.max_steps,
@@ -1468,6 +1485,20 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
     }
 
+    // Per-tier usage logging (R1 experiment: is there data in each tier?)
+    let tier_utilizations = vec_env.aggregate_tier_utilizations();
+    let tier_item_counts = vec_env.aggregate_tier_item_counts();
+    let tier_write_counts = vec_env.aggregate_tier_write_counts();
+    for tier_idx in 0..tier_utilizations.len() {
+        println!(
+            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
+            tier_idx,
+            tier_utilizations[tier_idx],
+            tier_item_counts[tier_idx],
+            tier_write_counts[tier_idx]
+        );
+    }
+
     // Print final metrics
     println!("\n{}", "=".repeat(60));
     tracing::info!("[STAGE:DONE] Catcher Training Complete!");
@@ -1503,6 +1534,9 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
         "overall_hit_rate": overall_hit_rate,
         "tier_hit_rates": tier_hit_rates,
+        "tier_utilizations": tier_utilizations,
+        "tier_item_counts": tier_item_counts,
+        "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
             "max_steps": args.max_steps,
@@ -1696,6 +1730,20 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
     }
 
+    // Per-tier usage logging (R1 experiment: is there data in each tier?)
+    let tier_utilizations = vec_env.aggregate_tier_utilizations();
+    let tier_item_counts = vec_env.aggregate_tier_item_counts();
+    let tier_write_counts = vec_env.aggregate_tier_write_counts();
+    for tier_idx in 0..tier_utilizations.len() {
+        println!(
+            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
+            tier_idx,
+            tier_utilizations[tier_idx],
+            tier_item_counts[tier_idx],
+            tier_write_counts[tier_idx]
+        );
+    }
+
     // Print final metrics
     println!("\n{}", "=".repeat(60));
     tracing::info!("[STAGE:DONE] Training Complete!");
@@ -1731,6 +1779,9 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
         "overall_hit_rate": overall_hit_rate,
         "tier_hit_rates": tier_hit_rates,
+        "tier_utilizations": tier_utilizations,
+        "tier_item_counts": tier_item_counts,
+        "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
             "max_steps": args.max_steps,

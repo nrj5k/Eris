@@ -487,6 +487,25 @@ impl IOBufferEnv {
         self.buffer.tier_hit_rates()
     }
 
+    /// Get per-tier utilization [0.0, 1.0]
+    pub fn tier_utilizations(&self) -> Vec<f32> {
+        self.buffer.tier_utilizations()
+    }
+
+    /// Get per-tier item counts
+    pub fn tier_item_counts(&self) -> Vec<usize> {
+        self.buffer.tier_item_counts()
+    }
+
+    /// Get write count for a specific tier
+    pub fn tier_write_count_for(&self, tier_idx: usize) -> u64 {
+        self.buffer
+            .tier_write_counts()
+            .get(tier_idx)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Get overall hit rate [0.0, 1.0] for this environment
     pub fn overall_hit_rate(&self) -> f64 {
         self.buffer.overall_hit_rate()

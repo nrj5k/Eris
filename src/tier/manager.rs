@@ -64,6 +64,21 @@ impl BufferEnv {
         self.tiers.iter().map(|t| t.hit_rate()).collect()
     }
 
+    /// Get utilization [0.0, 1.0] for all tiers
+    pub fn tier_utilizations(&self) -> Vec<f32> {
+        self.tiers.iter().map(|t| t.utilization()).collect()
+    }
+
+    /// Get item counts for all tiers
+    pub fn tier_item_counts(&self) -> Vec<usize> {
+        self.tiers.iter().map(|t| t.item_count()).collect()
+    }
+
+    /// Get write counts for all tiers
+    pub fn tier_write_counts(&self) -> Vec<u64> {
+        self.tiers.iter().map(|t| t.write_count()).collect()
+    }
+
     /// Get overall hit rate across all tiers
     pub fn overall_hit_rate(&self) -> f64 {
         let total_hits: u64 = self.tiers.iter().map(|t| t.hit_count()).sum();
