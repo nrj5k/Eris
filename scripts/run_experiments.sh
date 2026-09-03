@@ -64,7 +64,8 @@ TRACES=(
 )
 
 # Policies to test
-POLICIES=("metis-v2" "dqn" "catcher")
+# metis-v2 excluded: 0-episodes bug, being fixed last. Add back after fix.
+POLICIES=("dqn" "catcher")
 
 # Output directories
 RESULTS_DIR="results/experiments"
@@ -208,18 +209,18 @@ run_multitrace_experiment() {
 # ============================================================================
 run_baseline_experiment() {
     log "========================================"
-    log "PRIORITY 5: R1 Tiered-LRU Baseline"
+    log "PRIORITY 5: R1 Tiered-LRU Baseline (all traces)"
     log "========================================"
     
     local seed=42
     local noise=0.0
-    local trace="recorder-csv/NWChem-64_combined.csv"
     
-    # Run LRU baseline (using bandit model type as placeholder for LRU)
-    # TODO: Add lru to ModelType enum in train_model.rs
-    run_train "bandit" "$trace" "$seed" "$noise" \
-        "$RESULTS_DIR/baseline" \
-        "baseline_lru"
+    # LRU baseline via bandit model type (placeholder for LRU)
+    for trace in "${TRACES[@]}"; do
+        run_train "bandit" "$trace" "$seed" "$noise" \
+            "$RESULTS_DIR/baseline" \
+            "baseline_lru"
+    done
     
     log "Priority 5 complete!"
 }
