@@ -92,6 +92,15 @@ fn validate_batch_size(s: &str) -> Result<usize, String> {
     Ok(size)
 }
 
+/// Validate cache fraction: must be in (0.0, 1.0]
+fn validate_cache_fraction(s: &str) -> Result<f64, String> {
+    let f: f64 = s.parse().map_err(|_| "Invalid number".to_string())?;
+    if f <= 0.0 || f > 1.0 {
+        return Err(format!("Cache fraction must be in (0.0, 1.0] (got {})", f));
+    }
+    Ok(f)
+}
+
 #[derive(Parser, Clone)]
 #[command(name = "train_model")]
 #[command(about = "Train cache policy: metis, cacheus, or catcher")]
@@ -165,6 +174,12 @@ struct Args {
     /// Used for accuracy degradation experiments. Value is relative to tier latency.
     #[arg(long, default_value = "0.0")]
     noise_std: f64,
+
+    /// Cache capacity as a fraction of dataset size (0.0 < f <= 1.0).
+    /// Scales tiers 0..N-2 so their total equals fraction * dataset_size; tape untouched.
+    /// Default 1.0 = no scaling (backward compatible).
+    #[arg(long, default_value = "1.0", value_parser = validate_cache_fraction)]
+    cache_fraction: f64,
 
     /// Exploration strategy for DQN and Bandit policies
     #[arg(long, value_enum, default_value = "epsilon-greedy")]
@@ -460,6 +475,7 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
         args.max_steps,
         args.seed,
         args.noise_std,
+        args.cache_fraction,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -672,6 +688,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         args.max_steps,
         args.seed,
         args.noise_std,
+        args.cache_fraction,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -755,13 +772,33 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .run_training(&mut policy, &mut vec_env, &device, "checkpoints/metis_v2")
         .map_err(|e| format!("Training failed: {}", e))?;
 
-    // Per-tier hit rate logging (R1 experiment)
-    let tier_hit_rates = vec_env.aggregate_tier_hit_rates();
-    let overall_hit_rate = vec_env.aggregate_overall_hit_rate();
-    println!("[TIER-STATS] Overall hit rate: {:.4}", overall_hit_rate);
-    for (tier_idx, rate) in tier_hit_rates.iter().enumerate() {
-        println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
+    // Paper-correct cache hit/miss metrics (R1 experiment)
+    // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
+    let metrics_cache = vec_env.cache_metrics();
+    let cache_info = vec_env.cache_capacity_info();
+    println!(
+        "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), cache_fraction={:.2}",
+        cache_info.dataset_size_bytes,
+        cache_info.cache_capacity_bytes,
+        cache_info.working_set_fraction * 100.0,
+        cache_info.cache_fraction
+    );
+    println!("[TIER-STATS] total_reads: {}", metrics_cache.total_reads);
+    println!(
+        "[TIER-STATS] cache_hit_rate (T0-T2): {:.4}",
+        metrics_cache.cache_hit_rate
+    );
+    for (tier_idx, share) in metrics_cache.per_tier_hit_shares.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit share: {:.4}", tier_idx, share);
     }
+    println!(
+        "[TIER-STATS] backend_fraction (T3-T4 + not_found): {:.4}",
+        metrics_cache.backend_fraction
+    );
+    println!(
+        "[TIER-STATS] not_found_reads: {}",
+        metrics_cache.not_found_reads
+    );
 
     // Per-tier usage logging (R1 experiment: is there data in each tier?)
     let tier_utilizations = vec_env.aggregate_tier_utilizations();
@@ -789,6 +826,11 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
+        "dataset_size_bytes": cache_info.dataset_size_bytes,
+        "cache_capacity_bytes": cache_info.cache_capacity_bytes,
+        "working_set_fraction": cache_info.working_set_fraction,
+        "cache_fraction": cache_info.cache_fraction,
+        "tier_capacities": cache_info.tier_capacities,
         "episodes": metrics.total_episodes,
         "total_steps": metrics.total_steps,
         "avg_reward": metrics.avg_reward,
@@ -799,8 +841,13 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
             let secs = metrics.training_time_secs.unwrap_or_else(|| std::time::Instant::now().elapsed().as_secs_f64());
             if secs > 0.0 { Some(metrics.total_steps as f64 / secs) } else { None }
         }),
-        "overall_hit_rate": overall_hit_rate,
-        "tier_hit_rates": tier_hit_rates,
+        "total_reads": metrics_cache.total_reads,
+        "cache_hit_rate": metrics_cache.cache_hit_rate,
+        "per_tier_hit_shares": metrics_cache.per_tier_hit_shares,
+        "backend_fraction": metrics_cache.backend_fraction,
+        "not_found_reads": metrics_cache.not_found_reads,
+        "tier_hit_counts": metrics_cache.tier_hit_counts,
+        "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
         "tier_utilizations": tier_utilizations,
         "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
@@ -823,9 +870,14 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("trace");
+    let frac_suffix = if args.cache_fraction != 1.0 {
+        format!("_frac{:.2}", args.cache_fraction)
+    } else {
+        String::new()
+    };
     let results_path = results_dir.join(format!(
-        "{}_{}_seed{}_noise{:.2}.json",
-        "metis", trace_name, args.seed, args.noise_std
+        "{}_{}_seed{}_noise{:.2}{}.json",
+        "metis", trace_name, args.seed, args.noise_std, frac_suffix
     ));
     std::fs::write(
         &results_path,
@@ -993,6 +1045,7 @@ fn run_training<B: burn::tensor::backend::AutodiffBackend>(
         None,
         None,
         Some(args.noise_std),
+        Some(args.cache_fraction),
     )
     .map_err(|e| format!("Failed to create environment: {}", e))?;
     env.seed(args.seed);
@@ -1263,6 +1316,7 @@ fn run_cacheus_training(args: &Args) -> Result<(), String> {
         None,
         None,
         Some(args.noise_std),
+        Some(args.cache_fraction),
     )
     .map_err(|e| format!("Failed to create env: {}", e))?;
     env.seed(args.seed);
@@ -1405,6 +1459,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         args.max_steps,
         args.seed,
         args.noise_std,
+        args.cache_fraction,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -1477,13 +1532,33 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
 
-    // Per-tier hit rate logging (R1 experiment)
-    let tier_hit_rates = vec_env.aggregate_tier_hit_rates();
-    let overall_hit_rate = vec_env.aggregate_overall_hit_rate();
-    println!("[TIER-STATS] Overall hit rate: {:.4}", overall_hit_rate);
-    for (tier_idx, rate) in tier_hit_rates.iter().enumerate() {
-        println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
+    // Paper-correct cache hit/miss metrics (R1 experiment)
+    // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
+    let metrics_cache = vec_env.cache_metrics();
+    let cache_info = vec_env.cache_capacity_info();
+    println!(
+        "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), cache_fraction={:.2}",
+        cache_info.dataset_size_bytes,
+        cache_info.cache_capacity_bytes,
+        cache_info.working_set_fraction * 100.0,
+        cache_info.cache_fraction
+    );
+    println!("[TIER-STATS] total_reads: {}", metrics_cache.total_reads);
+    println!(
+        "[TIER-STATS] cache_hit_rate (T0-T2): {:.4}",
+        metrics_cache.cache_hit_rate
+    );
+    for (tier_idx, share) in metrics_cache.per_tier_hit_shares.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit share: {:.4}", tier_idx, share);
     }
+    println!(
+        "[TIER-STATS] backend_fraction (T3-T4 + not_found): {:.4}",
+        metrics_cache.backend_fraction
+    );
+    println!(
+        "[TIER-STATS] not_found_reads: {}",
+        metrics_cache.not_found_reads
+    );
 
     // Per-tier usage logging (R1 experiment: is there data in each tier?)
     let tier_utilizations = vec_env.aggregate_tier_utilizations();
@@ -1525,6 +1600,11 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
+        "dataset_size_bytes": cache_info.dataset_size_bytes,
+        "cache_capacity_bytes": cache_info.cache_capacity_bytes,
+        "working_set_fraction": cache_info.working_set_fraction,
+        "cache_fraction": cache_info.cache_fraction,
+        "tier_capacities": cache_info.tier_capacities,
         "episodes": metrics.total_episodes,
         "total_steps": metrics.total_steps,
         "avg_reward": metrics.avg_reward,
@@ -1532,8 +1612,13 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         "best_reward": metrics.best_reward,
         "elapsed_secs": metrics.training_time_secs.unwrap_or(elapsed.as_secs_f64()),
         "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
-        "overall_hit_rate": overall_hit_rate,
-        "tier_hit_rates": tier_hit_rates,
+        "total_reads": metrics_cache.total_reads,
+        "cache_hit_rate": metrics_cache.cache_hit_rate,
+        "per_tier_hit_shares": metrics_cache.per_tier_hit_shares,
+        "backend_fraction": metrics_cache.backend_fraction,
+        "not_found_reads": metrics_cache.not_found_reads,
+        "tier_hit_counts": metrics_cache.tier_hit_counts,
+        "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
         "tier_utilizations": tier_utilizations,
         "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
@@ -1556,9 +1641,14 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("trace");
+    let frac_suffix = if args.cache_fraction != 1.0 {
+        format!("_frac{:.2}", args.cache_fraction)
+    } else {
+        String::new()
+    };
     let results_path = results_dir.join(format!(
-        "{}_{}_seed{}_noise{:.2}.json",
-        "catcher", trace_name, args.seed, args.noise_std
+        "{}_{}_seed{}_noise{:.2}{}.json",
+        "catcher", trace_name, args.seed, args.noise_std, frac_suffix
     ));
     std::fs::write(
         &results_path,
@@ -1620,6 +1710,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         args.max_steps,
         args.seed,
         args.noise_std,
+        args.cache_fraction,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -1722,13 +1813,33 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
 
-    // Per-tier hit rate logging (R1 experiment)
-    let tier_hit_rates = vec_env.aggregate_tier_hit_rates();
-    let overall_hit_rate = vec_env.aggregate_overall_hit_rate();
-    println!("[TIER-STATS] Overall hit rate: {:.4}", overall_hit_rate);
-    for (tier_idx, rate) in tier_hit_rates.iter().enumerate() {
-        println!("[TIER-STATS] Tier {} hit rate: {:.4}", tier_idx, rate);
+    // Paper-correct cache hit/miss metrics (R1 experiment)
+    // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
+    let metrics_cache = vec_env.cache_metrics();
+    let cache_info = vec_env.cache_capacity_info();
+    println!(
+        "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), cache_fraction={:.2}",
+        cache_info.dataset_size_bytes,
+        cache_info.cache_capacity_bytes,
+        cache_info.working_set_fraction * 100.0,
+        cache_info.cache_fraction
+    );
+    println!("[TIER-STATS] total_reads: {}", metrics_cache.total_reads);
+    println!(
+        "[TIER-STATS] cache_hit_rate (T0-T2): {:.4}",
+        metrics_cache.cache_hit_rate
+    );
+    for (tier_idx, share) in metrics_cache.per_tier_hit_shares.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit share: {:.4}", tier_idx, share);
     }
+    println!(
+        "[TIER-STATS] backend_fraction (T3-T4 + not_found): {:.4}",
+        metrics_cache.backend_fraction
+    );
+    println!(
+        "[TIER-STATS] not_found_reads: {}",
+        metrics_cache.not_found_reads
+    );
 
     // Per-tier usage logging (R1 experiment: is there data in each tier?)
     let tier_utilizations = vec_env.aggregate_tier_utilizations();
@@ -1770,6 +1881,11 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
+        "dataset_size_bytes": cache_info.dataset_size_bytes,
+        "cache_capacity_bytes": cache_info.cache_capacity_bytes,
+        "working_set_fraction": cache_info.working_set_fraction,
+        "cache_fraction": cache_info.cache_fraction,
+        "tier_capacities": cache_info.tier_capacities,
         "episodes": metrics.total_episodes,
         "total_steps": metrics.total_steps,
         "avg_reward": metrics.avg_reward,
@@ -1777,8 +1893,13 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         "best_reward": metrics.best_reward,
         "elapsed_secs": metrics.training_time_secs.unwrap_or(elapsed.as_secs_f64()),
         "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
-        "overall_hit_rate": overall_hit_rate,
-        "tier_hit_rates": tier_hit_rates,
+        "total_reads": metrics_cache.total_reads,
+        "cache_hit_rate": metrics_cache.cache_hit_rate,
+        "per_tier_hit_shares": metrics_cache.per_tier_hit_shares,
+        "backend_fraction": metrics_cache.backend_fraction,
+        "not_found_reads": metrics_cache.not_found_reads,
+        "tier_hit_counts": metrics_cache.tier_hit_counts,
+        "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
         "tier_utilizations": tier_utilizations,
         "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
@@ -1801,9 +1922,14 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("trace");
+    let frac_suffix = if args.cache_fraction != 1.0 {
+        format!("_frac{:.2}", args.cache_fraction)
+    } else {
+        String::new()
+    };
     let results_path = results_dir.join(format!(
-        "{}_{}_seed{}_noise{:.2}.json",
-        "dqn", trace_name, args.seed, args.noise_std
+        "{}_{}_seed{}_noise{:.2}{}.json",
+        "dqn", trace_name, args.seed, args.noise_std, frac_suffix
     ));
     std::fs::write(
         &results_path,
@@ -1849,6 +1975,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         None,
         None,
         Some(args.noise_std),
+        Some(args.cache_fraction),
     )
     .map_err(|e| format!("Failed to create env: {}", e))?;
     env.seed(args.seed);
@@ -1969,12 +2096,113 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
     }
 
     // Print summary
-    let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len() as f64;
+    let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len().max(1) as f64;
     println!("\nTraining complete!");
     println!("Model: Bandit");
     println!("Total episodes: {}", args.episodes);
     println!("Average reward: {:.2}", avg_reward);
     println!("Final learning rate: {:.4}", policy.learning_rate());
+
+    // Paper-correct cache metrics + usage for the baseline (single env)
+    let metrics_cache = env.cache_metrics();
+    println!("[TIER-STATS] total_reads: {}", metrics_cache.total_reads);
+    println!(
+        "[TIER-STATS] cache_hit_rate (T0-T2): {:.4}",
+        metrics_cache.cache_hit_rate
+    );
+    for (tier_idx, share) in metrics_cache.per_tier_hit_shares.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit share: {:.4}", tier_idx, share);
+    }
+    println!(
+        "[TIER-STATS] backend_fraction (T3-T4 + not_found): {:.4}",
+        metrics_cache.backend_fraction
+    );
+    println!(
+        "[TIER-STATS] not_found_reads: {}",
+        metrics_cache.not_found_reads
+    );
+
+    let cache_info = env.cache_capacity_info().clone();
+    println!(
+        "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), cache_fraction={:.2}",
+        cache_info.dataset_size_bytes,
+        cache_info.cache_capacity_bytes,
+        cache_info.working_set_fraction * 100.0,
+        cache_info.cache_fraction
+    );
+
+    let tier_utilizations = env.tier_utilizations();
+    let tier_item_counts = env
+        .tier_item_counts()
+        .iter()
+        .map(|&c| c as f64)
+        .collect::<Vec<_>>();
+    let tier_write_counts: Vec<u64> = (0..tier_utilizations.len())
+        .map(|t| env.tier_write_count_for(t))
+        .collect();
+    for tier_idx in 0..tier_utilizations.len() {
+        println!(
+            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
+            tier_idx,
+            tier_utilizations[tier_idx],
+            tier_item_counts[tier_idx],
+            tier_write_counts[tier_idx]
+        );
+    }
+
+    // Write JSON results (same schema as the other policies)
+    let trace_name = trace_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("trace");
+    let results_json = serde_json::json!({
+        "policy": "bandit-lru",
+        "trace_file": trace_path.to_str().unwrap_or("unknown"),
+        "seed": args.seed,
+        "noise_std": args.noise_std,
+        "dataset_size_bytes": cache_info.dataset_size_bytes,
+        "cache_capacity_bytes": cache_info.cache_capacity_bytes,
+        "working_set_fraction": cache_info.working_set_fraction,
+        "cache_fraction": cache_info.cache_fraction,
+        "tier_capacities": cache_info.tier_capacities,
+        "episodes": args.episodes,
+        "avg_reward": avg_reward,
+        "total_reads": metrics_cache.total_reads,
+        "cache_hit_rate": metrics_cache.cache_hit_rate,
+        "per_tier_hit_shares": metrics_cache.per_tier_hit_shares,
+        "backend_fraction": metrics_cache.backend_fraction,
+        "not_found_reads": metrics_cache.not_found_reads,
+        "tier_hit_counts": metrics_cache.tier_hit_counts,
+        "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
+        "tier_utilizations": tier_utilizations,
+        "tier_item_counts": tier_item_counts,
+        "tier_write_counts": tier_write_counts,
+        "config": {
+            "episodes": args.episodes,
+            "max_steps": args.max_steps,
+            "learning_rate": args.learning_rate,
+            "backend": args.backend,
+        }
+    });
+
+    let results_dir = std::path::Path::new("results/experiments");
+    std::fs::create_dir_all(results_dir)
+        .map_err(|e| format!("Failed to create results dir: {}", e))?;
+    let frac_suffix = if args.cache_fraction != 1.0 {
+        format!("_frac{:.2}", args.cache_fraction)
+    } else {
+        String::new()
+    };
+    let results_path = results_dir.join(format!(
+        "bandit-lru_{}_seed{}_noise{:.2}{}.json",
+        trace_name, args.seed, args.noise_std, frac_suffix
+    ));
+    std::fs::write(
+        &results_path,
+        serde_json::to_string_pretty(&results_json).unwrap(),
+    )
+    .map_err(|e| format!("Failed to write results: {}", e))?;
+    println!("[RESULTS] Saved to: {:?}", results_path);
 
     Ok(())
 }

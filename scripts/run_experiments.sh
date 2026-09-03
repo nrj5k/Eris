@@ -46,6 +46,10 @@ SEEDS=(42 123 456 789 1024)
 # Noise levels for accuracy degradation (0%, 5%, 10%, 20%, 50%)
 NOISE_LEVELS=(0.0 0.05 0.10 0.20 0.50)
 
+# Cache fraction: cache capacity as fraction of dataset size (1.0 = no scaling)
+# Tiers 0..N-2 are scaled so their total = fraction x dataset size; tape untouched.
+CACHE_FRACTION="${CACHE_FRACTION:-1.0}"
+
 # Traces for multi-trace experiments
 TRACES=(
     "recorder-csv/NWChem-64_combined.csv"
@@ -88,9 +92,9 @@ run_train() {
     local label=$6
     
     local trace_name=$(basename "$trace" .csv)
-    local log_file="$LOG_DIR/${label}_${policy}_${trace_name}_seed${seed}_noise${noise}.log"
+    local log_file="$LOG_DIR/${label}_${policy}_${trace_name}_seed${seed}_noise${noise}_frac${CACHE_FRACTION}.log"
     
-    log "Running: $label | policy=$policy | trace=$trace_name | seed=$seed | noise=$noise"
+    log "Running: $label | policy=$policy | trace=$trace_name | seed=$seed | noise=$noise | frac=$CACHE_FRACTION"
     
     mkdir -p "$output_dir"
     
@@ -106,6 +110,7 @@ run_train() {
         --trace-file "$trace" \
         --seed $seed \
         --noise-std $noise \
+        --cache-fraction $CACHE_FRACTION \
         2>&1 | tee "$log_file"
     
     log "Completed: $label (log: $log_file)"
@@ -228,9 +233,10 @@ main() {
     log "Eris Experiment Runner - Starting"
     log "Backend: $BACKEND"
     log "Features: $FEATURES"
+    log "Cache fraction: $CACHE_FRACTION"
     log "Experiment: $experiment"
     log ""
-    
+
     case "$experiment" in
         all)
             run_seeds_experiment

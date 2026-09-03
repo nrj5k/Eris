@@ -80,3 +80,224 @@ impl Config {
         }
     }
 }
+
+// ============================================================================
+// Cache-Fraction Scaling
+// ============================================================================
+
+/// Cache capacity summary for logging and JSON results
+#[derive(Debug, Clone)]
+pub struct CacheCapacityInfo {
+    /// Total dataset size in bytes (sum of unique blob sizes)
+    pub dataset_size_bytes: f64,
+    /// Total cache capacity in bytes (tiers 0..N-2, tape excluded)
+    pub cache_capacity_bytes: f64,
+    /// Actual working set fraction: cache_capacity / dataset_size
+    pub working_set_fraction: f64,
+    /// The cache_fraction that was applied
+    pub cache_fraction: f64,
+    /// Final tier capacities (all tiers, including unscaled tape)
+    pub tier_capacities: Vec<f64>,
+}
+
+impl CacheCapacityInfo {
+    /// Build info from tier configs, dataset size, and applied fraction
+    pub fn new(tiers: &[TierConfig], dataset_size: f64, cache_fraction: f64) -> Self {
+        let cache_capacity_bytes = total_cache_capacity(tiers);
+        let working_set_fraction = if dataset_size > 0.0 {
+            cache_capacity_bytes / dataset_size
+        } else {
+            0.0
+        };
+        Self {
+            dataset_size_bytes: dataset_size,
+            cache_capacity_bytes,
+            working_set_fraction,
+            cache_fraction,
+            tier_capacities: tiers.iter().map(|t| t.capacity).collect(),
+        }
+    }
+}
+
+/// Validate a cache fraction: must satisfy 0.0 < fraction <= 1.0
+pub fn validate_cache_fraction(fraction: f64) -> Result<()> {
+    if fraction <= 0.0 || fraction > 1.0 {
+        return Err(EnvError::ConfigError {
+            message: format!("cache_fraction must be in (0.0, 1.0], got {}", fraction),
+        });
+    }
+    Ok(())
+}
+
+/// Total cache capacity: sum of capacities of tiers 0..N-2 (last tier/tape excluded).
+/// Returns 0.0 if there is 1 or fewer tiers.
+pub fn total_cache_capacity(tiers: &[TierConfig]) -> f64 {
+    if tiers.len() <= 1 {
+        return 0.0;
+    }
+    tiers[..tiers.len() - 1].iter().map(|t| t.capacity).sum()
+}
+
+/// Scale tier capacities so that tiers 0..N-2 sum to `cache_fraction * dataset_size`.
+///
+/// Rules (locked, do not change):
+/// 1. fraction == 1.0 → passthrough clone, NO validation error, no dataset requirement
+/// 2. Otherwise validate fraction (0.0, 1.0]
+/// 3. dataset_size <= 0.0 (with fraction != 1.0) → Err
+/// 4. tiers.len() <= 1 → passthrough clone
+/// 5. base = total_cache_capacity(tiers); base <= 0.0 → Err
+/// 6. scale = dataset_size * fraction / base
+/// 7. Clone all tiers; multiply capacity by scale for indices 0..len-1; last tier UNCHANGED
+pub fn scale_tier_capacities(
+    tiers: &[TierConfig],
+    dataset_size: f64,
+    cache_fraction: f64,
+) -> Result<Vec<TierConfig>> {
+    // Passthrough when fraction is 1.0 (backward compatible default)
+    if cache_fraction == 1.0 {
+        return Ok(tiers.to_vec());
+    }
+
+    validate_cache_fraction(cache_fraction)?;
+
+    if dataset_size <= 0.0 {
+        return Err(EnvError::ConfigError {
+            message: format!(
+                "dataset_size must be > 0 to scale cache capacities (got {})",
+                dataset_size
+            ),
+        });
+    }
+
+    // Single tier: nothing to scale
+    if tiers.len() <= 1 {
+        return Ok(tiers.to_vec());
+    }
+
+    let base = total_cache_capacity(tiers);
+    if base <= 0.0 {
+        return Err(EnvError::ConfigError {
+            message: "cannot scale: sum of cache tier (0..N-2) capacities is 0".to_string(),
+        });
+    }
+
+    let scale = dataset_size * cache_fraction / base;
+
+    let mut scaled = tiers.to_vec();
+    let cache_tier_count = scaled.len().saturating_sub(1);
+    for tier in &mut scaled[..cache_tier_count] {
+        tier.capacity *= scale;
+    }
+    // Last tier (tape) intentionally left unchanged
+
+    Ok(scaled)
+}
+
+#[cfg(test)]
+mod cache_fraction_tests {
+    use super::*;
+
+    /// Helper: build tiers with given capacities (5 tiers by default)
+    fn make_tiers(caps: &[f64]) -> Vec<TierConfig> {
+        caps.iter()
+            .enumerate()
+            .map(|(i, &cap)| TierConfig {
+                name: format!("Tier{}", i),
+                tier_id: i as u32,
+                capacity: cap,
+                access_latency: 10.0_f32.powi(i as i32),
+                description: String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_scale_exact_values() {
+        // From the plan: tiers [100, 10, 1000, 50, 999999999999], dataset 2000, fraction 0.5
+        // base = 100+10+1000+50 = 1160, target = 2000*0.5 = 1000, scale = 1000/1160
+        let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999_999_999_999.0]);
+        let scaled = scale_tier_capacities(&tiers, 2000.0, 0.5).unwrap();
+
+        assert!((scaled[0].capacity - 86.206_896_6).abs() < 1e-3);
+        assert!((scaled[1].capacity - 8.620_689_66).abs() < 1e-3);
+        assert!((scaled[2].capacity - 862.068_966).abs() < 1e-3);
+        assert!((scaled[3].capacity - 43.103_448_3).abs() < 1e-3);
+        // Tape exactly unchanged
+        assert_eq!(scaled[4].capacity, 999_999_999_999.0);
+
+        // Scaled tiers 0..3 sum to target (fraction * dataset)
+        let sum: f64 = scaled[..4].iter().map(|t| t.capacity).sum();
+        assert!((sum - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_fraction_one_passthrough() {
+        let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999.0]);
+        let scaled = scale_tier_capacities(&tiers, 0.0, 1.0).unwrap();
+        assert_eq!(scaled.len(), tiers.len());
+        for (orig, new) in tiers.iter().zip(scaled.iter()) {
+            assert_eq!(orig.capacity, new.capacity);
+        }
+    }
+
+    #[test]
+    fn test_invalid_fractions_rejected() {
+        let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999.0]);
+        assert!(scale_tier_capacities(&tiers, 2000.0, 0.0).is_err());
+        assert!(scale_tier_capacities(&tiers, 2000.0, 1.5).is_err());
+        assert!(scale_tier_capacities(&tiers, 2000.0, -0.1).is_err());
+    }
+
+    #[test]
+    fn test_validate_cache_fraction_bounds() {
+        assert!(validate_cache_fraction(0.5).is_ok());
+        assert!(validate_cache_fraction(1.0).is_ok());
+        assert!(validate_cache_fraction(0.0).is_err());
+        assert!(validate_cache_fraction(-1.0).is_err());
+        assert!(validate_cache_fraction(1.0001).is_err());
+    }
+
+    #[test]
+    fn test_zero_dataset_with_fraction_errors() {
+        let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999.0]);
+        // fraction 1.0 + zero dataset → Ok (passthrough)
+        assert!(scale_tier_capacities(&tiers, 0.0, 1.0).is_ok());
+        // fraction 0.5 + zero dataset → Err
+        assert!(scale_tier_capacities(&tiers, 0.0, 0.5).is_err());
+    }
+
+    #[test]
+    fn test_zero_base_capacity_errors() {
+        // All cache tiers zero capacity, fraction != 1.0 → Err (division guard)
+        let tiers = make_tiers(&[0.0, 0.0, 0.0, 0.0, 999.0]);
+        assert!(scale_tier_capacities(&tiers, 2000.0, 0.5).is_err());
+    }
+
+    #[test]
+    fn test_single_tier_passthrough() {
+        let tiers = make_tiers(&[123.0]);
+        let scaled = scale_tier_capacities(&tiers, 2000.0, 0.5).unwrap();
+        assert_eq!(scaled.len(), 1);
+        assert_eq!(scaled[0].capacity, 123.0);
+    }
+
+    #[test]
+    fn test_total_cache_capacity() {
+        let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999.0]);
+        assert_eq!(total_cache_capacity(&tiers), 1160.0);
+        // Single tier → 0.0
+        let single = make_tiers(&[42.0]);
+        assert_eq!(total_cache_capacity(&single), 0.0);
+    }
+
+    #[test]
+    fn test_cache_capacity_info_fields() {
+        let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999.0]);
+        let info = CacheCapacityInfo::new(&tiers, 2000.0, 0.5);
+        assert_eq!(info.dataset_size_bytes, 2000.0);
+        assert_eq!(info.cache_capacity_bytes, 1160.0);
+        assert!((info.working_set_fraction - 0.58).abs() < 1e-9);
+        assert_eq!(info.cache_fraction, 0.5);
+        assert_eq!(info.tier_capacities.len(), 5);
+    }
+}

@@ -29,6 +29,23 @@ pub struct TraceData {
     skipped_rows: usize,
 }
 
+impl TraceData {
+    /// Total dataset size in bytes: sum of `offset_size` over UNIQUE blob IDs.
+    ///
+    /// Duplicate accesses of the same blob count once (dedup by offset_id).
+    /// An access-weighted sum would inflate the dataset size.
+    pub fn dataset_size_bytes(&self) -> f64 {
+        let mut seen = std::collections::HashSet::new();
+        let mut total = 0.0f64;
+        for blob in self.records.iter() {
+            if seen.insert(blob.offset_id.clone()) {
+                total += blob.offset_size;
+            }
+        }
+        total
+    }
+}
+
 /// Reader for CSV trace files with validation
 #[derive(Debug, Clone)]
 pub struct TraceReader {
@@ -403,5 +420,36 @@ mod tests {
 
         // Verify they can all access the same data
         assert!(reader2.total_records() > 0);
+    }
+
+    #[test]
+    fn test_dataset_size_bytes_dedups() {
+        // Records: A(100) accessed 3x, B(50) accessed 1x -> unique sum = 150
+        let make_blob = |id: &str, size: f64| BlobData {
+            offset_id: id.to_string(),
+            offset_size: size,
+            ..Default::default()
+        };
+        let data = TraceData {
+            records: Arc::new(vec![
+                make_blob("A", 100.0),
+                make_blob("A", 100.0),
+                make_blob("A", 100.0),
+                make_blob("B", 50.0),
+            ]),
+            total_rows: 4,
+            skipped_rows: 0,
+        };
+        assert!((data.dataset_size_bytes() - 150.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_dataset_size_bytes_empty() {
+        let data = TraceData {
+            records: Arc::new(Vec::new()),
+            total_rows: 0,
+            skipped_rows: 0,
+        };
+        assert_eq!(data.dataset_size_bytes(), 0.0);
     }
 }

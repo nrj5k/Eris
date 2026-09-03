@@ -97,6 +97,8 @@ fn test_env_only(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         args.max_steps,
         None,
         None,
+        None,
+        None,
     )?;
     println!("✓ Environment created");
 

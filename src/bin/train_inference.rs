@@ -122,6 +122,8 @@ fn run_test(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         args.max_steps,
         None,
         None,
+        None,
+        None,
     )?;
 
     // Get dimensions

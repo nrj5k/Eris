@@ -12,6 +12,76 @@ use std::sync::Arc;
 const WORST_LATENCY: f64 = 1_000_000.0; // 1,000,000 ms
 const MISS_PENALTY: f64 = -0.5; // Penalty for cache miss
 
+/// Penalty for reads served from backend tiers (T3 HDD / T4 PFS).
+///
+/// Per the paper definition, a backend read IS a miss — the agent must
+/// learn to keep data in cache tiers (T0-T2), so backend reads get the
+/// same penalty as not-found reads instead of a latency-proportional
+/// reward (which was ~+0.99 for HDD, indistinguishable from a hit).
+const BACKEND_READ_PENALTY: f64 = MISS_PENALTY;
+
+/// Number of cache tiers: reads served from tiers 0..NUM_CACHE_TIERS-1 are HITS.
+///
+/// Paper definition (locked): T0 RAM / T1 NVMe / T2 SSD are cache;
+/// T3 HDD / T4 PFS are backend (a read served from them is a MISS).
+pub const NUM_CACHE_TIERS: usize = 3;
+
+/// Paper-correct cache hit/miss metrics.
+///
+/// Identity: cache_hit_rate + backend_fraction == 1.0 (exact in integer-rational
+/// arithmetic; tests assert within 1e-12).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CacheMetrics {
+    /// Total reads observed = sum(tier hits) + not_found_reads
+    pub total_reads: u64,
+    /// Fraction of reads served from cache tiers (T0-T2): (h0+h1+h2)/total_reads
+    pub cache_hit_rate: f64,
+    /// Per-tier hit shares: hits_t / total_reads for EVERY tier (all N tiers).
+    /// Shares of cache tiers sum to cache_hit_rate.
+    pub per_tier_hit_shares: Vec<f64>,
+    /// Fraction of reads that were misses: (backend hits + not_found)/total_reads
+    pub backend_fraction: f64,
+    /// Reads that resolved from NO tier (blob not found anywhere)
+    pub not_found_reads: u64,
+    /// Raw cumulative-inclusive per-tier hit counts (all N tiers)
+    pub tier_hit_counts: Vec<u64>,
+}
+
+/// Compute paper-correct cache metrics from raw counters. The ONE place the math lives.
+///
+/// # Arguments
+/// * `tier_hits` - cumulative-inclusive per-tier hit counts (all tiers, indexed by tier)
+/// * `not_found_reads` - cumulative count of reads resolving from no tier
+pub fn compute_cache_metrics(tier_hits: &[u64], not_found_reads: u64) -> CacheMetrics {
+    let total_hits: u64 = tier_hits.iter().sum();
+    let total_reads = total_hits + not_found_reads;
+    let n_cache = NUM_CACHE_TIERS.min(tier_hits.len());
+    let cache_hits: u64 = tier_hits[..n_cache].iter().sum();
+
+    let (cache_hit_rate, per_tier_hit_shares, backend_fraction) = if total_reads == 0 {
+        (0.0, vec![0.0; tier_hits.len()], 0.0)
+    } else {
+        let shares = tier_hits
+            .iter()
+            .map(|&h| h as f64 / total_reads as f64)
+            .collect::<Vec<_>>();
+        let chr = cache_hits as f64 / total_reads as f64;
+        // backend hits = tiers >= n_cache; identity: (chr + backend + not_found/total) == 1
+        let backend_hits: u64 = tier_hits[n_cache..].iter().sum();
+        let bf = (backend_hits + not_found_reads) as f64 / total_reads as f64;
+        (chr, shares, bf)
+    };
+
+    CacheMetrics {
+        total_reads,
+        cache_hit_rate,
+        per_tier_hit_shares,
+        backend_fraction,
+        not_found_reads,
+        tier_hit_counts: tier_hits.to_vec(),
+    }
+}
+
 /// Calculate normalized reward based on relative savings.
 ///
 /// Range: 0.0 (tape/worst) to 1.0 (memory/best)
@@ -64,13 +134,39 @@ pub struct IOBufferEnv {
     max_frequency: u32,
     /// Standard deviation of Gaussian noise added to latency (0.0 = no noise)
     noise_std: f64,
-    /// Cumulative hits across all episodes (never reset)
-    cumulative_hits: u64,
-    /// Cumulative misses across all episodes (never reset)
-    cumulative_misses: u64,
+    /// Cumulative per-tier hit counts across ALL episodes (survive resets).
+    /// Indexed by tier. Accumulated in reset() before buffer counters clear.
+    cumulative_tier_hits: Vec<u64>,
+    /// Cumulative reads that resolved from NO tier (blob not found anywhere).
+    /// Env-level counter — never reset across episodes.
+    not_found_reads: u64,
+    /// Cache capacity info (fraction scaling applied at construction)
+    cache_info: crate::config_old::CacheCapacityInfo,
 }
 
 impl IOBufferEnv {
+    /// Scale tier capacities by cache_fraction and build capacity info.
+    ///
+    /// The ONE place cache-fraction scaling is applied. fraction == 1.0 → passthrough.
+    fn init_cache(
+        config: &crate::config_old::Config,
+        dataset_size: f64,
+        cache_fraction: f64,
+    ) -> Result<(
+        Vec<crate::config_old::TierConfig>,
+        crate::config_old::CacheCapacityInfo,
+    )> {
+        crate::config_old::validate_cache_fraction(cache_fraction)?;
+        let scaled =
+            crate::config_old::scale_tier_capacities(&config.tier, dataset_size, cache_fraction)?;
+        let info = crate::config_old::CacheCapacityInfo::new(&scaled, dataset_size, cache_fraction);
+        println!(
+            "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), tape=infinite",
+            info.dataset_size_bytes, info.cache_capacity_bytes, info.working_set_fraction * 100.0
+        );
+        Ok((scaled, info))
+    }
+
     /// Create a new I/O buffer environment.
     ///
     /// # Arguments
@@ -81,6 +177,7 @@ impl IOBufferEnv {
     /// * `max_blob_size` - Optional max blob size for normalization (default: 2_000_000.0)
     /// * `max_frequency` - Optional max access frequency for normalization (default: 100)
     /// * `noise_std` - Optional standard deviation of Gaussian noise added to latency (default: 0.0)
+    /// * `cache_fraction` - Optional fraction of dataset size to use as cache capacity (default: 1.0)
     ///
     /// # Errors
     /// Returns error if config or trace files cannot be loaded.
@@ -92,6 +189,7 @@ impl IOBufferEnv {
         max_blob_size: Option<f64>,
         max_frequency: Option<u32>,
         noise_std: Option<f64>,
+        cache_fraction: Option<f64>,
     ) -> Result<Self> {
         use crate::config::Config;
         use rand::SeedableRng;
@@ -108,8 +206,11 @@ impl IOBufferEnv {
             println!("  ({} malformed rows skipped)", trace.skipped_records());
         }
 
-        let tier_configs = config.tier.clone();
-        let buffer = BufferEnv::new(config.tier);
+        let dataset_size = trace.get_shared_data().dataset_size_bytes();
+        let (tier_configs, cache_info) =
+            Self::init_cache(&config, dataset_size, cache_fraction.unwrap_or(1.0))?;
+        let tier_configs_len = tier_configs.len();
+        let buffer = BufferEnv::new(tier_configs.clone());
 
         // Use provided values or defaults for normalization
         let max_blob_size = max_blob_size.unwrap_or(2_000_000.0);
@@ -129,8 +230,9 @@ impl IOBufferEnv {
             max_blob_size,
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
-            cumulative_hits: 0,
-            cumulative_misses: 0,
+            cumulative_tier_hits: vec![0; tier_configs_len],
+            not_found_reads: 0,
+            cache_info,
         })
     }
 
@@ -147,6 +249,7 @@ impl IOBufferEnv {
     /// * `max_blob_size` - Optional max blob size for normalization (default: 2_000_000.0)
     /// * `max_frequency` - Optional max access frequency for normalization (default: 100)
     /// * `noise_std` - Optional standard deviation of Gaussian noise added to latency (default: 0.0)
+    /// * `cache_fraction` - Optional fraction of dataset size to use as cache capacity (default: 1.0)
     ///
     /// # Errors
     /// Returns error if config file cannot be loaded.
@@ -157,13 +260,18 @@ impl IOBufferEnv {
         max_blob_size: Option<f64>,
         max_frequency: Option<u32>,
         noise_std: Option<f64>,
+        cache_fraction: Option<f64>,
     ) -> Result<Self> {
         use crate::config::Config;
         use rand::SeedableRng;
 
         let config = Config::from_file(config_path)?;
-        let tier_configs = config.tier.clone();
-        let buffer = BufferEnv::new(config.tier);
+
+        let dataset_size = trace_data.dataset_size_bytes();
+        let (tier_configs, cache_info) =
+            Self::init_cache(&config, dataset_size, cache_fraction.unwrap_or(1.0))?;
+        let tier_configs_len = tier_configs.len();
+        let buffer = BufferEnv::new(tier_configs.clone());
 
         // Create a new TraceReader with shared data but independent position tracking
         let trace = TraceReader::from_shared_data(trace_data);
@@ -186,8 +294,9 @@ impl IOBufferEnv {
             max_blob_size,
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
-            cumulative_hits: 0,
-            cumulative_misses: 0,
+            cumulative_tier_hits: vec![0; tier_configs_len],
+            not_found_reads: 0,
+            cache_info,
         })
     }
 
@@ -357,7 +466,8 @@ impl IOBufferEnv {
     /// since it will be found there regardless of which tier the agent queries.
     ///
     /// # Returns
-    /// Normalized reward [0.0, 1.0] based on tier latency, or MISS_PENALTY if not found.
+    /// Normalized reward [0.0, 1.0] based on tier latency for cache-tier hits,
+    /// BACKEND_READ_PENALTY for backend-tier reads, or MISS_PENALTY if not found.
     fn handle_read(&mut self, _tier_idx: usize, blob_id: &str, _size: f64) -> Result<f64> {
         // Search all tiers for the blob
         for i in 0..self.buffer.num_tiers() {
@@ -365,7 +475,14 @@ impl IOBufferEnv {
                 if tier.contains(blob_id) {
                     // Record the cache hit for per-tier statistics (R1 experiment)
                     tier.record_hit();
-                    // Found, return normalized reward
+
+                    // Backend tiers are MISSES per the paper definition:
+                    // fixed penalty instead of latency reward (~+0.99 for HDD)
+                    if i >= NUM_CACHE_TIERS {
+                        return Ok(BACKEND_READ_PENALTY);
+                    }
+
+                    // Cache tier hit: latency-proportional reward
                     let latency = tier.config.access_latency as f64;
                     return Ok(calculate_latency_reward(
                         latency,
@@ -376,12 +493,10 @@ impl IOBufferEnv {
             }
         }
 
-        // Record the miss on tier 0 (the requested/default tier) for statistics
-        if let Some(tier) = self.buffer.get_tier_ref(0) {
-            tier.record_miss();
-        }
+        // Blob not found anywhere: count as a not-found read (paper MISS).
+        // Env-level counter — Tier miss counters are no longer used for reporting.
+        self.not_found_reads += 1;
 
-        // Blob not found, return miss penalty
         Ok(MISS_PENALTY)
     }
 
@@ -482,9 +597,21 @@ impl IOBufferEnv {
         self.buffer.get_state()
     }
 
-    /// Get per-tier hit rates [0.0, 1.0] for this environment
-    pub fn tier_hit_rates(&self) -> Vec<f64> {
-        self.buffer.tier_hit_rates()
+    /// Cumulative-inclusive per-tier hit counts: all episodes + current episode.
+    ///
+    /// This is the raw counter backing the paper hit/miss metrics.
+    pub fn tier_hit_counts_total(&self) -> Vec<u64> {
+        let current = self.buffer.tier_hit_counts();
+        self.cumulative_tier_hits
+            .iter()
+            .zip(current.iter())
+            .map(|(&cum, &cur)| cum + cur)
+            .collect()
+    }
+
+    /// Paper-correct cache metrics for this environment.
+    pub fn cache_metrics(&self) -> CacheMetrics {
+        compute_cache_metrics(&self.tier_hit_counts_total(), self.not_found_reads)
     }
 
     /// Get per-tier utilization [0.0, 1.0]
@@ -506,43 +633,19 @@ impl IOBufferEnv {
             .unwrap_or(0)
     }
 
-    /// Get overall hit rate [0.0, 1.0] for this environment
-    pub fn overall_hit_rate(&self) -> f64 {
-        self.buffer.overall_hit_rate()
-    }
-
-    /// Get total hit count across all tiers for this environment
-    pub fn total_hits(&self) -> u64 {
-        let current: u64 = self.buffer.tier_hit_counts().iter().sum();
-        self.cumulative_hits + current
-    }
-
-    /// Get total miss count across all tiers for this environment
-    pub fn total_misses(&self) -> u64 {
-        let current: u64 = self.buffer.tier_miss_counts().iter().sum();
-        self.cumulative_misses + current
-    }
-
-    /// Get hits and misses for a specific tier: (hits, misses)
-    pub fn tier_hit_miss_for(&self, tier_idx: usize) -> (u64, u64) {
-        let hits = self
-            .buffer
-            .tier_hit_counts()
-            .get(tier_idx)
-            .copied()
-            .unwrap_or(0);
-        let misses = self
-            .buffer
-            .tier_miss_counts()
-            .get(tier_idx)
-            .copied()
-            .unwrap_or(0);
-        (hits, misses)
-    }
-
     /// Get the configured noise standard deviation
     pub fn noise_std(&self) -> f64 {
         self.noise_std
+    }
+
+    /// Get cumulative not-found reads (blob not in any tier)
+    pub fn not_found_reads(&self) -> u64 {
+        self.not_found_reads
+    }
+
+    /// Get cache capacity info (dataset size, scaled capacities, fraction)
+    pub fn cache_capacity_info(&self) -> &crate::config_old::CacheCapacityInfo {
+        &self.cache_info
     }
 }
 
@@ -550,11 +653,15 @@ impl IOBufferEnv {
 impl IOBufferEnv {
     /// Reset the environment and return initial observation
     pub fn reset(&mut self) -> Vec<f64> {
-        // Accumulate stats before buffer reset clears them
-        let hits: u64 = self.buffer.tier_hit_counts().iter().sum();
-        let misses: u64 = self.buffer.tier_miss_counts().iter().sum();
-        self.cumulative_hits += hits;
-        self.cumulative_misses += misses;
+        // Accumulate per-tier hit stats before buffer reset clears them
+        let current_hits = self.buffer.tier_hit_counts();
+        for (cum, hits) in self
+            .cumulative_tier_hits
+            .iter_mut()
+            .zip(current_hits.iter())
+        {
+            *cum += hits;
+        }
 
         // Reset trace
         self.trace.reset();
@@ -676,6 +783,7 @@ mod tests {
             trace_path,
             TraceFormat::Autodetect,
             100,
+            None,
             None,
             None,
             None,
@@ -962,6 +1070,258 @@ mod tests {
         assert!(
             hot_score > 100.0 * cold_score,
             "Hot should be MUCH higher than cold"
+        );
+    }
+
+    #[test]
+    fn test_compute_cache_metrics_basic() {
+        // tiers [10,20,30,40,50], not_found 5 -> total 155
+        let m = compute_cache_metrics(&[10, 20, 30, 40, 50], 5);
+        assert_eq!(m.total_reads, 155);
+        assert!((m.cache_hit_rate - 60.0 / 155.0).abs() < 1e-12);
+        // (40+50+5)/155
+        assert!((m.backend_fraction - 95.0 / 155.0).abs() < 1e-12);
+        // Identity with tolerance
+        assert!((m.cache_hit_rate + m.backend_fraction - 1.0).abs() < 1e-12);
+        // Shares
+        assert_eq!(m.per_tier_hit_shares.len(), 5);
+        assert!((m.per_tier_hit_shares[0] - 10.0 / 155.0).abs() < 1e-12);
+        assert!((m.per_tier_hit_shares[4] - 50.0 / 155.0).abs() < 1e-12);
+        // Shares of cache tiers sum to cache_hit_rate
+        let cache_share_sum: f64 = m.per_tier_hit_shares[..3].iter().sum();
+        assert!((cache_share_sum - m.cache_hit_rate).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_compute_cache_metrics_zero() {
+        let m = compute_cache_metrics(&[0, 0, 0, 0, 0], 0);
+        assert_eq!(m.total_reads, 0);
+        assert_eq!(m.cache_hit_rate, 0.0);
+        assert_eq!(m.backend_fraction, 0.0);
+        assert!(m.per_tier_hit_shares.iter().all(|&s| s == 0.0));
+        assert_eq!(m.not_found_reads, 0);
+    }
+
+    #[test]
+    fn test_compute_cache_metrics_clamp_two_tiers() {
+        // 2-tier config: n_cache = min(3, 2) = 2 -> backend = not_found only
+        let m = compute_cache_metrics(&[10, 30], 5);
+        assert_eq!(m.total_reads, 45);
+        assert!((m.cache_hit_rate - 40.0 / 45.0).abs() < 1e-12);
+        // backend hits = tiers[2..2] = empty -> backend_fraction = 5/45
+        assert!((m.backend_fraction - 5.0 / 45.0).abs() < 1e-12);
+        assert!((m.cache_hit_rate + m.backend_fraction - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_paper_metric_classification() {
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+
+        // Write a known blob to tier 0 and read it back; that should count as a tier 0 hit.
+        let known_blob = "classification_test_blob_xyz";
+        let known_size = 1.0;
+
+        // Ensure the blob is placed in tier 0.
+        let write_action = crate::models::encode_action(0, 1); // tier 0, write
+        env.reset();
+        env.current_blob = Some(BlobData {
+            offset_id: known_blob.to_string(),
+            offset_size: known_size,
+            ..Default::default()
+        });
+        let _ = env.step(write_action);
+
+        let hits_before = env.tier_hit_counts_total();
+        let nf_before = env.not_found_reads();
+
+        // Read the known blob back (action tier 0, read).
+        let read_action = crate::models::encode_action(0, 0); // tier 0, read
+        env.current_blob = Some(BlobData {
+            offset_id: known_blob.to_string(),
+            offset_size: known_size,
+            ..Default::default()
+        });
+        let _ = env.step(read_action);
+
+        let hits_after = env.tier_hit_counts_total();
+        let nf_after = env.not_found_reads();
+
+        assert!(
+            hits_after[0] > hits_before[0],
+            "tier 0 hit count should increment after reading a blob placed in tier 0"
+        );
+        assert_eq!(
+            nf_after, nf_before,
+            "not_found_reads should be unchanged after a successful read"
+        );
+
+        // All tier miss counters should remain 0 in this env's buffer.
+        let miss_counts = env.buffer.tier_miss_counts();
+        assert!(
+            miss_counts.iter().all(|&m| m == 0),
+            "tier miss_count should stay 0, got {:?}",
+            miss_counts
+        );
+
+        // Read a blob that does not exist anywhere; should count as not_found.
+        let missing_blob = "definitely_not_anywhere_blob_xyz";
+        let hits_before_missing = env.tier_hit_counts_total();
+        env.current_blob = Some(BlobData {
+            offset_id: missing_blob.to_string(),
+            offset_size: known_size,
+            ..Default::default()
+        });
+        let _ = env.step(read_action);
+
+        assert!(
+            env.not_found_reads() > nf_after,
+            "not_found_reads should increment after reading a missing blob"
+        );
+        assert_eq!(
+            env.tier_hit_counts_total(),
+            hits_before_missing,
+            "tier hit counts should not change for a missing blob"
+        );
+
+        let miss_counts_after = env.buffer.tier_miss_counts();
+        assert!(
+            miss_counts_after.iter().all(|&m| m == 0),
+            "tier miss_count should stay 0 after not-found read, got {:?}",
+            miss_counts_after
+        );
+    }
+
+    #[test]
+    fn test_backend_read_returns_miss_penalty() {
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+
+        // Write a known blob to a backend tier (HDD, tier 3)
+        let backend_blob = "backend_read_test_blob_xyz";
+        let known_size = 1.0;
+
+        let write_action = crate::models::encode_action(3, 1); // tier 3, write
+        env.reset();
+        env.current_blob = Some(BlobData {
+            offset_id: backend_blob.to_string(),
+            offset_size: known_size,
+            ..Default::default()
+        });
+        let _ = env.step(write_action);
+
+        let hits_before = env.tier_hit_counts_total();
+        let nf_before = env.not_found_reads();
+
+        // Read the blob back (it will be found in tier 3, the backend HDD)
+        let read_action = crate::models::encode_action(3, 0); // tier 3, read
+        env.current_blob = Some(BlobData {
+            offset_id: backend_blob.to_string(),
+            offset_size: known_size,
+            ..Default::default()
+        });
+        let reward = env.step(read_action).1;
+
+        // Per the paper, a backend read is a MISS -> fixed penalty, not ~+0.99
+        assert_eq!(
+            reward, BACKEND_READ_PENALTY,
+            "backend-tier read reward must be the miss penalty ({}), got {}",
+            BACKEND_READ_PENALTY, reward
+        );
+        assert_eq!(reward, MISS_PENALTY);
+
+        // Stats must still record the hit for paper metrics
+        assert!(
+            env.tier_hit_counts_total()[3] > hits_before[3],
+            "backend tier hit count should increment after reading the blob"
+        );
+        assert_eq!(
+            env.not_found_reads(),
+            nf_before,
+            "not_found_reads should not change when blob is found in backend"
+        );
+    }
+
+    #[test]
+    fn test_metrics_survive_reset() {
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+
+        env.reset();
+        for _ in 0..10 {
+            let _ = env.step(0);
+        }
+        let hits_before: Vec<u64> = env.tier_hit_counts_total();
+        let nf_before = env.not_found_reads();
+
+        env.reset(); // Must NOT lose accumulated stats
+
+        let hits_after: Vec<u64> = env.tier_hit_counts_total();
+        let nf_after = env.not_found_reads();
+
+        assert_eq!(hits_before, hits_after);
+        assert_eq!(nf_before, nf_after);
+    }
+
+    #[test]
+    fn test_cache_metrics_identity() {
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+
+        env.reset();
+        for _ in 0..50 {
+            let _ = env.step(0);
+            let _ = env.step(1);
+        }
+
+        let m = env.cache_metrics();
+        // Identity: cache_hit_rate + backend_fraction == 1.0
+        assert!(
+            (m.cache_hit_rate + m.backend_fraction - 1.0).abs() < 1e-12,
+            "identity violated: {} + {} != 1.0",
+            m.cache_hit_rate,
+            m.backend_fraction
+        );
+        // Shares of cache tiers sum to cache_hit_rate
+        if !m.per_tier_hit_shares.is_empty() {
+            let n_cache = 3.min(m.per_tier_hit_shares.len());
+            let cache_share_sum: f64 = m.per_tier_hit_shares[..n_cache].iter().sum();
+            assert!(
+                (cache_share_sum - m.cache_hit_rate).abs() < 1e-12,
+                "cache share sum {} != cache_hit_rate {}",
+                cache_share_sum,
+                m.cache_hit_rate
+            );
+        }
+        // Counter conservation: total_reads == sum(tier_hit_counts) + not_found_reads
+        let sum_counts: u64 = m.tier_hit_counts.iter().sum();
+        assert_eq!(
+            m.total_reads,
+            sum_counts + m.not_found_reads,
+            "counter conservation violated: {} != {} + {}",
+            m.total_reads,
+            sum_counts,
+            m.not_found_reads
         );
     }
 }

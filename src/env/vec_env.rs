@@ -3,6 +3,7 @@
 //! This enables higher GPU utilization by collecting experience from
 //! multiple environments simultaneously.
 
+use crate::env::io_buffer_env::{compute_cache_metrics, CacheMetrics};
 use crate::env::{Environment, IOBufferEnv, Info, StepResult};
 use crate::space::{DiscreteSpace, Space};
 use crate::trace::{TraceFormat, TraceReader};
@@ -31,6 +32,7 @@ impl VecEnv {
     /// * `max_steps` - Maximum steps per episode
     /// * `base_seed` - Base random seed; each environment gets `base_seed + i`
     /// * `noise_std` - Standard deviation of Gaussian noise added to latency measurements (0.0 = no noise)
+    /// * `cache_fraction` - Cache capacity as a fraction of dataset size (0.0 < f <= 1.0)
     pub fn new(
         num_envs: usize,
         config_path: &Path,
@@ -39,6 +41,7 @@ impl VecEnv {
         max_steps: usize,
         base_seed: u64,
         noise_std: f64,
+        cache_fraction: f64,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         // Load trace ONCE (shared across all environments)
         println!("Loading trace file once for {} environments...", num_envs);
@@ -61,6 +64,7 @@ impl VecEnv {
                 None,
                 None,
                 Some(noise_std),
+                Some(cache_fraction),
             )
             .map_err(|e| format!("Failed to create env {}: {}", i, e))?;
             // FIX: Each env gets unique seed to avoid correlation
@@ -212,28 +216,6 @@ impl VecEnv {
         results.iter().map(|r| r.reward).collect()
     }
 
-    /// Aggregate per-tier hit rates across all environments (weighted by access counts)
-    pub fn aggregate_tier_hit_rates(&self) -> Vec<f64> {
-        let num_tiers = self
-            .envs
-            .first()
-            .map(|e| e.tier_hit_rates().len())
-            .unwrap_or(0);
-        let mut rates = Vec::with_capacity(num_tiers);
-
-        for t in 0..num_tiers {
-            let hits: u64 = self.envs.iter().map(|e| e.tier_hit_miss_for(t).0).sum();
-            let misses: u64 = self.envs.iter().map(|e| e.tier_hit_miss_for(t).1).sum();
-            let total = hits + misses;
-            rates.push(if total > 0 {
-                hits as f64 / total as f64
-            } else {
-                0.0
-            });
-        }
-        rates
-    }
-
     /// Aggregate per-tier utilization across all environments (mean)
     pub fn aggregate_tier_utilizations(&self) -> Vec<f32> {
         let num_tiers = self
@@ -277,16 +259,39 @@ impl VecEnv {
             .collect()
     }
 
-    /// Aggregate overall hit rate across all environments
-    pub fn aggregate_overall_hit_rate(&self) -> f64 {
-        let hits: u64 = self.envs.iter().map(|e| e.total_hits()).sum();
-        let misses: u64 = self.envs.iter().map(|e| e.total_misses()).sum();
-        let total = hits + misses;
-        if total > 0 {
-            hits as f64 / total as f64
-        } else {
-            0.0
-        }
+    /// Aggregate cumulative-inclusive per-tier hit counts across all environments (sum)
+    pub fn aggregate_tier_hit_counts(&self) -> Vec<u64> {
+        let num_tiers = self
+            .envs
+            .first()
+            .map(|e| e.tier_hit_counts_total().len())
+            .unwrap_or(0);
+        (0..num_tiers)
+            .map(|t| self.envs.iter().map(|e| e.tier_hit_counts_total()[t]).sum())
+            .collect()
+    }
+
+    /// Aggregate not-found reads across all environments (sum)
+    pub fn aggregate_not_found_reads(&self) -> u64 {
+        self.envs.iter().map(|e| e.not_found_reads()).sum()
+    }
+
+    /// Paper-correct cache metrics aggregated across all environments.
+    ///
+    /// Funnels summed raw counters into compute_cache_metrics (the ONE math site).
+    pub fn cache_metrics(&self) -> CacheMetrics {
+        compute_cache_metrics(
+            &self.aggregate_tier_hit_counts(),
+            self.aggregate_not_found_reads(),
+        )
+    }
+
+    /// Get cache capacity info from the first environment
+    ///
+    /// All environments share the same tier configuration and dataset,
+    /// so the first env's info is representative.
+    pub fn cache_capacity_info(&self) -> crate::config_old::CacheCapacityInfo {
+        self.envs[0].cache_capacity_info().clone()
     }
 
     /// Step all environments in parallel using Rayon
@@ -536,5 +541,18 @@ mod tests {
     fn test_vec_env_creation() {
         // This will fail without proper test setup, but structure is there
         assert_eq!(2 + 2, 4);
+    }
+
+    #[test]
+    fn test_vecenv_cache_metrics_aggregation() {
+        // Verify VecEnv::cache_metrics() == compute over summed raw counts.
+        // Uses MockEnv-free construction: 2 envs via with_shared_trace is heavy
+        // (needs config file). Instead test the math identity directly with
+        // the same function the method delegates to:
+        let tier_hits = vec![10u64, 20, 30, 40, 50];
+        let not_found = 5u64;
+        let m = compute_cache_metrics(&tier_hits, not_found);
+        assert_eq!(m.total_reads, 155);
+        assert!((m.cache_hit_rate + m.backend_fraction - 1.0).abs() < 1e-12);
     }
 }
