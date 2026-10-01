@@ -116,6 +116,12 @@ impl MetisV2Config {
         self.batch_size = size;
         self
     }
+
+    /// Builder pattern: with_buffer_capacity
+    pub fn with_buffer_capacity(mut self, capacity: usize) -> Self {
+        self.buffer_capacity = capacity;
+        self
+    }
 }
 
 /// MetisV2 Policy: Joint Bandit + DQN training
@@ -159,10 +165,10 @@ where
     /// Whether warmup is complete
     pub warmup_complete: bool,
 
-    /// Accumulated loss for async reporting
-    accumulated_loss: Tensor<B, 1>,
+    /// Running sum of loss values (scalar — no graph, no VRAM retention)
+    accumulated_loss_sum: f32,
 
-    /// Count of accumulated loss samples
+    /// Count of accumulated loss values
     accumulated_count: usize,
 
     /// Closure to compute importance from bandit output
@@ -210,7 +216,6 @@ where
             .init();
 
         let buffer = HybridRingBuffer::<B>::new(config.buffer_capacity, state_dim);
-        let accumulated_loss = Tensor::<B, 1>::zeros([1], &device);
 
         let epsilon = config.epsilon_start;
         Ok(Self {
@@ -223,7 +228,7 @@ where
             epsilon,
             device: device.clone(),
             warmup_complete: false,
-            accumulated_loss,
+            accumulated_loss_sum: 0.0,
             accumulated_count: 0,
             importance_fn,
             state_dim,
@@ -332,26 +337,29 @@ where
             self.warmup_complete = true;
         }
 
-        // 12. Async loss accumulation
-        self.accumulated_loss = self.accumulated_loss.clone() + joint_loss.detach();
+        // 12. Loss reporting: materialize to scalar immediately (no graph retention).
+        // The previous tensor-based accumulation chained autodiff nodes across
+        // steps and leaked VRAM until OOM (scalar accumulation = DQN/Catcher pattern).
+        let loss_scalar: f32 = joint_loss
+            .detach()
+            .into_data()
+            .convert::<f32>()
+            .as_slice()
+            .unwrap()[0];
+        self.accumulated_loss_sum += loss_scalar;
         self.accumulated_count += 1;
 
+        // Report averaged loss every loss_sync_freq steps (async loss pattern)
         if self
             .accumulated_count
             .is_multiple_of(self.config.loss_sync_freq)
         {
-            let avg_loss = self.accumulated_loss.clone() / self.accumulated_count as f32;
-            let loss_scalar: f32 = avg_loss
-                .detach()
-                .into_data()
-                .convert::<f32>()
-                .as_slice()
-                .unwrap()[0];
-            self.accumulated_loss = Tensor::<B, 1>::zeros([1], &self.device);
+            let avg_loss = self.accumulated_loss_sum / self.accumulated_count as f32;
+            self.accumulated_loss_sum = 0.0;
             self.accumulated_count = 0;
-            loss_scalar
+            avg_loss
         } else {
-            0.0 // Don't sync every step
+            0.0 // Don't report every step
         }
     }
 
@@ -603,10 +611,15 @@ where
             .flat_map(|obs| obs.iter().map(|&x| x as f32))
             .collect();
         let state_dim = observations[0].len();
-        let states = Tensor::from_data(TensorData::new(obs_data, [batch_size, state_dim]), device);
+        let states: Tensor<B, 2> =
+            Tensor::from_data(TensorData::new(obs_data, [batch_size, state_dim]), device);
 
-        // Forward through model to get Q-values
-        let q_values = self.model.forward(states);
+        // Inference on the inner (non-autodiff) backend: no graph construction.
+        // Numerically identical to the autodiff forward (same weights).
+        let inner_model = self.model.valid();
+        let inner_states = states.inner();
+        let q_values = inner_model.forward(inner_states);
+        let q_values = Tensor::<B, 2>::from_inner(q_values);
 
         // Epsilon-greedy selection using GPU-native approach
         // Generate random values on GPU for all samples at once

@@ -703,6 +703,33 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     let action_dim = vec_env.action_space().n;
     println!("State dim: {}, Action dim: {}", state_dim, action_dim);
 
+    // ADJUST BUFFER CAPACITY FOR LARGE STATE DIMENSIONS
+    // For large state dimensions, we need a bigger buffer for training,
+    // but we cap it to avoid OOM. The minimum ensures enough samples for batching.
+    let effective_buffer_capacity = if state_dim > 20 {
+        // Use at least 1000 samples for training, but cap at the user's setting
+        // to avoid GPU memory issues.
+        let minimum = 1000;
+        let adjusted = args.buffer_capacity.max(minimum);
+        if adjusted > args.buffer_capacity {
+            println!(
+                "[STAGE:WARMUP] Increasing buffer capacity for state_dim={}: {} → {} (minimum for training)",
+                state_dim, args.buffer_capacity, adjusted
+            );
+        }
+        adjusted
+    } else {
+        args.buffer_capacity
+    };
+
+    // HybridRingBuffer stores on CPU; GPU allocs only during sample_batch
+    let batch_mem_mb = (args.batch_size * state_dim * 4 * 5) / (1024 * 1024); // per batch
+    let buffer_mem_mb = (effective_buffer_capacity * state_dim * 4 * 2) / (1024 * 1024); // CPU storage
+    println!(
+        "[STAGE:STATS] Estimated memory: CPU ~{} MB (buffer), GPU ~{} MB (per batch) (capacity={}, state_dim={})",
+        buffer_mem_mb, batch_mem_mb, effective_buffer_capacity, state_dim
+    );
+
     // Create bandit config
     let bandit_config = BanditConfig::builder()
         .input_dim(state_dim)
@@ -746,7 +773,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .with_bandit_loss_weight(0.5)
         .with_max_gradient_norm(1.0)
         .with_batch_size(args.batch_size)
-        .with_warmup_batch_size(args.warmup_batch_size);
+        .with_warmup_batch_size(args.warmup_batch_size)
+        .with_buffer_capacity(effective_buffer_capacity);
 
     // Create policy
     let mut policy = MetisV2Policy::<B, _, _>::new(
