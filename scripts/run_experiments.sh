@@ -215,9 +215,9 @@ run_baseline_experiment() {
     local seed=42
     local noise=0.0
     
-    # LRU baseline via bandit model type (placeholder for LRU)
+    # LRU baseline via dedicated tiered-lru model type
     for trace in "${TRACES[@]}"; do
-        run_train "bandit" "$trace" "$seed" "$noise" \
+        run_train "lru" "$trace" "$seed" "$noise" \
             "$RESULTS_DIR/baseline" \
             "baseline_lru"
     done

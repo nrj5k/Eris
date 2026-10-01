@@ -38,6 +38,8 @@ enum ModelType {
     Dqn,
     /// Bandit: Standalone Contextual Bandit
     Bandit,
+    /// Tiered-LRU: zero-parameter recency heuristic baseline
+    Lru,
 }
 
 /// Exploration strategy for action selection
@@ -385,6 +387,11 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     // Check if using Cacheus (tabular, no backend needed)
     if matches!(args.model, ModelType::Cacheus) {
         return run_cacheus_training(args);
+    }
+
+    // Check if using Tiered-LRU (deterministic heuristic, no backend needed)
+    if matches!(args.model, ModelType::Lru) {
+        return run_lru_training(args);
     }
 
     // Check if using MetisV2 (NEW - uses burnme-rly SequentialCompose)
@@ -2207,6 +2214,226 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
     Ok(())
 }
 
+/// Train Tiered-LRU deterministic heuristic baseline.
+///
+/// No backend, no neural network, no exploration. The policy maps each
+/// observation to a tiered placement action: reads request tier 0 (the env
+/// finds the blob wherever it actually lives), writes map blob hotness to a
+/// cache tier. Evictions are handled by the environment's own recency-based
+/// eviction scoring, so this path only adds adaptive tier selection.
+fn run_lru_training(args: &Args) -> Result<(), String> {
+    use eris::env::Environment;
+    use eris::env::IOBufferEnv;
+    use eris::policies::{Action, CachePolicy, State};
+    use eris::space::Space;
+    use std::path::Path;
+
+    println!("=== Training Tiered-LRU Policy ===");
+    println!("Episodes: {}", args.episodes);
+    println!("Max steps: {}", args.max_steps);
+    println!("Cache fraction: {}", args.cache_fraction);
+
+    // Create environment
+    let trace_path = &args.trace_file;
+    let config_path = &args.config;
+    let mut env = IOBufferEnv::new(
+        config_path,
+        trace_path,
+        to_trace_format(&args.trace_format),
+        args.max_steps,
+        None,
+        None,
+        Some(args.noise_std),
+        Some(args.cache_fraction),
+    )
+    .map_err(|e| format!("Failed to create env: {}", e))?;
+    env.seed(args.seed);
+
+    // Get dimensions from environment
+    let state_dim = env.observation_space().dim();
+    let action_dim = env.action_space().n;
+
+    // Number of tiers is action_dim / 2 (read/write per tier)
+    let num_tiers = action_dim / 2;
+
+    println!("State dim: {}", state_dim);
+    println!("Action dim: {}", action_dim);
+    println!("Num tiers: {}", num_tiers);
+
+    // Create deterministic Tiered-LRU policy
+    let policy = eris::policies::TieredLruPolicy::new(action_dim);
+
+    println!("Tiered-LRU policy initialized!");
+
+    // Training loop (deterministic rollouts)
+    let mut episode_rewards = Vec::with_capacity(args.episodes);
+
+    for episode in 0..args.episodes {
+        let mut state_vec = env.reset();
+        let mut episode_reward = 0.0;
+        let mut done = false;
+        let mut step = 0;
+
+        while !done && step < args.max_steps {
+            // Convert state to State enum
+            let state = State::Raw(state_vec.clone());
+
+            // Select action
+            let action = policy.select_action(&state);
+            let action_idx = match action {
+                Action::Discrete(idx) => idx,
+                _ => 0,
+            };
+
+            // Step environment
+            let (next_state_vec, reward, done_flag) = env.step(action_idx);
+
+            // No online learning for deterministic LRU baseline, but keep the
+            // transition shape if we ever want to log experience.
+            let _next_state = State::Raw(next_state_vec.clone());
+
+            state_vec = next_state_vec;
+            episode_reward += reward;
+            done = done_flag;
+            step += 1;
+        }
+
+        episode_rewards.push(episode_reward);
+
+        // Print progress
+        if (episode + 1) % 10 == 0 {
+            let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len() as f64;
+            println!(
+                "Episode {}/{}: reward={:.2}, steps={}, avg={:.2}",
+                episode + 1,
+                args.episodes,
+                episode_reward,
+                step,
+                avg_reward
+            );
+        }
+    }
+
+    // Save final policy metadata (lightweight JSON)
+    std::fs::create_dir_all("checkpoints")
+        .map_err(|e| format!("Failed to create checkpoints dir: {}", e))?;
+    let save_path = "checkpoints/tiered_lru_policy.json";
+    policy
+        .save(Path::new(save_path))
+        .map_err(|e| format!("Failed to save: {}", e))?;
+    println!("Policy metadata saved to {}", save_path);
+
+    // Print summary
+    let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len().max(1) as f64;
+    println!("\nTraining complete!");
+    println!("Model: Tiered-LRU");
+    println!("Total episodes: {}", args.episodes);
+    println!("Average reward: {:.2}", avg_reward);
+
+    // Paper-correct cache metrics + usage for the baseline (single env)
+    let metrics_cache = env.cache_metrics();
+    println!("[TIER-STATS] total_reads: {}", metrics_cache.total_reads);
+    println!(
+        "[TIER-STATS] cache_hit_rate (T0-T2): {:.4}",
+        metrics_cache.cache_hit_rate
+    );
+    for (tier_idx, share) in metrics_cache.per_tier_hit_shares.iter().enumerate() {
+        println!("[TIER-STATS] Tier {} hit share: {:.4}", tier_idx, share);
+    }
+    println!(
+        "[TIER-STATS] backend_fraction (T3-T4 + not_found): {:.4}",
+        metrics_cache.backend_fraction
+    );
+    println!(
+        "[TIER-STATS] not_found_reads: {}",
+        metrics_cache.not_found_reads
+    );
+
+    let cache_info = env.cache_capacity_info().clone();
+    println!(
+        "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), cache_fraction={:.2}",
+        cache_info.dataset_size_bytes,
+        cache_info.cache_capacity_bytes,
+        cache_info.working_set_fraction * 100.0,
+        cache_info.cache_fraction
+    );
+
+    let tier_utilizations = env.tier_utilizations();
+    let tier_item_counts = env
+        .tier_item_counts()
+        .iter()
+        .map(|&c| c as f64)
+        .collect::<Vec<_>>();
+    let tier_write_counts: Vec<u64> = (0..tier_utilizations.len())
+        .map(|t| env.tier_write_count_for(t))
+        .collect();
+    for tier_idx in 0..tier_utilizations.len() {
+        println!(
+            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
+            tier_idx,
+            tier_utilizations[tier_idx],
+            tier_item_counts[tier_idx],
+            tier_write_counts[tier_idx]
+        );
+    }
+
+    // Write JSON results (same schema as the other policies)
+    let trace_name = trace_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("trace");
+    let results_json = serde_json::json!({
+        "policy": "tiered-lru",
+        "trace_file": trace_path.to_str().unwrap_or("unknown"),
+        "seed": args.seed,
+        "noise_std": args.noise_std,
+        "dataset_size_bytes": cache_info.dataset_size_bytes,
+        "cache_capacity_bytes": cache_info.cache_capacity_bytes,
+        "working_set_fraction": cache_info.working_set_fraction,
+        "cache_fraction": cache_info.cache_fraction,
+        "tier_capacities": cache_info.tier_capacities,
+        "episodes": args.episodes,
+        "avg_reward": avg_reward,
+        "total_reads": metrics_cache.total_reads,
+        "cache_hit_rate": metrics_cache.cache_hit_rate,
+        "per_tier_hit_shares": metrics_cache.per_tier_hit_shares,
+        "backend_fraction": metrics_cache.backend_fraction,
+        "not_found_reads": metrics_cache.not_found_reads,
+        "tier_hit_counts": metrics_cache.tier_hit_counts,
+        "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
+        "tier_utilizations": tier_utilizations,
+        "tier_item_counts": tier_item_counts,
+        "tier_write_counts": tier_write_counts,
+        "config": {
+            "episodes": args.episodes,
+            "max_steps": args.max_steps,
+            "learning_rate": args.learning_rate,
+            "backend": args.backend,
+        }
+    });
+
+    let results_dir = std::path::Path::new("results/experiments");
+    std::fs::create_dir_all(results_dir)
+        .map_err(|e| format!("Failed to create results dir: {}", e))?;
+    let frac_suffix = if args.cache_fraction != 1.0 {
+        format!("_frac{:.2}", args.cache_fraction)
+    } else {
+        String::new()
+    };
+    let results_path = results_dir.join(format!(
+        "tiered-lru_{}_seed{}_noise{:.2}{}.json",
+        trace_name, args.seed, args.noise_std, frac_suffix
+    ));
+    std::fs::write(
+        &results_path,
+        serde_json::to_string_pretty(&results_json).unwrap(),
+    )
+    .map_err(|e| format!("Failed to write results: {}", e))?;
+    println!("[RESULTS] Saved to: {:?}", results_path);
+
+    Ok(())
+}
+
 // ============================================================================
 // TESTS
 // ============================================================================
@@ -2276,6 +2503,12 @@ mod tests {
                 .unwrap()
                 .model,
             ModelType::Bandit
+        ));
+        assert!(matches!(
+            Args::try_parse_from(&["train_model", "--model", "lru"])
+                .unwrap()
+                .model,
+            ModelType::Lru
         ));
     }
 
