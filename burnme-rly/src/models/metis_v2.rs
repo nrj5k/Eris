@@ -291,13 +291,17 @@ where
         // 5. Double DQN target
         // Clone next_states once and reuse
         let next_states = batch.next_states.clone();
-        // Select actions using policy model
-        let next_q_policy = self.model.forward(next_states.clone());
+        // Double-DQN action selection: argmax only, no gradients needed.
+        // Run on the inner (non-autodiff) backend — no graph construction.
+        let inner_model = self.model.valid();
+        let next_q_policy = inner_model.forward(next_states.clone().inner());
         let best_actions = next_q_policy.argmax(1).reshape([batch_size, 1]);
 
-        // Evaluate using target model (detached)
-        let next_q_target = self.target_model.forward(next_states);
-        let max_next_q = next_q_target.gather(1, best_actions).detach();
+        // Evaluate using target model — frozen, no graph needed.
+        // The `.detach()` previously held a full backward graph for a frozen net.
+        let inner_target = self.target_model.valid();
+        let next_q_target = inner_target.forward(next_states.inner());
+        let max_next_q = Tensor::<B, 2>::from_inner(next_q_target.gather(1, best_actions));
 
         // Clone rewards once and reuse
         let rewards = batch.rewards.clone();
