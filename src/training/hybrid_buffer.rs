@@ -359,7 +359,11 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
     fn fill_with_strategy(&mut self, config: &burnme_rly::warmup::WarmupConfig) {
         match &config.strategy {
             burnme_rly::warmup::WarmupStrategy::PureRandom => {
-                self.fill_random(config.strategy.num_transitions(), config.action_dim, config.state_dim);
+                self.fill_random(
+                    config.strategy.num_transitions(),
+                    config.action_dim,
+                    config.state_dim,
+                );
             }
             _ => {
                 let transitions = burnme_rly::warmup::generate_all_stratified(config);

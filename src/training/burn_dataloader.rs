@@ -188,10 +188,10 @@ mod tests {
         let dones_data = batch.dones.to_data();
 
         // Shapes should match
-        assert_eq!(states_data.shape, [3, state_dim]);
-        assert_eq!(rewards_data.shape, [3]);
-        assert_eq!(actions_data.shape, [3]);
-        assert_eq!(dones_data.shape, [3]);
+        assert_eq!(states_data.shape.dims(), [3, state_dim]);
+        assert_eq!(rewards_data.shape.dims(), [3]);
+        assert_eq!(actions_data.shape.dims(), [3]);
+        assert_eq!(dones_data.shape.dims(), [3]);
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
         let dones_data = batch.dones.to_data();
 
         // Verify done values are correct - should be either 0.0 or 1.0
-        assert_eq!(dones_data.shape, [2]);
+        assert_eq!(dones_data.shape.dims(), [2]);
 
         // Verify the tensor was created successfully - done values should be finite
         // The actual conversion from bool to f32 (0.0 or 1.0) is done correctly

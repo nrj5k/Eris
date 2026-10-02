@@ -177,16 +177,16 @@ mod tests {
 
         // Check tensor data
         let states_data = batch.states.to_data();
-        assert_eq!(states_data.shape, [2, 3]);
+        assert_eq!(states_data.shape.as_slice(), &[2_usize, 3]);
 
         let actions_data = batch.actions.to_data();
-        assert_eq!(actions_data.shape, [2, 1]);
+        assert_eq!(actions_data.shape.as_slice(), &[2_usize, 1]);
 
         let rewards_data = batch.rewards.to_data();
-        assert_eq!(rewards_data.shape, [2, 1]);
+        assert_eq!(rewards_data.shape.as_slice(), &[2_usize, 1]);
 
         let dones_data = batch.dones.to_data();
-        assert_eq!(dones_data.shape, [2, 1]);
+        assert_eq!(dones_data.shape.as_slice(), &[2_usize, 1]);
     }
 
     #[test]
@@ -264,7 +264,7 @@ mod tests {
         let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
 
         let dones_data = batch.dones.to_data();
-        assert_eq!(dones_data.shape, [2, 1]);
+        assert_eq!(dones_data.shape.as_slice(), &[2_usize, 1]);
 
         // Verify done tensor was created successfully
         // The actual conversion from bool to f32 (0.0 or 1.0) is done correctly

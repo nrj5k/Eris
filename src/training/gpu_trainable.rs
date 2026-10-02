@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn test_effective_batch_size_warmup() {
-        let device = Default::default();
+        let device = <TestBackend as burn::tensor::backend::BackendTypes>::Device::default();
         let mut policy = MockPolicy::new(1000, 10);
         let full_batch_size = policy.full_batch_size();
         let warmup_batch_size = policy.warmup_batch_size();

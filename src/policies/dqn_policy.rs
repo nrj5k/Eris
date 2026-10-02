@@ -1180,7 +1180,7 @@ mod tests {
 
     #[test]
     fn test_ucb_exploration() {
-        let device = Default::default();
+        let device = <TestBackend as burn::tensor::backend::BackendTypes>::Device::default();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)

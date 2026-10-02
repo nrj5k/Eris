@@ -511,12 +511,17 @@ mod tests {
 
     /// Helper to create a minimal metadata for tests
     fn dummy_metadata() -> MetricMetadata {
-        // Burn 0.20 requires all fields
+        // Burn 0.21 uses progress + global_progress (both Progress type) and Option<usize> iteration
         MetricMetadata {
-            progress: Progress::new(0, 0),
-            epoch: 0,
-            epoch_total: 1,
-            iteration: 0,
+            progress: Progress {
+                items_processed: 1,
+                items_total: 1,
+            },
+            global_progress: Progress {
+                items_processed: 0,
+                items_total: 1,
+            },
+            iteration: Some(0),
             lr: None,
         }
     }

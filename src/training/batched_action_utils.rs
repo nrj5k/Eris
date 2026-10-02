@@ -22,7 +22,7 @@ use burn::tensor::{Distribution, Int, Tensor, TensorData};
 /// ```rust,ignore
 /// let observations = vec![vec![1.0, 2.0], vec![3.0, 4.0]];
 /// let tensor = observations_to_tensor(&observations, &device);
-/// assert_eq!(tensor.shape().dims, [2, 2]);
+/// assert_eq!(tensor.dims(), [2, 2]);
 /// ```
 #[inline]
 pub fn observations_to_tensor<B: AutodiffBackend>(
@@ -126,7 +126,7 @@ mod tests {
 
         let tensor = observations_to_tensor::<TestBackend>(&observations, &device);
 
-        assert_eq!(tensor.shape().dims, [2, 3]);
+        assert_eq!(tensor.dims(), [2, 3]);
     }
 
     #[test]
@@ -155,6 +155,6 @@ mod tests {
         let observations: Vec<Vec<f64>> = vec![];
         let tensor = observations_to_tensor::<TestBackend>(&observations, &device);
 
-        assert_eq!(tensor.shape().dims, [0, 0]);
+        assert_eq!(tensor.dims(), [0, 0]);
     }
 }
