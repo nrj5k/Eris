@@ -275,8 +275,9 @@ pub fn train_step_with_warmup_config<B: AutodiffBackend, Buf: BufferOps>(
 // Warmup Strategy Definitions
 // ============================================================================
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum WarmupStrategy {
+    #[default]
     PureRandom,
     Stratified {
         samples_per_stratum: usize,
@@ -285,12 +286,6 @@ pub enum WarmupStrategy {
         num_transitions: usize,
         exponent: f32,
     },
-}
-
-impl Default for WarmupStrategy {
-    fn default() -> Self {
-        WarmupStrategy::PureRandom
-    }
 }
 
 impl WarmupStrategy {

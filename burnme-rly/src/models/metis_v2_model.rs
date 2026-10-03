@@ -6,12 +6,12 @@
 use burn::module::Module;
 use burn::nn::{Linear, LinearConfig};
 use burn::tensor::activation::{relu, sigmoid};
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::backend::Backend;
 use burn::tensor::Tensor;
 
 /// Concrete MetisV2 model with fused bandit + DQN
 #[derive(Module, Debug)]
-pub struct MetisV2Model<B: AutodiffBackend> {
+pub struct MetisV2Model<B: Backend> {
     // Bandit layers
     pub bandit_fc1: Linear<B>,
     pub bandit_fc2: Linear<B>,
@@ -32,7 +32,7 @@ pub struct MetisV2Model<B: AutodiffBackend> {
     pub action_dim: usize,
 }
 
-impl<B: AutodiffBackend> MetisV2Model<B> {
+impl<B: Backend> MetisV2Model<B> {
     /// Create new MetisV2Model with given dimensions
     pub fn new(
         state_dim: usize,
@@ -111,6 +111,7 @@ mod tests {
     use burn::backend::NdArray;
 
     type TestBackend = Autodiff<NdArray>;
+    type InnerBackend = NdArray;
 
     #[test]
     fn test_metis_v2_model_creation() {
@@ -126,6 +127,17 @@ mod tests {
         let device = Default::default();
         let model = MetisV2Model::<TestBackend>::new(32, 20, 10, &device);
         let states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
+        let (features, importance, q_values) = model.forward(states);
+        assert_eq!(features.dims(), [4, 20]);
+        assert_eq!(importance.dims(), [4, 1]);
+        assert_eq!(q_values.dims(), [4, 10]);
+    }
+
+    #[test]
+    fn test_metis_v2_model_inner_forward() {
+        let device = Default::default();
+        let model = MetisV2Model::<InnerBackend>::new(32, 20, 10, &device);
+        let states = Tensor::<InnerBackend, 2>::zeros([4, 32], &device);
         let (features, importance, q_values) = model.forward(states);
         assert_eq!(features.dims(), [4, 20]);
         assert_eq!(importance.dims(), [4, 1]);

@@ -28,7 +28,7 @@ use std::path::PathBuf;
 enum ModelType {
     /// Metis: Combined DQN + Bandit (legacy)
     Metis,
-    /// MetisV2: Joint Bandit + DQN with SequentialCompose (NEW)
+    /// MetisV2: Fused Bandit + Dueling DQN policy
     MetisV2,
     /// Cacheus: Contextual Multi-Armed Bandit
     Cacheus,
@@ -394,7 +394,7 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
         return run_lru_training(args);
     }
 
-    // Check if using MetisV2 (NEW - uses burnme-rly SequentialCompose)
+    // Check if using MetisV2 (fused model via burnme-rly)
     if matches!(args.model, ModelType::MetisV2) {
         return dispatch_training!(device, |B, dev| {
             run_metis_v2_training::<B>(args, dev, create_exploration_config(args))
@@ -658,22 +658,18 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
 }
 
 // ============================================================================
-// METISV2 TRAINING (NEW - JOINT BANDIT + DQN WITH SEQUENTIALCOMPOSE)
+// METISV2 TRAINING (FUSED BANDIT + DUELING DQN)
 // ============================================================================
 
-/// Train MetisV2 policy (NEW - uses burnme-rly SequentialCompose)
+/// Train MetisV2 policy (fused model via burnme-rly)
 fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
     _exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
-    use burnme_rly::models::{
-        composable::SequentialCompose,
-        metis_v2::{MetisV2Config, MetisV2Policy},
-    };
-    use eris::config::{BanditConfig, DQNConfig};
+    use burnme_rly::models::metis_v2_model::MetisV2Model;
+    use burnme_rly::models::metis_v2_policy::{MetisV2Config, MetisV2Policy};
     use eris::env::VecEnv;
-    use eris::models::{BanditAdapter, DQNAdapter};
 
     println!("=== Training MetisV2 Policy (burnme-rly) ===");
     println!("Episodes: {}", args.episodes);
@@ -730,45 +726,11 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         buffer_mem_mb, batch_mem_mb, effective_buffer_capacity, state_dim
     );
 
-    // Create bandit config
-    let bandit_config = BanditConfig::builder()
-        .input_dim(state_dim)
-        .hidden_layers(vec![64, 128])
-        .feature_dim(20)
-        .build()
-        .map_err(|e| format!("Bandit config failed: {}", e))?;
+    // Fused MetisV2 model: bandit (state->64->128->feature 20 + score) + dueling DQN (20->128s->V/A)
+    // 66,784 parameters at (state_dim=32, feature_dim=20, action_dim=10)
+    const METIS_FEATURE_DIM: usize = 20;
+    let model = MetisV2Model::<B>::new(state_dim, METIS_FEATURE_DIM, action_dim, &device);
 
-    // Create DQN config
-    let dqn_config = DQNConfig::builder()
-        .input_dim(20) // feature_dim from bandit
-        .action_dim(action_dim)
-        .hidden_layers(vec![128, 128])
-        .dueling(true)
-        .build()
-        .map_err(|e| format!("DQN config failed: {}", e))?;
-
-    // Create eris models using config init methods
-    let bandit = bandit_config.init(&device);
-    let qnetwork = dqn_config.init(&device);
-
-    // Wrap in adapters
-    let bandit_adapter = BanditAdapter::new(bandit, 20); // feature_dim
-    let dqn_adapter = DQNAdapter::new(qnetwork, action_dim);
-
-    // Create SequentialCompose: Bandit -> DQN
-    let model = SequentialCompose::new(bandit_adapter, dqn_adapter);
-
-    // Create importance closure
-    let importance_fn: Box<dyn Fn(burn::tensor::Tensor<B, 2>) -> burn::tensor::Tensor<B, 2>> =
-        Box::new(|features| {
-            // Importance is features.mean_dim(1) normalized to [0,1]
-            // For simplicity: use tanh(mean) * 0.5 + 0.5
-            let shape = features.shape()[0];
-            let mean = features.mean_dim(1).reshape([shape, 1]);
-            mean.tanh() * 0.5 + 0.5
-        });
-
-    // Create MetisV2 config
     let metis_config = MetisV2Config::default()
         .with_bandit_loss_weight(0.5)
         .with_max_gradient_norm(1.0)
@@ -776,15 +738,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .with_warmup_batch_size(args.warmup_batch_size)
         .with_buffer_capacity(effective_buffer_capacity);
 
-    // Create policy
-    let mut policy = MetisV2Policy::<B, _, _>::new(
-        model,
-        metis_config,
-        device.clone(),
-        importance_fn,
-        state_dim,
-    )
-    .map_err(|e| format!("Failed to create MetisV2Policy: {}", e))?;
+    let mut policy = MetisV2Policy::new(model, metis_config, device.clone())
+        .map_err(|e| format!("Failed to create MetisV2Policy: {}", e))?;
 
     println!("MetisV2 policy initialized!");
     burnme_rly::init_logging();
