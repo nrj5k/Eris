@@ -1,5 +1,5 @@
 [workspace]
-members = ["burnme-rly", ".", "burn-itransformer"]
+members = ["burnme-rly", "."]
 resolver = "2"
 
 [package]
