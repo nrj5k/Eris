@@ -362,6 +362,15 @@ pub trait VecEnvironment {
     /// Get observation dimension.
     fn observation_dim(&self) -> usize;
 
+    /// Live cache metrics for progress reporting: (total_reads, cache_hit_rate, backend_fraction, not_found_reads).
+    ///
+    /// Returns None by default (the coordinator only prints live cache stats when
+    /// the environment provides them). Implemented by eris::VecEnv to expose
+    /// paper-correct hit rates during training.
+    fn live_cache_metrics(&self) -> Option<(u64, f64, f64, u64)> {
+        None
+    }
+
     /// Reset all environments.
     ///
     /// # Returns

@@ -364,13 +364,22 @@ impl GpuTrainingCoordinator {
 
             // Progress logging
             if total_steps > 0 && total_steps.is_multiple_of(self.config.progress_interval) {
+                // Live cache metrics when the environment exposes them (default off)
+                let cache_part = match env.live_cache_metrics() {
+                    Some((reads, hit_rate, backend_frac, not_found)) => format!(
+                        " | reads: {} | hit_rate: {:.4} | backend: {:.4} | not_found: {}",
+                        reads, hit_rate, backend_frac, not_found
+                    ),
+                    None => String::new(),
+                };
                 log::info!(
-                    "[STAGE:STATS] Steps: {} | Episodes: {} | Best reward: {:.2} | Avg loss: {:.4} | Epsilon: {:.3}",
+                    "[STAGE:STATS] Steps: {} | Episodes: {} | Best reward: {:.2} | Avg loss: {:.4} | Epsilon: {:.3}{}",
                     total_steps,
                     episode_count,
                     best_reward,
                     if train_steps > 0 { total_loss / train_steps as f32 } else { 0.0 },
-                    agent.epsilon()
+                    agent.epsilon(),
+                    cache_part
                 );
             }
         }

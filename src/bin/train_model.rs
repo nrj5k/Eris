@@ -183,6 +183,16 @@ struct Args {
     #[arg(long, default_value = "1.0", value_parser = validate_cache_fraction)]
     cache_fraction: f64,
 
+    /// Log live cache metrics (hit rates) in the coordinator's progress lines
+    /// during training. Default false: full metrics only appear at the end.
+    #[arg(long, default_value = "false")]
+    live_metrics: bool,
+
+    /// How often to print [STAGE:STATS] progress lines (in total steps across all envs).
+    /// Default 1000. Set lower for short smoke runs, higher for less noise.
+    #[arg(long, default_value = "1000")]
+    progress_interval: usize,
+
     /// Exploration strategy for DQN and Bandit policies
     #[arg(long, value_enum, default_value = "epsilon-greedy")]
     exploration: ExplorationStrategy,
@@ -275,6 +285,10 @@ fn main() {
     };
     let subscriber = FmtSubscriber::builder().with_max_level(level).finish();
     tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
+
+    // Initialize env_logger for burnme-rly (log::info!) lines: [STAGE:WARMUP],
+    // [STAGE:STATS] progress, checkpoint saves. Must be called before training.
+    burnme_rly::init_logging();
 
     // Validate config file exists
     if !args.config.exists() {
@@ -483,6 +497,7 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
         args.seed,
         args.noise_std,
         args.cache_fraction,
+        args.live_metrics,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -692,6 +707,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         args.seed,
         args.noise_std,
         args.cache_fraction,
+        args.live_metrics,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -742,7 +758,6 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .map_err(|e| format!("Failed to create MetisV2Policy: {}", e))?;
 
     println!("MetisV2 policy initialized!");
-    burnme_rly::init_logging();
 
     // Create coordinator using burnme_rly GpuTrainingCoordinator
     // Note: VecEnv implements burnme_rly::VecEnvironment via re-export
@@ -753,7 +768,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     )
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_checkpoint_interval(10)
-    .with_train_frequency(4);
+    .with_train_frequency(4)
+    .with_progress_interval(args.progress_interval);
 
     let coordinator = burnme_rly::coordinator::GpuTrainingCoordinator::new(training_config);
 
@@ -1450,6 +1466,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         args.seed,
         args.noise_std,
         args.cache_fraction,
+        args.live_metrics,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -1496,7 +1513,8 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     )
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_train_frequency(4)
-    .with_checkpoint_interval(10);
+    .with_checkpoint_interval(10)
+    .with_progress_interval(args.progress_interval);
 
     let coordinator = GpuTrainingCoordinator::new(training_config);
 
@@ -1701,6 +1719,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         args.seed,
         args.noise_std,
         args.cache_fraction,
+        args.live_metrics,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -1777,7 +1796,8 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     )
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_train_frequency(4)
-    .with_checkpoint_interval(10);
+    .with_checkpoint_interval(10)
+    .with_progress_interval(args.progress_interval);
 
     let coordinator = GpuTrainingCoordinator::new(training_config);
 

@@ -101,5 +101,8 @@ pub const VERSION: &str = "0.1.0";
 /// If not called, `log::info!` / `log::debug!` etc. are silent no-ops
 /// (the default `log` crate behavior without a backend).
 pub fn init_logging() {
-    env_logger::init();
+    // Default filter is Error-only in env_logger::init(), which silently
+    // suppressed INFO-level progress lines ([STAGE:WARMUP]/[STAGE:STATS]).
+    // Show INFO and above unless RUST_LOG overrides.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 }

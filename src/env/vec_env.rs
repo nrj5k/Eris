@@ -19,6 +19,8 @@ pub struct VecEnv {
     num_envs: usize,
     action_space: DiscreteSpace,
     observation_dim: usize,
+    /// Whether to expose live cache metrics to the coordinator's progress logging
+    live_metrics: bool,
 }
 
 impl VecEnv {
@@ -33,6 +35,7 @@ impl VecEnv {
     /// * `base_seed` - Base random seed; each environment gets `base_seed + i`
     /// * `noise_std` - Standard deviation of Gaussian noise added to latency measurements (0.0 = no noise)
     /// * `cache_fraction` - Cache capacity as a fraction of dataset size (0.0 < f <= 1.0)
+    /// * `live_metrics` - Whether to expose live cache metrics to the coordinator's progress logging
     pub fn new(
         num_envs: usize,
         config_path: &Path,
@@ -42,6 +45,7 @@ impl VecEnv {
         base_seed: u64,
         noise_std: f64,
         cache_fraction: f64,
+        live_metrics: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         // Load trace ONCE (shared across all environments)
         println!("Loading trace file once for {} environments...", num_envs);
@@ -83,6 +87,7 @@ impl VecEnv {
             num_envs,
             action_space,
             observation_dim,
+            live_metrics,
         })
     }
 
@@ -426,6 +431,19 @@ impl VecEnvironment for VecEnv {
 
 // Also implement burnme_rly's VecEnvironment for compatibility
 impl BurnmeRlyVecEnvironment for VecEnv {
+    fn live_cache_metrics(&self) -> Option<(u64, f64, f64, u64)> {
+        if !self.live_metrics {
+            return None;
+        }
+        let m = self.cache_metrics();
+        Some((
+            m.total_reads,
+            m.cache_hit_rate,
+            m.backend_fraction,
+            m.not_found_reads,
+        ))
+    }
+
     fn num_envs(&self) -> usize {
         self.num_envs
     }
