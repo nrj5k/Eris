@@ -11,12 +11,13 @@ use crate::training::checkpoint::{CheckpointMetadata, Checkpointable};
 use crate::training::gpu_trainable::GpuTrainable;
 use crate::training::HybridRingBuffer;
 use burn::config::Config;
-use burn::module::Module;
+use burn::module::{AutodiffModule, Module, Param, ParamId};
 use burn::nn::{Linear, LinearConfig, Relu, Tanh};
-use burn::optim::{AdamConfig, GradientsParams, Optimizer};
+use burn::optim::adaptor::OptimizerAdaptor;
+use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
 use burn::tensor::backend::AutodiffBackend;
 use burn::tensor::backend::Backend;
-use burn::tensor::{Distribution, Int, Tensor, TensorData};
+use burn::tensor::{Distribution, Tensor, TensorData};
 use burnme_rly::buffer::TensorTransitionBatch;
 use std::error::Error;
 use std::path::Path;
@@ -89,6 +90,19 @@ impl<B: Backend> Actor<B> {
         let x = self.activation.forward(x);
         let x = self.layer_3.forward(x);
         self.output_activation.forward(x)
+    }
+
+    /// Polyak soft update of one Actor toward another.
+    ///
+    /// θ_target' ← τ·θ_online + (1 - τ)·θ_target
+    fn soft_update(&self, online: &Self, tau: f64) -> Self {
+        Self {
+            layer_1: soft_update_linear(&self.layer_1, &online.layer_1, tau),
+            layer_2: soft_update_linear(&self.layer_2, &online.layer_2, tau),
+            layer_3: soft_update_linear(&self.layer_3, &online.layer_3, tau),
+            activation: Relu::new(),
+            output_activation: Tanh::new(),
+        }
     }
 }
 
@@ -166,6 +180,19 @@ impl<B: Backend> Critic<B> {
         let x = self.activation.forward(x);
         self.output.forward(x)
     }
+
+    /// Polyak soft update of one Critic toward another.
+    ///
+    /// θ_target' ← τ·θ_online + (1 - τ)·θ_target
+    fn soft_update(&self, online: &Self, tau: f64) -> Self {
+        Self {
+            state_layer: soft_update_linear(&self.state_layer, &online.state_layer, tau),
+            action_layer: soft_update_linear(&self.action_layer, &online.action_layer, tau),
+            hidden: soft_update_linear(&self.hidden, &online.hidden, tau),
+            output: soft_update_linear(&self.output, &online.output, tau),
+            activation: Relu::new(),
+        }
+    }
 }
 
 // ============================================================================
@@ -185,6 +212,10 @@ pub struct CatcherPolicy<B: AutodiffBackend> {
     critic: Critic<B>,
     target_actor: Actor<B>,
     target_critic: Critic<B>,
+
+    // Persistent Adam optimizers (stateful, one per network)
+    actor_optimizer: OptimizerAdaptor<Adam, Actor<B>, B>,
+    critic_optimizer: OptimizerAdaptor<Adam, Critic<B>, B>,
 
     // Hyperparameters
     /// Discount factor for future rewards
@@ -226,6 +257,18 @@ pub struct CatcherPolicy<B: AutodiffBackend> {
 }
 
 impl<B: AutodiffBackend> CatcherPolicy<B> {
+    /// Get mutable reference to the actor optimizer (for tests / checkpointing).
+    #[cfg(test)]
+    pub fn actor_optimizer(&mut self) -> &mut OptimizerAdaptor<Adam, Actor<B>, B> {
+        &mut self.actor_optimizer
+    }
+
+    /// Get mutable reference to the critic optimizer (for tests / checkpointing).
+    #[cfg(test)]
+    pub fn critic_optimizer(&mut self) -> &mut OptimizerAdaptor<Adam, Critic<B>, B> {
+        &mut self.critic_optimizer
+    }
+
     /// Create new Catcher DDPG policy
     pub fn new(device: B::Device, state_dim: usize) -> Self {
         let actor_config = ActorConfig::new().with_state_dim(state_dim);
@@ -240,11 +283,17 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let batch_size = 64;
         let warmup_batch_size = batch_size; // Catcher uses same size for warmup and full training
 
+        // Persistent Adam optimizers with canonical DDPG betas (Lillicrap 2016)
+        let actor_optimizer = AdamConfig::new().with_beta_1(0.9).with_beta_2(0.999).init();
+        let critic_optimizer = AdamConfig::new().with_beta_1(0.9).with_beta_2(0.999).init();
+
         Self {
             actor,
             critic,
             target_actor,
             target_critic,
+            actor_optimizer,
+            critic_optimizer,
             gamma: 0.99,
             tau: 0.005,
             batch_size,
@@ -280,11 +329,17 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let target_actor = actor_config.init(&device);
         let target_critic = critic_config.init(&device);
 
+        // Persistent Adam optimizers with canonical DDPG betas (Lillicrap 2016)
+        let actor_optimizer = AdamConfig::new().with_beta_1(0.9).with_beta_2(0.999).init();
+        let critic_optimizer = AdamConfig::new().with_beta_1(0.9).with_beta_2(0.999).init();
+
         Self {
             actor,
             critic,
             target_actor,
             target_critic,
+            actor_optimizer,
+            critic_optimizer,
             gamma: 0.99,
             tau: 0.005,
             batch_size,
@@ -375,7 +430,7 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         );
 
         // Update actor (every other step for stability)
-        let actor_loss = if self.step_count % 2 == 0 {
+        let actor_loss = if self.step_count.is_multiple_of(2) {
             self.update_actor(states)
         } else {
             0.0
@@ -431,8 +486,9 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         // Backprop
         let grads = loss.backward();
         let grads_params = GradientsParams::from_grads(grads, &self.critic);
-        let mut optimizer = AdamConfig::new().init();
-        self.critic = optimizer.step(self.critic_lr, self.critic.clone(), grads_params);
+        self.critic = self
+            .critic_optimizer
+            .step(self.critic_lr, self.critic.clone(), grads_params);
 
         loss_val
     }
@@ -457,25 +513,27 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         // Backprop
         let grads = loss.backward();
         let grads_params = GradientsParams::from_grads(grads, &self.actor);
-        let mut optimizer = AdamConfig::new().init();
-        self.actor = optimizer.step(self.actor_lr, self.actor.clone(), grads_params);
+        self.actor = self
+            .actor_optimizer
+            .step(self.actor_lr, self.actor.clone(), grads_params);
 
         loss_val
     }
 
-    /// Soft update target networks (polyak averaging)
+    /// Soft update target networks (Polyak averaging)
     ///
-    /// θ_target ← τθ + (1 - τ)θ_target
-    ///
-    /// Note: This is a simplified implementation. In production, you would
-    /// implement proper soft updates by iterating over named parameters.
-    /// For now, this uses periodic hard updates.
+    /// θ' ← τθ + (1 - τ)θ' every train step (Lillicrap et al. 2016, Alg. 1).
+    /// Uses the inner (non-autodiff) backend so no graph refs are retained.
     fn soft_update_targets(&mut self) {
-        // Using hard updates (periodic cloning) which is standard for DDPG
-        // Soft updates (polyak averaging) can be added when Burn's parameter API supports it
-        // See: https://github.com/tracel-ai/burn/issues/XXX
-        self.target_actor = self.actor.clone();
-        self.target_critic = self.critic.clone();
+        let tau = self.tau as f64;
+        let online_actor = self.actor.valid();
+        let target_actor = self.target_actor.valid();
+        self.target_actor =
+            AutodiffModule::<B>::from_inner(target_actor.soft_update(&online_actor, tau));
+        let online_critic = self.critic.valid();
+        let target_critic = self.target_critic.valid();
+        self.target_critic =
+            AutodiffModule::<B>::from_inner(target_critic.soft_update(&online_critic, tau));
     }
 }
 
@@ -544,9 +602,8 @@ impl<B: AutodiffBackend> ReplayPolicy for CatcherPolicy<B> {
     }
 
     fn update_target(&mut self) {
-        // Hard update target networks
-        self.target_actor = self.actor.clone();
-        self.target_critic = self.critic.clone();
+        // Catcher uses Polyak soft updates every train step inside train_step_gpu;
+        // the periodic target_update_freq gate is kept harmlessly as a no-op.
     }
 }
 
@@ -587,10 +644,6 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
         self.step_count
     }
 
-    fn increment_step_count(&mut self) {
-        self.step_count += 1;
-    }
-
     fn epsilon(&self) -> f32 {
         // Catcher uses deterministic policy with Gaussian noise
         // Return noise_std as a proxy for exploration
@@ -608,31 +661,19 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
 
         // Forward pass through actor and critic
         let features = batch.states.clone();
-        let batch_size = batch.states.dims()[0];
 
         // Convert actions from Int to Float for critic (actions are continuous in [-1, 1])
         // For Catcher, actions are stored as discrete tier indices (0-9)
         // We need to convert them back to continuous values in [-1, 1] for DDPG training
         // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
         // Batch actions are now rank-2 [batch_size, 1] with i32 type
-        let actions_int: Tensor<B, 2, Int> = batch.actions.clone();
-        let actions_int_1d: Tensor<B, 1, Int> = actions_int.squeeze();
-        let actions_i64: Vec<i64> = actions_int_1d
-            .into_data()
-            .convert::<i64>()
-            .as_slice::<i64>()
-            .unwrap()
-            .iter()
-            .copied()
-            .collect();
-        let actions_float: Vec<f32> = actions_i64
-            .iter()
-            .map(|&idx| ((idx as f32 / 9.0) * 2.0) - 1.0)
-            .collect();
-        let actions_2d: Tensor<B, 2> = Tensor::from_data(
-            TensorData::new(actions_float, [batch_size, 1]).convert::<f32>(),
-            &self.device,
-        );
+        let actions_2d: Tensor<B, 2> = batch
+            .actions
+            .clone()
+            .float()
+            .div_scalar(9.0)
+            .mul_scalar(2.0)
+            .sub_scalar(1.0);
 
         let _q_values = self.critic.forward(features.clone(), actions_2d.clone());
 
@@ -673,11 +714,12 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
         // Backward pass and optimize critic
         let grads = critic_loss.backward();
         let grads_params = GradientsParams::from_grads(grads, &self.critic);
-        let mut critic_optimizer = AdamConfig::new().init();
-        self.critic = critic_optimizer.step(self.critic_lr, self.critic.clone(), grads_params);
+        self.critic = self
+            .critic_optimizer
+            .step(self.critic_lr, self.critic.clone(), grads_params);
 
         // Update actor (every other step for stability)
-        let actor_loss = if self.step_count % 2 == 0 {
+        let actor_loss = if self.step_count.is_multiple_of(2) {
             // Actor loss: -mean(Q(s, actor(s)))
             let actor_actions = self.actor.forward(batch.states.clone());
             let actor_q_values = self.critic.forward(batch.states.clone(), actor_actions);
@@ -693,8 +735,9 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
             // Backward pass and optimize actor
             let grads = actor_loss.backward();
             let grads_params = GradientsParams::from_grads(grads, &self.actor);
-            let mut actor_optimizer = AdamConfig::new().init();
-            self.actor = actor_optimizer.step(self.actor_lr, self.actor.clone(), grads_params);
+            self.actor = self
+                .actor_optimizer
+                .step(self.actor_lr, self.actor.clone(), grads_params);
 
             actor_loss_val
         } else {
@@ -707,12 +750,9 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
         critic_loss_val + actor_loss
     }
 
-    fn maybe_update_target(&mut self, step_count: usize) {
-        if step_count % self.target_update_freq == 0 {
-            // Hard update target networks
-            self.target_actor = self.actor.clone();
-            self.target_critic = self.critic.clone();
-        }
+    fn maybe_update_target(&mut self, _step_count: usize) {
+        // Catcher uses Polyak soft updates every train step inside train_step_gpu;
+        // the periodic target_update_freq gate is kept harmlessly as a no-op.
     }
 
     fn train_step_gpu_native_with_prefetch(
@@ -765,10 +805,14 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
 
         // Train on the batch (same path as train_step_gpu)
         let loss = self.train_step_gpu(&batch);
-        self.increment_step_count();
+        crate::training::GpuTrainable::increment_step_count(self);
         self.maybe_update_target(self.step_count());
         self.update_epsilon();
         Some(loss)
+    }
+
+    fn increment_step_count(&mut self) {
+        self.step_count += 1;
     }
 }
 
@@ -815,6 +859,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 
         // Train on batch
         let loss = burnme_rly::traits::GpuTrainable::train_step_gpu(self, &batch);
+        burnme_rly::traits::GpuTrainable::increment_step_count(self);
         Some(loss)
     }
 
@@ -823,31 +868,19 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 
         // Forward pass through actor and critic
         let features = batch.states.clone();
-        let batch_size = batch.states.dims()[0];
 
         // Convert actions from Int to Float for critic (actions are continuous in [-1, 1])
         // For Catcher, actions are stored as discrete tier indices (0-9)
         // We need to convert them back to continuous values in [-1, 1] for DDPG training
         // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
         // Batch actions are now rank-2 [batch_size, 1] with i32 type
-        let actions_int: Tensor<B, 2, Int> = batch.actions.clone();
-        let actions_int_1d: Tensor<B, 1, Int> = actions_int.squeeze();
-        let actions_i64: Vec<i64> = actions_int_1d
-            .into_data()
-            .convert::<i64>()
-            .as_slice::<i64>()
-            .unwrap()
-            .iter()
-            .copied()
-            .collect();
-        let actions_float: Vec<f32> = actions_i64
-            .iter()
-            .map(|&idx| ((idx as f32 / 9.0) * 2.0) - 1.0)
-            .collect();
-        let actions_2d: Tensor<B, 2> = Tensor::from_data(
-            TensorData::new(actions_float, [batch_size, 1]).convert::<f32>(),
-            &self.device,
-        );
+        let actions_2d: Tensor<B, 2> = batch
+            .actions
+            .clone()
+            .float()
+            .div_scalar(9.0)
+            .mul_scalar(2.0)
+            .sub_scalar(1.0);
 
         let _q_values = self.critic.forward(features.clone(), actions_2d.clone());
 
@@ -888,11 +921,12 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         // Backward pass and optimize critic
         let grads = critic_loss.backward();
         let grads_params = GradientsParams::from_grads(grads, &self.critic);
-        let mut critic_optimizer = AdamConfig::new().init();
-        self.critic = critic_optimizer.step(self.critic_lr, self.critic.clone(), grads_params);
+        self.critic = self
+            .critic_optimizer
+            .step(self.critic_lr, self.critic.clone(), grads_params);
 
         // Update actor (every other step for stability)
-        let actor_loss = if self.step_count % 2 == 0 {
+        let actor_loss = if self.step_count.is_multiple_of(2) {
             // Actor loss: -mean(Q(s, actor(s)))
             let actor_actions = self.actor.forward(batch.states.clone());
             let actor_q_values = self.critic.forward(batch.states.clone(), actor_actions);
@@ -908,8 +942,9 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
             // Backward pass and optimize actor
             let grads = actor_loss.backward();
             let grads_params = GradientsParams::from_grads(grads, &self.actor);
-            let mut actor_optimizer = AdamConfig::new().init();
-            self.actor = actor_optimizer.step(self.actor_lr, self.actor.clone(), grads_params);
+            self.actor = self
+                .actor_optimizer
+                .step(self.actor_lr, self.actor.clone(), grads_params);
 
             actor_loss_val
         } else {
@@ -956,10 +991,6 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         self.step_count
     }
 
-    fn increment_step_count(&mut self) {
-        self.step_count += 1;
-    }
-
     fn batch_size(&self) -> usize {
         self.batch_size
     }
@@ -984,9 +1015,12 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
     }
 
     fn update_target_network(&mut self) {
-        // Hard update target networks
-        self.target_actor = self.actor.clone();
-        self.target_critic = self.critic.clone();
+        // Catcher uses Polyak soft updates every train step inside train_step_gpu.
+        self.soft_update_targets();
+    }
+
+    fn increment_step_count(&mut self) {
+        self.step_count += 1;
     }
 
     fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn Error>> {
@@ -1055,6 +1089,9 @@ impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for CatcherPo
         let actions_scaled = actions_shifted.div_scalar(2.0);
         let actions_final = actions_scaled.mul_scalar(action_dim as f64);
 
+        // Clamp to valid discrete range [0, action_dim - 1] before adding noise/converting.
+        let actions_clamped = actions_final.clamp(0.0, action_dim as f64 - 1.0);
+
         // Add exploration noise during training
         if epsilon > 0.0 {
             let batch_size = observations.len();
@@ -1063,9 +1100,9 @@ impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for CatcherPo
                 Distribution::Uniform(-epsilon as f64, epsilon as f64),
                 device,
             );
-            let actions_noisy = actions_final + noise;
-            let actions_clamped = actions_noisy.clamp(0.0, action_dim as f64 - 1.0);
-            let actions_int: Tensor<B, 1, Int> = actions_clamped.int().squeeze();
+            let actions_noisy = actions_clamped + noise;
+            let actions_noisy_clamped = actions_noisy.clamp(0.0, action_dim as f64 - 1.0);
+            let actions_int: Tensor<B, 1, Int> = actions_noisy_clamped.int().squeeze();
 
             // Convert to Vec<usize>
             actions_int
@@ -1078,7 +1115,7 @@ impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for CatcherPo
                 .collect()
         } else {
             // No exploration - just convert to discrete
-            let actions_int: Tensor<B, 1, Int> = actions_final.int().squeeze();
+            let actions_int: Tensor<B, 1, Int> = actions_clamped.int().squeeze();
 
             actions_int
                 .into_data()
@@ -1111,7 +1148,7 @@ fn state_to_tensor<B: Backend>(state: &State, device: &B::Device) -> Tensor<B, 2
             let mut vec: Vec<f32> = data.iter().map(|&x| x as f32).collect();
 
             if vec.len() < 128 {
-                vec.extend(std::iter::repeat(0.0).take(128 - vec.len()));
+                vec.extend(std::iter::repeat_n(0.0, 128 - vec.len()));
             } else if vec.len() > 128 {
                 vec.truncate(128);
             }
@@ -1123,7 +1160,7 @@ fn state_to_tensor<B: Backend>(state: &State, device: &B::Device) -> Tensor<B, 2
             // Use features as state (pad/truncate to 128)
             let mut vec = feat.clone();
             if vec.len() < 128 {
-                vec.extend(std::iter::repeat(0.0).take(128 - vec.len()));
+                vec.extend(std::iter::repeat_n(0.0, 128 - vec.len()));
             } else if vec.len() > 128 {
                 vec.truncate(128);
             }
@@ -1135,6 +1172,44 @@ fn state_to_tensor<B: Backend>(state: &State, device: &B::Device) -> Tensor<B, 2
     }
 }
 
+/// Blend one target parameter toward an online parameter using Polyak averaging.
+///
+/// θ' ← τ·θ_online + (1 - τ)·θ_target
+fn soft_update_param<B2: Backend, const D: usize>(
+    target: &Param<Tensor<B2, D>>,
+    online: &Param<Tensor<B2, D>>,
+    tau: f64,
+) -> Param<Tensor<B2, D>> {
+    let blended = target.val() * (1.0 - tau) + online.val() * tau;
+    Param::initialized(ParamId::new(), blended)
+}
+
+/// Blend one target Linear layer toward an online layer using Polyak averaging.
+fn soft_update_linear<B2: Backend>(
+    target: &Linear<B2>,
+    online: &Linear<B2>,
+    tau: f64,
+) -> Linear<B2> {
+    Linear {
+        weight: soft_update_param(&target.weight, &online.weight, tau),
+        bias: match (&target.bias, &online.bias) {
+            (Some(target_bias), Some(online_bias)) => {
+                Some(soft_update_param(target_bias, online_bias, tau))
+            }
+            _ => None,
+        },
+    }
+}
+
+/// Tuple of tensors returned by `batch_to_tensors`.
+type TensorBatch<B> = (
+    Tensor<B, 2>,
+    Tensor<B, 2>,
+    Tensor<B, 1>,
+    Tensor<B, 2>,
+    Tensor<B, 1>,
+);
+
 /// Convert batch of transitions to tensors
 ///
 /// # Arguments
@@ -1143,16 +1218,7 @@ fn state_to_tensor<B: Backend>(state: &State, device: &B::Device) -> Tensor<B, 2
 ///
 /// # Returns
 /// * (states, actions, rewards, next_states, dones) tensors
-fn batch_to_tensors<B: Backend>(
-    batch: &[Transition],
-    device: &B::Device,
-) -> (
-    Tensor<B, 2>,
-    Tensor<B, 2>,
-    Tensor<B, 1>,
-    Tensor<B, 2>,
-    Tensor<B, 1>,
-) {
+fn batch_to_tensors<B: Backend>(batch: &[Transition], device: &B::Device) -> TensorBatch<B> {
     let batch_size = batch.len();
 
     // Collect data
@@ -1179,7 +1245,7 @@ fn batch_to_tensors<B: Backend>(
 
         // Action (continuous, extract scalar)
         let action_val = match &transition.action {
-            Action::Continuous(v) => v.get(0).copied().unwrap_or(0.0),
+            Action::Continuous(v) => v.first().copied().unwrap_or(0.0),
             Action::Discrete(_) => 0.0, // Should not happen for Catcher
         };
         actions_flat.push(action_val);
@@ -1377,5 +1443,72 @@ mod tests {
 
         assert_eq!(policy.policy_type(), PolicyType::Catcher);
         assert_eq!(policy.action_dim(), 1);
+    }
+
+    #[test]
+    fn test_soft_update_moves_target() {
+        let device = Default::default();
+        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+
+        // Snapshot a target actor weight before the soft update.
+        let target_before: f32 = policy
+            .target_actor
+            .layer_1
+            .weight
+            .val()
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .as_slice::<f32>()
+            .unwrap()[0];
+
+        // Snapshot the corresponding online weight.
+        let online_before: f32 = policy
+            .actor
+            .layer_1
+            .weight
+            .val()
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .as_slice::<f32>()
+            .unwrap()[0];
+
+        // Sanity: online and target are independently initialized, so they differ.
+        assert!(
+            (target_before - online_before).abs() > f32::EPSILON,
+            "target and online should start with different weights"
+        );
+
+        // Perform one Polyak soft update.
+        policy.soft_update_targets();
+
+        let target_after: f32 = policy
+            .target_actor
+            .layer_1
+            .weight
+            .val()
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .as_slice::<f32>()
+            .unwrap()[0];
+
+        // The target should move toward the online weight, but not all the way.
+        let diff_before = (target_before - online_before).abs();
+        let diff_after = (target_after - online_before).abs();
+
+        assert!(
+            diff_after < diff_before,
+            "target weight should move toward online weight after soft update"
+        );
+        assert!(
+            (target_after - target_before).abs() > f32::EPSILON,
+            "target weight should change after soft update"
+        );
+        assert!(
+            (target_after - online_before).abs() > f32::EPSILON,
+            "target weight should not equal online weight after one soft update"
+        );
     }
 }
