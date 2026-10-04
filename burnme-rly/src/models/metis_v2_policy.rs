@@ -54,9 +54,6 @@ pub struct MetisV2Config {
 
     /// Target network update frequency (in steps)
     pub target_update_freq: usize,
-
-    /// Loss synchronization frequency (how often to report loss)
-    pub loss_sync_freq: usize,
 }
 
 impl Default for MetisV2Config {
@@ -73,7 +70,6 @@ impl Default for MetisV2Config {
             warmup_batch_size: 256,
             buffer_capacity: 100000,
             target_update_freq: 100,
-            loss_sync_freq: 500,
         }
     }
 }
@@ -150,12 +146,6 @@ where
     pub device: B::Device,
     /// Warmup phase complete flag
     pub warmup_complete: bool,
-    /// Running sum of loss values (scalar — no graph retention)
-    #[allow(dead_code)]
-    accumulated_loss_sum: f32,
-    /// Count of accumulated loss values
-    #[allow(dead_code)]
-    accumulated_count: usize,
 }
 
 impl<B: AutodiffBackend> MetisV2Policy<B>
@@ -197,8 +187,6 @@ where
             epsilon,
             device,
             warmup_complete: false,
-            accumulated_loss_sum: 0.0,
-            accumulated_count: 0,
         })
     }
 
@@ -292,28 +280,17 @@ where
             self.warmup_complete = true;
         }
 
-        // 10. Scalar loss materialization (no tensor state retained across steps)
+        // 10. Return the TRUE per-step loss (canonical: CleanRL/SB3 log per-step
+        // loss and average scalars CPU-side; the coordinator averages returns).
+        // Sync cost ~100µs/step is negligible; windowed returns diluted the
+        // coordinator's average ~500x and saved zero syncs.
         let loss_scalar: f32 = joint_loss
             .detach()
             .into_data()
             .convert::<f32>()
             .as_slice()
             .unwrap()[0];
-        self.accumulated_loss_sum += loss_scalar;
-        self.accumulated_count += 1;
-
-        // 11. Report averaged loss every loss_sync_freq steps
-        if self
-            .accumulated_count
-            .is_multiple_of(self.config.loss_sync_freq)
-        {
-            let avg_loss = self.accumulated_loss_sum / self.accumulated_count as f32;
-            self.accumulated_loss_sum = 0.0;
-            self.accumulated_count = 0;
-            avg_loss
-        } else {
-            0.0
-        }
+        loss_scalar
     }
 }
 
@@ -620,7 +597,6 @@ mod tests {
         let mut config = MetisV2Config::default();
         config.batch_size = 4;
         config.warmup_batch_size = 2;
-        config.loss_sync_freq = 3;
 
         let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
 
@@ -629,6 +605,7 @@ mod tests {
         for _ in 0..3 {
             let loss = policy.train_step_gpu_impl(&batch);
             assert!(loss.is_finite(), "reported loss must be finite");
+            assert!(loss > 0.0, "reported loss must be positive, got {}", loss);
         }
     }
 
@@ -780,35 +757,24 @@ mod tests {
     }
 
     #[test]
-    fn test_loss_sync_window() {
+    fn test_train_step_returns_true_loss_every_step() {
         let device: NdArrayDevice = Default::default();
         let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
         let mut config = MetisV2Config::default();
         config.batch_size = 4;
         config.warmup_batch_size = 4;
-        config.loss_sync_freq = 3;
 
         let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
         let batch = make_test_batch(&device);
 
-        let mut reported = Vec::new();
-        for _ in 0..6 {
-            reported.push(policy.train_step_gpu_impl(&batch));
+        for step in 0..6 {
+            let loss = policy.train_step_gpu_impl(&batch);
+            assert!(
+                loss.is_finite() && loss > 0.0,
+                "step {} must report finite nonzero true loss, got {}",
+                step,
+                loss
+            );
         }
-
-        assert_eq!(reported[0], 0.0);
-        assert_eq!(reported[1], 0.0);
-        assert!(
-            reported[2].is_finite() && reported[2] > 0.0,
-            "step 3 must report finite nonzero loss, got {}",
-            reported[2]
-        );
-        assert_eq!(reported[3], 0.0);
-        assert_eq!(reported[4], 0.0);
-        assert!(
-            reported[5].is_finite() && reported[5] > 0.0,
-            "step 6 must report finite nonzero loss, got {}",
-            reported[5]
-        );
     }
 }

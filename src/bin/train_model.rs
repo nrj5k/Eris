@@ -773,10 +773,12 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
 
     let coordinator = burnme_rly::coordinator::GpuTrainingCoordinator::new(training_config);
 
-    // Run training
+    // Run training with timing (matches DQN/Catcher path)
+    let start_time = std::time::Instant::now();
     let metrics = coordinator
-        .run_training(&mut policy, &mut vec_env, &device, "checkpoints/metis_v2")
+        .run_training_timed(&mut policy, &mut vec_env, &device, "checkpoints/metis_v2")
         .map_err(|e| format!("Training failed: {}", e))?;
+    let elapsed = start_time.elapsed();
 
     // Paper-correct cache hit/miss metrics (R1 experiment)
     // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
@@ -826,9 +828,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     );
 
     // Write structured JSON results for experiment analysis
-    let elapsed = std::time::Duration::from_secs_f64(metrics.training_time_secs.unwrap_or(0.0));
     let results_json = serde_json::json!({
-        "policy": "metis",
+        "policy": "metis-v2",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -843,10 +844,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         "final_loss": metrics.final_loss,
         "best_reward": metrics.best_reward,
         "elapsed_secs": metrics.training_time_secs.unwrap_or(elapsed.as_secs_f64()),
-        "steps_per_second": metrics.steps_per_second.or_else(|| {
-            let secs = metrics.training_time_secs.unwrap_or_else(|| std::time::Instant::now().elapsed().as_secs_f64());
-            if secs > 0.0 { Some(metrics.total_steps as f64 / secs) } else { None }
-        }),
+        "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
         "total_reads": metrics_cache.total_reads,
         "cache_hit_rate": metrics_cache.cache_hit_rate,
         "per_tier_hit_shares": metrics_cache.per_tier_hit_shares,
@@ -883,7 +881,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     };
     let results_path = results_dir.join(format!(
         "{}_{}_seed{}_noise{:.2}{}.json",
-        "metis", trace_name, args.seed, args.noise_std, frac_suffix
+        "metis-v2", trace_name, args.seed, args.noise_std, frac_suffix
     ));
     std::fs::write(
         &results_path,
@@ -2166,7 +2164,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         .and_then(|s| s.to_str())
         .unwrap_or("trace");
     let results_json = serde_json::json!({
-        "policy": "bandit-lru",
+        "policy": "bandit",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2204,7 +2202,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         String::new()
     };
     let results_path = results_dir.join(format!(
-        "bandit-lru_{}_seed{}_noise{:.2}{}.json",
+        "bandit_{}_seed{}_noise{:.2}{}.json",
         trace_name, args.seed, args.noise_std, frac_suffix
     ));
     std::fs::write(
