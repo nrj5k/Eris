@@ -19,7 +19,7 @@ pub struct TrainingConfig {
     pub batch_size: usize,
     /// Initial batch size during warmup
     pub warmup_batch_size: usize,
-    /// How often to save checkpoints (episodes)
+    /// How often to save checkpoints (in total env steps across all envs)
     pub checkpoint_interval: usize,
     /// Training frequency (train every N steps after warmup)
     pub train_frequency: usize,
@@ -39,7 +39,7 @@ impl TrainingConfig {
             max_steps,
             batch_size,
             warmup_batch_size: 256.min(batch_size),
-            checkpoint_interval: 10,
+            checkpoint_interval: 50_000,
             train_frequency: 4,
             progress_interval: 1000,
             use_parallel: false,
@@ -53,7 +53,7 @@ impl TrainingConfig {
         self
     }
 
-    /// Set checkpoint interval.
+    /// Set checkpoint interval (in total env steps across all envs).
     pub fn with_checkpoint_interval(mut self, interval: usize) -> Self {
         self.checkpoint_interval = interval;
         self
@@ -353,9 +353,11 @@ impl GpuTrainingCoordinator {
             total_steps += num_envs;
             steps_since_last_train += num_envs;
 
-            // Checkpointing
-            if episode_count > 0 && episode_count.is_multiple_of(self.config.checkpoint_interval) {
-                let checkpoint_path = format!("{}_episode_{}", checkpoint_prefix, episode_count);
+            // Step-keyed checkpoints (canonical: SB3 save_freq counts env steps;
+            // episode-keying never fires with lockstep VecEnv since episode_count
+            // only moves in multiples of num_envs)
+            if total_steps > 0 && total_steps.is_multiple_of(self.config.checkpoint_interval) {
+                let checkpoint_path = format!("{}_step_{}", checkpoint_prefix, total_steps);
                 match agent.save_checkpoint(&checkpoint_path) {
                     Ok(_) => log::info!("Saved checkpoint: {}", checkpoint_path),
                     Err(e) => log::error!("Failed to save checkpoint: {}", e),
@@ -463,7 +465,7 @@ mod tests {
         assert_eq!(config.max_steps, 500);
         assert_eq!(config.batch_size, 256);
         assert_eq!(config.warmup_batch_size, 256); // Min of 256 and 256
-        assert_eq!(config.checkpoint_interval, 10);
+        assert_eq!(config.checkpoint_interval, 50_000);
         assert_eq!(config.train_frequency, 4);
     }
 
@@ -823,7 +825,10 @@ mod integration_tests {
 
     #[test]
     fn test_full_training_loop_completes() {
-        let config = TrainingConfig::new(5, 20, 32).with_checkpoint_interval(2);
+        // Use a step interval larger than total_steps so the mock agent's
+        // save_checkpoint is never invoked by the coordinator (it would be a
+        // no-op anyway, but this keeps the test focused on loop completion).
+        let config = TrainingConfig::new(5, 20, 32).with_checkpoint_interval(100);
         let coordinator = GpuTrainingCoordinator::new(config);
         let mut agent = ToyAgent::new();
         let mut env = ToyEnv::new(2);

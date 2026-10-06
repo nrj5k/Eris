@@ -175,10 +175,13 @@ use super::td_loss::compute_td_loss;
 use super::tensor_utils::{batch_to_tensors, state_to_tensor};
 use crate::config::DQNConfig;
 use crate::models::QNetwork;
+use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt};
 use crate::training::HybridRingBuffer;
 use crate::utils::backend_diagnostics::log_backend_info;
 use crate::utils::timing::{log_step_timing, OneTimeDiag};
+use burn::module::Module;
 use burn::optim::{adaptor::OptimizerAdaptor, Adam, AdamConfig, GradientsParams, Optimizer};
+use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
 use burn::tensor::backend::AutodiffBackend;
 use burn::tensor::{Int, Tensor};
 use burnme_rly::buffer::TensorTransitionBatch;
@@ -498,7 +501,7 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
 
     /// Get checkpoint metadata for this policy
     pub fn checkpoint_metadata(&self) -> crate::training::checkpoint::CheckpointMetadata {
-        crate::training::checkpoint::CheckpointMetadata::new_with_dims(
+        CheckpointMetadata::new_with_dims(
             "DQNPolicy".to_string(),
             self.step_count,
             self.config.dqn_config.input_dim,
@@ -510,6 +513,60 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
                 .copied()
                 .unwrap_or(64),
         )
+        .with_training_state(self.step_count, 0, self.get_exploration_param(), 0.0)
+    }
+
+    /// Save checkpoint using the burnme-rly convention: `path/q_network.mpk`,
+    /// `path/target_network.mpk`, and `path/metadata.json`.
+    pub fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let checkpoint_dir = std::path::Path::new(path);
+        std::fs::create_dir_all(checkpoint_dir)?;
+
+        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+
+        let q_network_path = checkpoint_dir.join("q_network.mpk");
+        self.q_network
+            .clone()
+            .save_file(&q_network_path, &recorder)?;
+
+        let target_path = checkpoint_dir.join("target_network.mpk");
+        self.target_network
+            .clone()
+            .save_file(&target_path, &recorder)?;
+
+        let metadata = self.checkpoint_metadata();
+        let meta_path = checkpoint_dir.join("metadata.json");
+        std::fs::write(&meta_path, serde_json::to_string_pretty(&metadata)?)?;
+
+        Ok(())
+    }
+
+    /// Load checkpoint written by [`DQNPolicy::save_checkpoint`].
+    pub fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let checkpoint_dir = std::path::Path::new(path);
+        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+
+        let q_network_path = checkpoint_dir.join("q_network.mpk");
+        self.q_network =
+            self.q_network
+                .clone()
+                .load_file(&q_network_path, &recorder, &self.device)?;
+
+        let target_path = checkpoint_dir.join("target_network.mpk");
+        self.target_network =
+            self.target_network
+                .clone()
+                .load_file(&target_path, &recorder, &self.device)?;
+
+        let meta_path = checkpoint_dir.join("metadata.json");
+        if meta_path.exists() {
+            let metadata: CheckpointMetadata =
+                serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+            self.step_count = metadata.step_count;
+            self.set_exploration_param(metadata.epsilon);
+        }
+
+        Ok(())
     }
 }
 
@@ -563,14 +620,15 @@ impl<B: AutodiffBackend> CachePolicy for DQNPolicy<B> {
         0.0
     }
 
-    fn save(&self, _path: &Path) -> Result<(), Box<dyn Error>> {
-        // TODO: Implement using Burn's ModelRecorder
-        Err("Save not yet implemented for DQNPolicy".into())
+    fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+        // Delegate to the burnme-rly-style save_checkpoint implementation
+        // (saves q_network.mpk + target_network.mpk + metadata.json under `path`).
+        self.save_checkpoint(path.to_str().unwrap_or(""))
     }
 
-    fn load(&mut self, _path: &Path) -> Result<(), Box<dyn Error>> {
-        // TODO: Implement using Burn's ModelRecorder
-        Err("Load not yet implemented for DQNPolicy".into())
+    fn load(&mut self, path: &Path) -> Result<(), Box<dyn Error>> {
+        // Delegate to the burnme-rly-style load_checkpoint implementation.
+        self.load_checkpoint(path.to_str().unwrap_or(""))
     }
 
     fn policy_type(&self) -> PolicyType {
@@ -889,14 +947,12 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         self.update_target_network();
     }
 
-    fn save_checkpoint(&self, _path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        // TODO: Implement checkpoint saving using burnme-rly checkpoint utilities
-        Err("Checkpoint saving not yet implemented for DQNPolicy".into())
+    fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        DQNPolicy::save_checkpoint(self, path)
     }
 
-    fn load_checkpoint(&mut self, _path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        // TODO: Implement checkpoint loading using burnme-rly checkpoint utilities
-        Err("Checkpoint loading not yet implemented for DQNPolicy".into())
+    fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        DQNPolicy::load_checkpoint(self, path)
     }
 }
 
@@ -1208,5 +1264,85 @@ mod tests {
             Action::Discrete(a) => assert!(a < 4, "Action {} out of bounds", a),
             _ => panic!("Expected discrete action"),
         }
+    }
+
+    #[test]
+    fn test_dqn_save_load_checkpoint_roundtrip() {
+        use burn::backend::ndarray::NdArrayDevice;
+
+        let device: NdArrayDevice = Default::default();
+        let dqn_config = DQNConfig::builder()
+            .input_dim(8)
+            .hidden_layers(vec![16])
+            .action_dim(4)
+            .build()
+            .expect("Valid config");
+
+        let exploration = super::super::exploration::ExplorationConfig::EpsilonGreedy {
+            epsilon_start: 0.5,
+            epsilon_end: 0.01,
+            epsilon_decay: 0.995,
+        };
+
+        let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+
+        // Push a sample and take a training step so step_count > 0
+        let batch: Vec<Transition> = (0..4)
+            .map(|i| Transition {
+                state: State::Features(vec![i as f32; 8]),
+                action: Action::Discrete(i % 4),
+                reward: (i as f32) * 0.1,
+                next_state: State::Features(vec![(i + 1) as f32; 8]),
+                done: false,
+            })
+            .collect();
+        policy.train_step(&batch);
+        let saved_step_count = policy.step_count;
+        let saved_epsilon = policy.get_exploration_param();
+        assert!(
+            saved_step_count > 0,
+            "step_count should be > 0 after training"
+        );
+
+        // Save
+        let checkpoint_path = std::env::temp_dir().join("dqn_policy_checkpoint_test");
+        let _ = std::fs::remove_dir_all(&checkpoint_path);
+        policy
+            .save_checkpoint(checkpoint_path.to_str().unwrap())
+            .expect("DQNPolicy::save_checkpoint should succeed");
+
+        assert!(checkpoint_path.join("q_network.mpk").exists());
+        assert!(checkpoint_path.join("target_network.mpk").exists());
+        assert!(checkpoint_path.join("metadata.json").exists());
+
+        // Load into a fresh policy
+        let fresh_dqn_config = DQNConfig::builder()
+            .input_dim(8)
+            .hidden_layers(vec![16])
+            .action_dim(4)
+            .build()
+            .expect("Valid config");
+        let fresh_exploration = super::super::exploration::ExplorationConfig::EpsilonGreedy {
+            epsilon_start: 1.0,
+            epsilon_end: 0.01,
+            epsilon_decay: 0.995,
+        };
+        let fresh_config =
+            DQNExplorerConfig::new(fresh_dqn_config, fresh_exploration).with_batch_size(4);
+        let mut fresh_policy = DQNPolicy::<TestBackend>::new(fresh_config, device);
+
+        fresh_policy
+            .load_checkpoint(checkpoint_path.to_str().unwrap())
+            .expect("DQNPolicy::load_checkpoint should succeed");
+
+        assert_eq!(
+            fresh_policy.step_count, saved_step_count,
+            "step_count should be restored"
+        );
+        assert!(
+            (fresh_policy.get_exploration_param() - saved_epsilon).abs() < 1e-6,
+            "epsilon should be restored"
+        );
     }
 }

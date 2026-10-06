@@ -7,7 +7,7 @@
 //! - Soft target updates (τ parameter)
 
 use super::policy::*;
-use crate::training::checkpoint::{CheckpointMetadata, Checkpointable};
+use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt, Checkpointable};
 use crate::training::gpu_trainable::GpuTrainable;
 use crate::training::HybridRingBuffer;
 use burn::config::Config;
@@ -267,6 +267,101 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
     #[cfg(test)]
     pub fn critic_optimizer(&mut self) -> &mut OptimizerAdaptor<Adam, Critic<B>, B> {
         &mut self.critic_optimizer
+    }
+
+    /// Save checkpoint using the burnme-rly convention:
+    /// `path/actor.mpk`, `path/critic.mpk`, `path/target_actor.mpk`,
+    /// `path/target_critic.mpk`, and `path/metadata.json`.
+    pub fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn Error>> {
+        use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
+
+        let checkpoint_dir = std::path::Path::new(path);
+        std::fs::create_dir_all(checkpoint_dir)?;
+
+        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+
+        // Save online networks
+        self.actor
+            .clone()
+            .save_file(&checkpoint_dir.join("actor.mpk"), &recorder)?;
+        self.critic
+            .clone()
+            .save_file(&checkpoint_dir.join("critic.mpk"), &recorder)?;
+
+        // Save target networks
+        self.target_actor
+            .clone()
+            .save_file(&checkpoint_dir.join("target_actor.mpk"), &recorder)?;
+        self.target_critic
+            .clone()
+            .save_file(&checkpoint_dir.join("target_critic.mpk"), &recorder)?;
+
+        // Save metadata with hyperparameters and scalar training state.
+        // Optimizer internal state is NOT serialized; on load the persistent
+        // Adam optimizers are re-initialized (matching MetisV2 behavior).
+        let mut metadata = CheckpointMetadata::new_with_dims(
+            "CatcherPolicy".to_string(),
+            self.step_count,
+            self.state_dim,
+            self.action_dim,
+            self.state_dim,
+        )
+        .with_training_state(self.step_count, 0, self.noise_std as f32, 0.0);
+        metadata.model_config = Some(serde_json::json!({ "tau": self.tau }));
+        let meta_path = checkpoint_dir.join("metadata.json");
+        std::fs::write(&meta_path, serde_json::to_string_pretty(&metadata)?)?;
+
+        Ok(())
+    }
+
+    /// Load checkpoint written by [`CatcherPolicy::save_checkpoint`].
+    pub fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn Error>> {
+        use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
+
+        let checkpoint_dir = std::path::Path::new(path);
+        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+
+        // Load online networks
+        self.actor = self.actor.clone().load_file(
+            &checkpoint_dir.join("actor.mpk"),
+            &recorder,
+            &self.device,
+        )?;
+        self.critic = self.critic.clone().load_file(
+            &checkpoint_dir.join("critic.mpk"),
+            &recorder,
+            &self.device,
+        )?;
+
+        // Load target networks
+        self.target_actor = self.target_actor.clone().load_file(
+            &checkpoint_dir.join("target_actor.mpk"),
+            &recorder,
+            &self.device,
+        )?;
+        self.target_critic = self.target_critic.clone().load_file(
+            &checkpoint_dir.join("target_critic.mpk"),
+            &recorder,
+            &self.device,
+        )?;
+
+        // Restore scalar training state if metadata exists.
+        // Optimizer internal state is reset; a training step will rebuild
+        // first/second moment estimates from scratch.
+        let meta_path = checkpoint_dir.join("metadata.json");
+        if meta_path.exists() {
+            let metadata: CheckpointMetadata =
+                serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+            self.step_count = metadata.step_count;
+            self.noise_std = metadata.epsilon as f64;
+            if let Some(config) = metadata.model_config {
+                if let Some(tau) = config.get("tau").and_then(|v| v.as_f64()) {
+                    self.tau = tau as f32;
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// Create new Catcher DDPG policy
@@ -555,17 +650,14 @@ impl<B: AutodiffBackend> CachePolicy for CatcherPolicy<B> {
     }
 
     fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        // Note: Burn doesn't have a simple save/load API yet
-        // This is a placeholder - actual implementation would use
-        // Burn's ModelRecorder trait or similar serialization
-        let _ = path;
-        Err("Save not yet implemented - requires Burn ModelRecorder".into())
+        // Delegate to the burnme-rly-style save_checkpoint implementation
+        // (saves actor/critic/target_*.mpk + metadata.json under `path`).
+        CatcherPolicy::save_checkpoint(self, path.to_str().unwrap_or(""))
     }
 
     fn load(&mut self, path: &Path) -> Result<(), Box<dyn Error>> {
-        // Note: Burn doesn't have a simple load API yet
-        let _ = path;
-        Err("Load not yet implemented - requires Burn ModelRecorder".into())
+        // Delegate to the burnme-rly-style load_checkpoint implementation.
+        CatcherPolicy::load_checkpoint(self, path.to_str().unwrap_or(""))
     }
 
     fn policy_type(&self) -> PolicyType {
@@ -1024,17 +1116,11 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
     }
 
     fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn Error>> {
-        // Note: Burn doesn't have a simple save/load API yet
-        // This is a placeholder - actual implementation would use
-        // Burn's ModelRecorder trait or similar serialization
-        let _ = path;
-        Err("Save not yet implemented - requires Burn ModelRecorder".into())
+        CatcherPolicy::save_checkpoint(self, path)
     }
 
     fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn Error>> {
-        // Note: Burn doesn't have a simple load API yet
-        let _ = path;
-        Err("Load not yet implemented - requires Burn ModelRecorder".into())
+        CatcherPolicy::load_checkpoint(self, path)
     }
 }
 
@@ -1050,11 +1136,12 @@ impl<B: AutodiffBackend> Checkpointable<B> for CatcherPolicy<B> {
     fn checkpoint_metadata(&self) -> CheckpointMetadata {
         CheckpointMetadata::new_with_dims(
             "CatcherPolicy".to_string(),
-            0, // epoch - will be updated by training loop
+            self.step_count,
             self.state_dim,
             self.action_dim,
             self.state_dim, // feature_dim = state_dim for catcher
         )
+        .with_training_state(self.step_count, 0, self.noise_std as f32, 0.0)
     }
 
     fn model(&self) -> &impl Module<B> {
@@ -1509,6 +1596,67 @@ mod tests {
         assert!(
             (target_after - online_before).abs() > f32::EPSILON,
             "target weight should not equal online weight after one soft update"
+        );
+    }
+
+    #[test]
+    fn test_catcher_save_load_checkpoint_roundtrip() {
+        use burn::backend::ndarray::NdArrayDevice;
+
+        let device: NdArrayDevice = Default::default();
+        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 32);
+
+        // Take one training step so step_count and weights differ from a fresh init.
+        let states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
+        let actions = Tensor::<TestBackend, 2>::zeros([4, 1], &device);
+        let rewards = Tensor::<TestBackend, 1>::zeros([4], &device);
+        let next_states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
+        let dones = Tensor::<TestBackend, 1>::zeros([4], &device);
+        policy.train_ddpg(states, actions, rewards, next_states, dones);
+        let saved_step_count = policy.step_count;
+        assert!(
+            saved_step_count > 0,
+            "step_count should be > 0 after train_ddpg"
+        );
+
+        // Explicitly set non-default scalar state so we can verify round-trip.
+        policy.noise_std = 0.42;
+        let saved_noise_std = policy.noise_std;
+        policy.tau = 0.123;
+        let saved_tau = policy.tau;
+
+        let checkpoint_path = std::env::temp_dir().join("catcher_policy_checkpoint_test");
+        let _ = std::fs::remove_dir_all(&checkpoint_path);
+        policy
+            .save_checkpoint(checkpoint_path.to_str().unwrap())
+            .expect("CatcherPolicy::save_checkpoint should succeed");
+
+        assert!(checkpoint_path.join("actor.mpk").exists());
+        assert!(checkpoint_path.join("critic.mpk").exists());
+        assert!(checkpoint_path.join("target_actor.mpk").exists());
+        assert!(checkpoint_path.join("target_critic.mpk").exists());
+        assert!(checkpoint_path.join("metadata.json").exists());
+
+        let mut fresh_policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 32);
+        fresh_policy
+            .load_checkpoint(checkpoint_path.to_str().unwrap())
+            .expect("CatcherPolicy::load_checkpoint should succeed");
+
+        assert_eq!(
+            fresh_policy.step_count, saved_step_count,
+            "step_count should be restored"
+        );
+        assert!(
+            (fresh_policy.noise_std - saved_noise_std).abs() < 1e-6,
+            "noise_std should be restored: got {} expected {}",
+            fresh_policy.noise_std,
+            saved_noise_std
+        );
+        assert!(
+            (fresh_policy.tau - saved_tau).abs() < 1e-6,
+            "tau should be restored: got {} expected {}",
+            fresh_policy.tau,
+            saved_tau
         );
     }
 }

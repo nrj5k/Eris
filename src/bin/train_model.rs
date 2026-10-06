@@ -21,6 +21,7 @@ use eris::utils::log_backend_info;
 use tracing::Level;
 use tracing_subscriber::FmtSubscriber;
 
+use burnme_rly::traits::GpuTrainable;
 use eris::training::CombinedAgent;
 use std::path::PathBuf;
 
@@ -767,7 +768,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         args.batch_size,
     )
     .with_warmup_batch_size(args.warmup_batch_size)
-    .with_checkpoint_interval(10)
+    .with_checkpoint_interval(50_000)
     .with_train_frequency(4)
     .with_progress_interval(args.progress_interval);
 
@@ -779,6 +780,13 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .run_training_timed(&mut policy, &mut vec_env, &device, "checkpoints/metis_v2")
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
+
+    // Final checkpoint (unconditional): mid-run step-keyed saves exist, but
+    // CleanRL-style final save guarantees a model artifact for every run
+    match policy.save_checkpoint("checkpoints/metis_v2_final") {
+        Ok(_) => println!("[CHECKPOINT] Final model saved to checkpoints/metis_v2_final"),
+        Err(e) => eprintln!("[WARN] Final checkpoint save failed: {}", e),
+    }
 
     // Paper-correct cache hit/miss metrics (R1 experiment)
     // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
@@ -1427,8 +1435,6 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     use burnme_rly::coordinator::GpuTrainingCoordinator;
     use eris::env::VecEnv;
     use eris::policies::CatcherPolicy;
-    use eris::training::GpuTrainable;
-
     println!("=== Training Catcher (DDPG) with GpuTrainingCoordinator ===");
     println!("Episodes: {}", args.episodes);
     println!("Max steps: {}", args.max_steps);
@@ -1499,7 +1505,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     println!(
         "GPU-native training: batch_size={}, warmup_batch_size={}, device={:?}",
         args.batch_size,
-        policy.warmup_batch_size(),
+        eris::training::GpuTrainable::warmup_batch_size(&policy),
         device
     );
 
@@ -1511,7 +1517,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     )
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_train_frequency(4)
-    .with_checkpoint_interval(10)
+    .with_checkpoint_interval(50_000)
     .with_progress_interval(args.progress_interval);
 
     let coordinator = GpuTrainingCoordinator::new(training_config);
@@ -1537,6 +1543,13 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         )
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
+
+    // Final checkpoint (unconditional): mid-run step-keyed saves exist, but
+    // CleanRL-style final save guarantees a model artifact for every run
+    match policy.save_checkpoint("checkpoints/catcher_final") {
+        Ok(_) => println!("[CHECKPOINT] Final model saved to checkpoints/catcher_final"),
+        Err(e) => eprintln!("[WARN] Final checkpoint save failed: {}", e),
+    }
 
     // Paper-correct cache hit/miss metrics (R1 experiment)
     // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
@@ -1592,7 +1605,10 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     );
     println!("Average reward: {:.2}", metrics.avg_reward);
     println!("Final loss: {:.4}", metrics.final_loss);
-    println!("Final noise_std: {:.3}", policy.epsilon());
+    println!(
+        "Final noise_std: {:.3}",
+        eris::training::GpuTrainable::epsilon(&policy)
+    );
     println!("Elapsed time: {:.2}s", elapsed.as_secs_f64());
     println!(
         "Throughput: {:.0} steps/sec",
@@ -1679,8 +1695,6 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     use burnme_rly::coordinator::GpuTrainingCoordinator;
     use eris::env::VecEnv;
     use eris::policies::{DQNExplorerConfig, DQNPolicy};
-    use eris::training::GpuTrainable;
-
     println!("=== Training DQN Policy with VecEnv ===");
     println!("Episodes: {}", args.episodes);
     println!("Max steps: {}", args.max_steps);
@@ -1779,7 +1793,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     println!(
         "GPU-native training: batch_size={}, warmup_batch_size={}, device={:?}",
         args.batch_size,
-        policy.warmup_batch_size(),
+        eris::training::GpuTrainable::warmup_batch_size(&policy),
         device
     );
 
@@ -1794,7 +1808,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     )
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_train_frequency(4)
-    .with_checkpoint_interval(10)
+    .with_checkpoint_interval(50_000)
     .with_progress_interval(args.progress_interval);
 
     let coordinator = GpuTrainingCoordinator::new(training_config);
@@ -1820,6 +1834,13 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         )
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
+
+    // Final checkpoint (unconditional): mid-run step-keyed saves exist, but
+    // CleanRL-style final save guarantees a model artifact for every run
+    match policy.save_checkpoint("checkpoints/dqn_final") {
+        Ok(_) => println!("[CHECKPOINT] Final model saved to checkpoints/dqn_final"),
+        Err(e) => eprintln!("[WARN] Final checkpoint save failed: {}", e),
+    }
 
     // Paper-correct cache hit/miss metrics (R1 experiment)
     // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
