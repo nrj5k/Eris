@@ -1166,56 +1166,59 @@ impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for CatcherPo
     ) -> Vec<usize> {
         use burn::tensor::{Distribution, Int, Tensor};
 
+        // Degenerate action space: only index 0 is valid.
+        if action_dim <= 1 {
+            return vec![0; observations.len()];
+        }
+
         // Use shared utility for tensor conversion - NO MORE DUPLICATION!
         let states_tensor =
             crate::training::batched_action_utils::observations_to_tensor(observations, device);
 
-        // Policy-specific: Actor network forward pass (continuous actions)
+        // Policy-specific: Actor network forward pass (continuous actions in [-1, 1]).
         let continuous_actions = self.actor.forward(states_tensor);
 
-        // Catcher-specific: Map continuous actions [-1, 1] to discrete tier indices [0, action_dim)
-        // Formula: index = ((continuous + 1.0) / 2.0) * action_dim
-        let actions_shifted = continuous_actions.clone().add_scalar(1.0);
-        let actions_scaled = actions_shifted.div_scalar(2.0);
-        let actions_final = actions_scaled.mul_scalar(action_dim as f64);
-
-        // Clamp to valid discrete range [0, action_dim - 1] before adding noise/converting.
-        let actions_clamped = actions_final.clamp(0.0, action_dim as f64 - 1.0);
-
-        // Add exploration noise during training
-        if epsilon > 0.0 {
+        // Add exploration noise in continuous space before quantizing.
+        let actions_explored = if epsilon > 0.0 {
             let batch_size = observations.len();
             let noise = Tensor::<B, 2>::random(
                 [batch_size, 1],
-                Distribution::Uniform(-epsilon as f64, epsilon as f64),
+                Distribution::Normal(0.0, epsilon as f64),
                 device,
             );
-            let actions_noisy = actions_clamped + noise;
-            let actions_noisy_clamped = actions_noisy.clamp(0.0, action_dim as f64 - 1.0);
-            let actions_int: Tensor<B, 1, Int> = actions_noisy_clamped.int().squeeze();
-
-            // Convert to Vec<usize>
-            actions_int
-                .into_data()
-                .convert::<i64>()
-                .as_slice::<i64>()
-                .unwrap()
-                .iter()
-                .map(|&x| x as usize)
-                .collect()
+            (continuous_actions + noise).clamp(-1.0, 1.0)
         } else {
-            // No exploration - just convert to discrete
-            let actions_int: Tensor<B, 1, Int> = actions_clamped.int().squeeze();
+            continuous_actions
+        };
 
-            actions_int
-                .into_data()
-                .convert::<i64>()
-                .as_slice::<i64>()
-                .unwrap()
-                .iter()
-                .map(|&x| x as usize)
-                .collect()
-        }
+        // Catcher-specific: quantize continuous [-1, 1] to discrete tier indices [0, action_dim).
+        // This uses divisor (action_dim - 1), the exact inverse of train_step_gpu's mapping
+        // `(idx / 9.0) * 2.0 - 1.0`.
+        let max_index = (action_dim - 1) as f64;
+        let indices_f = actions_explored
+            .add_scalar(1.0)
+            .div_scalar(2.0)
+            .mul_scalar(max_index);
+
+        // Round to nearest integer index, then clamp to the valid range.
+        // Burn 0.21 does not expose Tensor::round(), so we use the exact
+        // `add_scalar(0.5).int()` fallback: mapped values are >= 0, so this is
+        // equivalent to round-half-up for non-negative values.
+        let actions_int: Tensor<B, 1, Int> = indices_f
+            .add_scalar(0.5)
+            .clamp(0.0, max_index)
+            .int()
+            .squeeze();
+
+        // Convert to Vec<usize>
+        actions_int
+            .into_data()
+            .convert::<i64>()
+            .as_slice::<i64>()
+            .unwrap()
+            .iter()
+            .map(|&x| x as usize)
+            .collect()
     }
 }
 
@@ -1393,6 +1396,7 @@ fn batch_to_tensors<B: Backend>(batch: &[Transition], device: &B::Device) -> Ten
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::training::BatchedActionSelector;
     use burn::backend::{Autodiff, NdArray};
 
     // Test backend with autodiff for policy tests
@@ -1661,5 +1665,98 @@ mod tests {
             fresh_policy.tau,
             saved_tau
         );
+    }
+
+    #[test]
+    fn test_batched_select_sigma_zero_deterministic() {
+        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
+        let action_dim = 10usize;
+
+        let a = policy.select_actions_batched(&observations, &device, action_dim, 0.0);
+        let b = policy.select_actions_batched(&observations, &device, action_dim, 0.0);
+        assert_eq!(a, b, "sigma=0 selection must be deterministic");
+        assert_eq!(a.len(), observations.len());
+
+        // Expected: round(((actor_out + 1)/2) * (action_dim-1)), clamped to [0, action_dim-1]
+        let states =
+            crate::training::batched_action_utils::observations_to_tensor(&observations, &device);
+        let raw = policy.actor.forward(states);
+        let raw: Vec<f32> = raw
+            .into_data()
+            .convert::<f32>()
+            .as_slice::<f32>()
+            .unwrap()
+            .to_vec();
+        let expected: Vec<usize> = raw
+            .iter()
+            .map(|&v| {
+                let idx = (((v as f64) + 1.0) / 2.0) * ((action_dim - 1) as f64);
+                (idx.round() as i64).clamp(0, (action_dim - 1) as i64) as usize
+            })
+            .collect();
+        assert_eq!(
+            a, expected,
+            "sigma=0 selection must match the canonical round mapping"
+        );
+    }
+
+    #[test]
+    fn test_batched_select_sigma_explores() {
+        use std::collections::HashSet;
+
+        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
+        let action_dim = 10usize;
+
+        // With epsilon = 2.0, repeated batches must visit more than one quantized bucket.
+        let mut distinct_indices: HashSet<usize> = HashSet::new();
+        for _ in 0..30 {
+            for idx in policy.select_actions_batched(&observations, &device, action_dim, 2.0) {
+                distinct_indices.insert(idx);
+            }
+        }
+        assert!(
+            distinct_indices.len() > 1,
+            "epsilon=2.0 should flip more than one quantized bucket, got {:?}",
+            distinct_indices
+        );
+
+        // At least one of the 30 noisy batches must differ from the epsilon=0 selection.
+        let greedy = policy.select_actions_batched(&observations, &device, action_dim, 0.0);
+        let any_differs = (0..30).any(|_| {
+            policy.select_actions_batched(&observations, &device, action_dim, 2.0) != greedy
+        });
+        assert!(
+            any_differs,
+            "at least one of 30 epsilon=2.0 batches should differ from the greedy selection"
+        );
+    }
+
+    #[test]
+    fn test_batched_select_bounds() {
+        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 64];
+        let action_dim = 10usize;
+
+        for epsilon in [0.0f32, 0.3f32] {
+            let actions =
+                policy.select_actions_batched(&observations, &device, action_dim, epsilon);
+            assert_eq!(
+                actions.len(),
+                observations.len(),
+                "epsilon={} must return one action per observation",
+                epsilon
+            );
+            assert!(
+                actions.iter().all(|&idx| idx < action_dim),
+                "epsilon={} produced out-of-bounds indices: {:?}",
+                epsilon,
+                actions
+            );
+        }
     }
 }
