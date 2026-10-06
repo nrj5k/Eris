@@ -17,7 +17,7 @@ use burn::tensor::{backend::Backend, Tensor, TensorData};
 use burnme_rly::buffer::BufferOps;
 use burnme_rly::buffer::{TensorTransitionBatch, Transition};
 use rand::rngs::StdRng;
-use rand::{Rng, RngExt, SeedableRng};
+use rand::{Rng, SeedableRng};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tracing;
 
@@ -27,6 +27,13 @@ use tracing;
 /// both crates can be seeded independently or with the same value.
 static ERIS_SAMPLING_SEED: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// Per-thread draw counter: each sampling call advances it, making
+    /// successive draws differ while staying bit-reproducible run-to-run
+    /// (sequential training = deterministic call order).
+    static SAMPLING_CALL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Set the global deterministic seed used by this hybrid buffer.
 ///
 /// Re-exported from `burnme_rly::buffer` is also available; calling either sets
@@ -34,8 +41,20 @@ static ERIS_SAMPLING_SEED: AtomicU64 = AtomicU64::new(0);
 /// same CLI seed for full determinism.
 pub fn set_sampling_seed(seed: u64) {
     ERIS_SAMPLING_SEED.store(seed, Ordering::Relaxed);
+    SAMPLING_CALL.with(|c| c.set(0));
     // Keep burnme-rly buffers consistent when callers use the eris entrypoint.
     burnme_rly::buffer::set_sampling_seed(seed);
+}
+
+/// Set the sampling seed for a training run with a seed-0 guard.
+///
+/// Only seed 0 can produce derived==0 (multiplication by the odd
+/// golden-ratio constant is injective on u64), so guard just seed 0 —
+/// all nonzero seeds keep their exact derived values.
+pub fn set_sampling_seed_for_run(seed: u64) {
+    let derived = seed.wrapping_mul(0x9E37_79B9);
+    let derived = if derived == 0 { 0x9E37_79B9 } else { derived };
+    set_sampling_seed(derived);
 }
 
 /// Public accessor used by the CPU-side epsilon-greedy paths in `train_model.rs`
@@ -45,9 +64,28 @@ pub fn sampling_seed() -> u64 {
     ERIS_SAMPLING_SEED.load(Ordering::Relaxed)
 }
 
+/// Advance the draw counter and return an RNG seeded for THIS draw.
+///
+/// Replaces the per-call `seed_from_u64(sampling_seed())` reseed that
+/// froze batch composition once the buffer saturated. The seed-0
+/// escape hatch (entropy) is preserved.
+#[inline]
+fn sampling_rng_advanced() -> StdRng {
+    let n = SAMPLING_CALL.with(|c| {
+        let v = c.get();
+        c.set(v.wrapping_add(1));
+        v
+    });
+    StdRng::seed_from_u64(sampling_seed().wrapping_add(n))
+}
+
+/// Create a deterministic RNG seeded from the global sampling seed.
+///
+/// The returned RNG advances a per-thread draw counter so that successive
+/// calls produce distinct (but run-reproducible) samples.
 #[inline]
 fn sampling_rng() -> StdRng {
-    StdRng::seed_from_u64(sampling_seed())
+    sampling_rng_advanced()
 }
 
 /// Hybrid buffer: stores transitions on CPU, converts to GPU only on sampling
@@ -203,9 +241,10 @@ impl<B: Backend> HybridRingBuffer<B> {
         // Random indices using deterministic RNG when seeded, thread entropy otherwise.
         use rand::seq::IteratorRandom;
         let mut rng: Box<dyn Rng> = if sampling_seed() == 0 {
+            // Tests assume unseeded randomness when no explicit seed is set.
             Box::new(rand::rng()) as Box<dyn Rng>
         } else {
-            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+            Box::new(sampling_rng_advanced()) as Box<dyn Rng>
         };
         let indices: Vec<usize> = (0..self.size).sample(&mut rng, batch_size);
 
