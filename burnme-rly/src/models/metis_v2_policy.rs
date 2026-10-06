@@ -323,6 +323,7 @@ where
         let batch_size = self.effective_batch_size();
         let batch = self.buffer.sample_batch(batch_size, device)?;
         let loss = self.train_step_gpu(&batch);
+        self.increment_step_count();
         Some(loss)
     }
 
