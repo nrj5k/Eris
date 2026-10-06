@@ -33,7 +33,7 @@ pub use gpu_coordinator::{
     BatchedActionSelector, GpuTrainingCoordinator, TrainingMetrics, VecEnvironment,
 };
 pub use gpu_trainable::{should_train, train_step_with_warmup, GpuTrainable};
-pub use hybrid_buffer::HybridRingBuffer;
+pub use hybrid_buffer::{set_sampling_seed, HybridRingBuffer};
 pub use mock_env::{create_dummy_transition, fill_buffer, MockEnv};
 
 // Deprecated buffer types - allow deprecated to avoid warnings for consumers

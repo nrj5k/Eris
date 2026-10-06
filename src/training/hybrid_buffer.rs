@@ -16,7 +16,39 @@ use crate::utils::timing::OneTimeDiag;
 use burn::tensor::{backend::Backend, Tensor, TensorData};
 use burnme_rly::buffer::BufferOps;
 use burnme_rly::buffer::{TensorTransitionBatch, Transition};
+use rand::rngs::StdRng;
+use rand::{Rng, RngExt, SeedableRng};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing;
+
+/// Thread-safe global seed used by this buffer's sampling and `fill_random`.
+///
+/// Defaults to 0. The public setter mirrors the one in `burnme_rly::buffer` so
+/// both crates can be seeded independently or with the same value.
+static ERIS_SAMPLING_SEED: AtomicU64 = AtomicU64::new(0);
+
+/// Set the global deterministic seed used by this hybrid buffer.
+///
+/// Re-exported from `burnme_rly::buffer` is also available; calling either sets
+/// the seed for the corresponding crate. Call both in `train_model.rs` with the
+/// same CLI seed for full determinism.
+pub fn set_sampling_seed(seed: u64) {
+    ERIS_SAMPLING_SEED.store(seed, Ordering::Relaxed);
+    // Keep burnme-rly buffers consistent when callers use the eris entrypoint.
+    burnme_rly::buffer::set_sampling_seed(seed);
+}
+
+/// Public accessor used by the CPU-side epsilon-greedy paths in `train_model.rs`
+/// so they share the same deterministic sequence as buffer sampling.
+#[inline]
+pub fn sampling_seed() -> u64 {
+    ERIS_SAMPLING_SEED.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn sampling_rng() -> StdRng {
+    StdRng::seed_from_u64(sampling_seed())
+}
 
 /// Hybrid buffer: stores transitions on CPU, converts to GPU only on sampling
 /// This matches Metis's proven pattern - no VRAM leaks!
@@ -168,9 +200,13 @@ impl<B: Backend> HybridRingBuffer<B> {
 
         tracing::trace!("Generating random indices for {} samples", batch_size);
 
-        // Random indices using rand crate
-        use rand::prelude::IteratorRandom;
-        let mut rng = rand::rng();
+        // Random indices using deterministic RNG when seeded, thread entropy otherwise.
+        use rand::seq::IteratorRandom;
+        let mut rng: Box<dyn Rng> = if sampling_seed() == 0 {
+            Box::new(rand::rng()) as Box<dyn Rng>
+        } else {
+            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+        };
         let indices: Vec<usize> = (0..self.size).sample(&mut rng, batch_size);
 
         tracing::trace!("Got {} random indices, gathering samples", indices.len());
@@ -297,7 +333,7 @@ impl<B: Backend> HybridRingBuffer<B> {
     /// This is standard DQN practice (Mnih et al., 2015).
     pub fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize) {
         use rand::RngExt;
-        let mut rng = rand::rng();
+        let mut rng = sampling_rng();
         let count = num_transitions.min(self.capacity - self.size);
         for _ in 0..count {
             let state: Vec<f32> = (0..state_dim)
@@ -345,8 +381,36 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
         self.can_sample(batch_size)
     }
 
-    fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize) {
-        self.fill_random(num_transitions, action_dim, state_dim);
+    fn fill_random_seeded(
+        &mut self,
+        num_transitions: usize,
+        action_dim: usize,
+        state_dim: usize,
+        seed: Option<u64>,
+    ) {
+        // For consistency with the eris-side buffer, the trait's optional seed
+        // is mapped to a local method: if a seed is supplied we temporarily
+        // override the global seed by seeding the RNG directly, otherwise fall
+        // back to the global sampling seed.
+        use rand::RngExt;
+        let mut rng = seed.map_or_else(sampling_rng, StdRng::seed_from_u64);
+        let count = num_transitions.min(self.capacity - self.size);
+        for _ in 0..count {
+            let state: Vec<f32> = (0..state_dim)
+                .map(|_| rng.random_range(-1.0..1.0))
+                .collect();
+            let action = rng.random_range(0..action_dim);
+            let reward = 0.0;
+            let next_state: Vec<f32> = (0..state_dim)
+                .map(|_| rng.random_range(-1.0..1.0))
+                .collect();
+            let done = false;
+            self.push(state, action, reward, next_state, done);
+        }
+        tracing::info!(
+            "[STAGE:WARMUP] Pre-filled buffer with {} random transitions (action_dim={}, state_dim={})",
+            count, action_dim, state_dim
+        );
     }
 
     fn push_batch(&mut self, transitions: Vec<Transition>) {
@@ -359,10 +423,11 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
     fn fill_with_strategy(&mut self, config: &burnme_rly::warmup::WarmupConfig) {
         match &config.strategy {
             burnme_rly::warmup::WarmupStrategy::PureRandom => {
-                self.fill_random(
+                self.fill_random_seeded(
                     config.strategy.num_transitions(),
                     config.action_dim,
                     config.state_dim,
+                    config.seed,
                 );
             }
             _ => {

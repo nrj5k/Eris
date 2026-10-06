@@ -38,8 +38,32 @@
 
 use burn::tensor::backend::Backend;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
-use rand::prelude::*;
-use rand::rng;
+use rand::rngs::StdRng;
+use rand::{Rng, RngExt, SeedableRng};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Thread-safe global seed used by all buffer sampling / random-fill operations.
+///
+/// Defaults to 0 so existing code keeps deterministic behaviour once set. Call
+/// [`set_sampling_seed`] once per training run with a CLI-derived seed.
+static SAMPLING_SEED: AtomicU64 = AtomicU64::new(0);
+
+/// Set the global deterministic seed used by buffer sampling and `fill_random`.
+pub fn set_sampling_seed(seed: u64) {
+    SAMPLING_SEED.store(seed, Ordering::Relaxed);
+}
+
+/// Read the currently configured sampling seed.
+#[inline]
+fn sampling_seed() -> u64 {
+    SAMPLING_SEED.load(Ordering::Relaxed)
+}
+
+/// Create a deterministic RNG seeded from the global sampling seed.
+#[inline]
+fn sampling_rng() -> StdRng {
+    StdRng::seed_from_u64(sampling_seed())
+}
 
 /// Common trait for buffer operations used by the coordinator.
 /// Implemented by both CpuRingBuffer and HybridRingBuffer.
@@ -49,7 +73,16 @@ pub trait BufferOps {
         self.len() == 0
     }
     fn can_sample(&self, batch_size: usize) -> bool;
-    fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize);
+    fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize) {
+        self.fill_random_seeded(num_transitions, action_dim, state_dim, None);
+    }
+    fn fill_random_seeded(
+        &mut self,
+        num_transitions: usize,
+        action_dim: usize,
+        state_dim: usize,
+        seed: Option<u64>,
+    );
     fn push_batch(&mut self, transitions: Vec<Transition>);
 
     /// Fill buffer using specified warmup strategy
@@ -71,8 +104,14 @@ impl BufferOps for CpuRingBuffer {
         self.can_sample(batch_size)
     }
 
-    fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize) {
-        self.fill_random(num_transitions, action_dim, state_dim);
+    fn fill_random_seeded(
+        &mut self,
+        num_transitions: usize,
+        action_dim: usize,
+        state_dim: usize,
+        seed: Option<u64>,
+    ) {
+        self.fill_random_seeded(num_transitions, action_dim, state_dim, seed);
     }
 
     fn push_batch(&mut self, transitions: Vec<Transition>) {
@@ -83,10 +122,11 @@ impl BufferOps for CpuRingBuffer {
         match &config.strategy {
             crate::warmup::WarmupStrategy::PureRandom => {
                 // Use existing fill_random for PureRandom
-                self.fill_random(
+                self.fill_random_seeded(
                     config.strategy.num_transitions(),
                     config.action_dim,
                     config.state_dim,
+                    config.seed,
                 );
             }
             _ => {
@@ -106,8 +146,14 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
         self.can_sample(batch_size)
     }
 
-    fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize) {
-        self.fill_random(num_transitions, action_dim, state_dim);
+    fn fill_random_seeded(
+        &mut self,
+        num_transitions: usize,
+        action_dim: usize,
+        state_dim: usize,
+        seed: Option<u64>,
+    ) {
+        self.fill_random_seeded(num_transitions, action_dim, state_dim, seed);
     }
 
     fn push_batch(&mut self, transitions: Vec<Transition>) {
@@ -117,10 +163,11 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
     fn fill_with_strategy(&mut self, config: &crate::warmup::WarmupConfig) {
         match &config.strategy {
             crate::warmup::WarmupStrategy::PureRandom => {
-                self.fill_random(
+                self.fill_random_seeded(
                     config.strategy.num_transitions(),
                     config.action_dim,
                     config.state_dim,
+                    config.seed,
                 );
             }
             _ => {
@@ -572,7 +619,12 @@ impl CpuRingBuffer {
             return None;
         }
 
-        let mut rng = rng();
+        let mut rng: Box<dyn Rng> = if sampling_seed() == 0 {
+            // Tests assume unseeded randomness when no explicit seed is set.
+            Box::new(rand::rng()) as Box<dyn Rng>
+        } else {
+            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+        };
         let indices: Vec<usize> = (0..batch_size)
             .map(|_| rng.random_range(0..self.core.len()))
             .collect();
@@ -688,8 +740,21 @@ impl CpuRingBuffer {
     /// States and next_states are filled with small random values.
     /// This is standard DQN practice (Mnih et al., 2015).
     pub fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize) {
+        self.fill_random_seeded(num_transitions, action_dim, state_dim, None);
+    }
+
+    /// Fill the buffer with random transitions for warmup initialization using the provided seed.
+    ///
+    /// If `seed` is `None`, the global sampling seed (set via [`set_sampling_seed`]) is used.
+    pub fn fill_random_seeded(
+        &mut self,
+        num_transitions: usize,
+        action_dim: usize,
+        state_dim: usize,
+        seed: Option<u64>,
+    ) {
         use rand::RngExt;
-        let mut rng = rand::rng();
+        let mut rng = seed.map_or_else(sampling_rng, StdRng::seed_from_u64);
         let count = num_transitions.min(self.core.capacity() - self.core.len());
         for _ in 0..count {
             let state: Vec<f32> = (0..state_dim)
@@ -1016,7 +1081,12 @@ impl<B: Backend> HybridRingBuffer<B> {
             return None;
         }
 
-        let mut rng = rng();
+        let mut rng: Box<dyn Rng> = if sampling_seed() == 0 {
+            // Tests assume unseeded randomness when no explicit seed is set.
+            Box::new(rand::rng()) as Box<dyn Rng>
+        } else {
+            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+        };
         let indices: Vec<usize> = (0..batch_size)
             .map(|_| rng.random_range(0..self.core.len()))
             .collect();
@@ -1050,8 +1120,13 @@ impl<B: Backend> HybridRingBuffer<B> {
             return None;
         }
 
-        use rand::prelude::IteratorRandom;
-        let mut rng = rand::rng();
+        use rand::seq::IteratorRandom;
+        let mut rng: Box<dyn Rng> = if sampling_seed() == 0 {
+            // Tests / default usage: unseeded randomness.
+            Box::new(rand::rng()) as Box<dyn Rng>
+        } else {
+            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+        };
         let indices: Vec<usize> = (0..self.core.len()).sample(&mut rng, batch_size);
         if indices.len() < batch_size {
             return None;
@@ -1159,8 +1234,21 @@ impl<B: Backend> HybridRingBuffer<B> {
     /// States and next_states are filled with small random values.
     /// This is standard DQN practice (Mnih et al., 2015).
     pub fn fill_random(&mut self, num_transitions: usize, action_dim: usize, state_dim: usize) {
+        self.fill_random_seeded(num_transitions, action_dim, state_dim, None);
+    }
+
+    /// Fill the buffer with random transitions for warmup initialization using the provided seed.
+    ///
+    /// If `seed` is `None`, the global sampling seed (set via [`set_sampling_seed`]) is used.
+    pub fn fill_random_seeded(
+        &mut self,
+        num_transitions: usize,
+        action_dim: usize,
+        state_dim: usize,
+        seed: Option<u64>,
+    ) {
         use rand::RngExt;
-        let mut rng = rand::rng();
+        let mut rng = seed.map_or_else(sampling_rng, StdRng::seed_from_u64);
         let count = num_transitions.min(self.core.capacity() - self.core.len());
         for _ in 0..count {
             let state: Vec<f32> = (0..state_dim)

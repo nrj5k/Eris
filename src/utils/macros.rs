@@ -43,29 +43,36 @@
 #[macro_export]
 macro_rules! dispatch_training {
     ($device:expr, |$backend:ident, $dev:ident| $body:expr) => {
+        $crate::dispatch_training!($device, 0u64, |$backend, $dev| $body)
+    };
+    ($device:expr, $seed:expr, |$backend:ident, $dev:ident| $body:expr) => {
         match $device {
             #[cfg(feature = "cpu")]
             $crate::device::Device::Cpu($dev) => {
                 use burn::backend::{Autodiff, NdArray};
                 type $backend = Autodiff<NdArray<f32>>;
+                <$backend as burn::tensor::backend::Backend>::seed(&$dev, $seed as u64);
                 $body
             }
             #[cfg(feature = "cuda")]
             $crate::device::Device::Cuda($dev) => {
                 use burn::backend::{Autodiff, Cuda};
                 type $backend = Autodiff<Cuda<f32, i32>>;
+                <$backend as burn::tensor::backend::Backend>::seed(&$dev, $seed as u64);
                 $body
             }
             #[cfg(feature = "wgpu")]
             $crate::device::Device::Wgpu($dev) => {
                 use burn::backend::{Autodiff, Wgpu};
                 type $backend = Autodiff<Wgpu<f32, i32>>;
+                <$backend as burn::tensor::backend::Backend>::seed(&$dev, $seed as u64);
                 $body
             }
             #[cfg(feature = "rocm")]
             $crate::device::Device::Rocm($dev) => {
                 use burn::backend::{Autodiff, Rocm};
                 type $backend = Autodiff<Rocm<f32, i32>>;
+                <$backend as burn::tensor::backend::Backend>::seed(&$dev, $seed as u64);
                 $body
             }
         }

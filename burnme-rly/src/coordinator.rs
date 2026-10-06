@@ -29,6 +29,8 @@ pub struct TrainingConfig {
     pub use_parallel: bool,
     /// Warmup strategy for initial buffer filling
     pub warmup_strategy: crate::warmup::WarmupStrategy,
+    /// Optional deterministic seed for random warmup generation.
+    pub seed: Option<u64>,
 }
 
 impl TrainingConfig {
@@ -44,6 +46,7 @@ impl TrainingConfig {
             progress_interval: 1000,
             use_parallel: false,
             warmup_strategy: crate::warmup::WarmupStrategy::PureRandom,
+            seed: None,
         }
     }
 
@@ -83,6 +86,12 @@ impl TrainingConfig {
         self
     }
 
+    /// Set deterministic seed for warmup generation and buffer filling.
+    pub fn with_seed(mut self, seed: Option<u64>) -> Self {
+        self.seed = seed;
+        self
+    }
+
     /// Create WarmupConfig from TrainingConfig.
     ///
     /// # Arguments
@@ -98,7 +107,7 @@ impl TrainingConfig {
             strategy: self.warmup_strategy.clone(),
             action_dim,
             state_dim,
-            seed: None, // Could add seed field to TrainingConfig if needed
+            seed: self.seed,
         }
     }
 
@@ -242,9 +251,7 @@ impl GpuTrainingCoordinator {
                 crate::warmup::WarmupStrategy::PureRandom => {
                     // Use existing fill_random for PureRandom
                     let needed = self.config.warmup_batch_size - buffer_len;
-                    agent
-                        .buffer_mut()
-                        .fill_random(needed, action_dim, state_dim);
+                    agent.buffer_mut().fill_with_strategy(&warmup_config);
                     log::info!(
                         "[STAGE:WARMUP] Pre-filled buffer with {} random transitions",
                         needed

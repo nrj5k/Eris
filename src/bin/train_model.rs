@@ -411,7 +411,7 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
 
     // Check if using MetisV2 (fused model via burnme-rly)
     if matches!(args.model, ModelType::MetisV2) {
-        return dispatch_training!(device, |B, dev| {
+        return dispatch_training!(device, args.seed, |B, dev| {
             run_metis_v2_training::<B>(args, dev, create_exploration_config(args))
         });
     }
@@ -422,12 +422,14 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     // Check if using Catcher (DDPG - requires backend)
     if matches!(args.model, ModelType::Catcher) {
         // Dispatch to Catcher training with appropriate backend
-        return dispatch_training!(device, |B, dev| run_catcher_training::<B>(args, dev));
+        return dispatch_training!(device, args.seed, |B, dev| run_catcher_training::<B>(
+            args, dev
+        ));
     }
 
     // Check if using DQN (requires backend)
     if matches!(args.model, ModelType::Dqn) {
-        return dispatch_training!(device, |B, dev| {
+        return dispatch_training!(device, args.seed, |B, dev| {
             #[cfg(feature = "cuda")]
             if is_gpu_backend::<B>() {
                 tracing::trace!("DQN CUDA PATH ACTIVE");
@@ -438,7 +440,7 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
 
     // Check if using Bandit (requires backend)
     if matches!(args.model, ModelType::Bandit) {
-        return dispatch_training!(device, |B, dev| {
+        return dispatch_training!(device, args.seed, |B, dev| {
             run_bandit_training::<B>(args, dev, exploration.clone())
         });
     }
@@ -447,10 +449,12 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     if args.num_envs > 1 {
         println!("Using parallel environments: {}", args.num_envs);
         // Dispatch to VecEnv training with appropriate backend
-        return dispatch_training!(device, |B, dev| run_training_vecenv::<B>(args, dev));
+        return dispatch_training!(device, args.seed, |B, dev| run_training_vecenv::<B>(
+            args, dev
+        ));
     } else {
         // Use original single-env training
-        return dispatch_training!(device, |B, dev| run_training::<B>(args, dev));
+        return dispatch_training!(device, args.seed, |B, dev| run_training::<B>(args, dev));
     }
 }
 
@@ -467,6 +471,7 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
 ) -> Result<(), String> {
+    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
     // Validate num_envs to prevent division by zero
     if args.num_envs == 0 {
         return Err("num_envs must be greater than 0".to_string());
@@ -683,6 +688,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     device: B::Device,
     _exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
+    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
     use burnme_rly::models::metis_v2_model::MetisV2Model;
     use burnme_rly::models::metis_v2_policy::{MetisV2Config, MetisV2Policy};
     use eris::env::VecEnv;
@@ -770,7 +776,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_checkpoint_interval(50_000)
     .with_train_frequency(4)
-    .with_progress_interval(args.progress_interval);
+    .with_progress_interval(args.progress_interval)
+    .with_seed(Some(args.seed));
 
     let coordinator = burnme_rly::coordinator::GpuTrainingCoordinator::new(training_config);
 
@@ -918,7 +925,8 @@ fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
     epsilon: f32,
 ) -> Vec<usize> {
     use burn::tensor::Tensor;
-    use rand::prelude::*;
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
 
     let batch_size = observations.len();
     if batch_size == 0 {
@@ -943,12 +951,24 @@ fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
     let q_slice: &[f32] = q_data.as_slice().unwrap();
 
     // Step 4: For EACH environment, decide: random or greedy?
-    (0..batch_size)
-        .map(|i| {
+    // Use the global deterministic sampling seed so CPU-side exploration matches
+    // the rest of the run's seed. Pre-generate all random values in one pass so
+    // the mutable RNG is not borrowed across closures.
+    let mut rng = StdRng::seed_from_u64(eris::training::hybrid_buffer::sampling_seed());
+    let explore_values: Vec<f32> = (0..batch_size).map(|_| rng.random::<f32>()).collect();
+    let random_actions: Vec<usize> = (0..batch_size)
+        .map(|_| rng.random_range(0..action_dim))
+        .collect();
+
+    explore_values
+        .into_iter()
+        .zip(random_actions)
+        .zip(0..batch_size)
+        .map(|((rand_val, random_action), i)| {
             // Epsilon-greedy: per-environment exploration
-            if rand::random::<f32>() < epsilon {
+            if rand_val < epsilon {
                 // EXPLORE: random action for this specific environment
-                rand::rng().random_range(0..action_dim)
+                random_action
             } else {
                 // EXPLOIT: use the Q-values we computed
                 let start = i * action_dim;
@@ -1040,6 +1060,7 @@ fn run_training<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
 ) -> Result<(), String> {
+    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
     use eris::env::Environment;
     use eris::env::IOBufferEnv;
     use eris::space::Space;
@@ -1187,12 +1208,14 @@ fn select_action<B: burn::tensor::backend::AutodiffBackend>(
     use eris::config_old::Config;
     use eris::env::Environment;
     use eris::tier::{Tier, TierSelector};
-    use rand::prelude::*;
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
 
     // Epsilon-greedy: random action with probability epsilon
-    if rand::random::<f32>() < epsilon {
+    let mut rng = StdRng::seed_from_u64(eris::training::hybrid_buffer::sampling_seed());
+    if rng.random::<f32>() < epsilon {
         let action_space = env.action_space();
-        return rand::rng().random_range(0..action_space.n);
+        return rng.random_range(0..action_space.n);
     }
 
     // Convert state to tensor and get Q-values from model
@@ -1432,6 +1455,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
 ) -> Result<(), String> {
+    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
     use burnme_rly::coordinator::GpuTrainingCoordinator;
     use eris::env::VecEnv;
     use eris::policies::CatcherPolicy;
@@ -1518,7 +1542,8 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_train_frequency(4)
     .with_checkpoint_interval(50_000)
-    .with_progress_interval(args.progress_interval);
+    .with_progress_interval(args.progress_interval)
+    .with_seed(Some(args.seed));
 
     let coordinator = GpuTrainingCoordinator::new(training_config);
 
@@ -1692,6 +1717,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     device: B::Device,
     exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
+    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
     use burnme_rly::coordinator::GpuTrainingCoordinator;
     use eris::env::VecEnv;
     use eris::policies::{DQNExplorerConfig, DQNPolicy};
@@ -1809,7 +1835,8 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     .with_warmup_batch_size(args.warmup_batch_size)
     .with_train_frequency(4)
     .with_checkpoint_interval(50_000)
-    .with_progress_interval(args.progress_interval);
+    .with_progress_interval(args.progress_interval)
+    .with_seed(Some(args.seed));
 
     let coordinator = GpuTrainingCoordinator::new(training_config);
 
@@ -1980,6 +2007,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
     device: B::Device,
     exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
+    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
     use eris::env::Environment;
     use eris::env::IOBufferEnv;
     use eris::policies::{
