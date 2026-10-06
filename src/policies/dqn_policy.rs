@@ -867,6 +867,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 
         // Train on batch
         let loss = self.train_step_gpu(&batch);
+        burnme_rly::traits::GpuTrainable::increment_step_count(self);
         Some(loss)
     }
 
