@@ -471,7 +471,7 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
 ) -> Result<(), String> {
-    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
+    eris::training::set_sampling_seed_for_run(args.seed);
     // Validate num_envs to prevent division by zero
     if args.num_envs == 0 {
         return Err("num_envs must be greater than 0".to_string());
@@ -688,7 +688,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     device: B::Device,
     _exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
-    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
+    eris::training::set_sampling_seed_for_run(args.seed);
     use burnme_rly::models::metis_v2_model::MetisV2Model;
     use burnme_rly::models::metis_v2_policy::{MetisV2Config, MetisV2Policy};
     use eris::env::VecEnv;
@@ -953,8 +953,9 @@ fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
     // Step 4: For EACH environment, decide: random or greedy?
     // Use the global deterministic sampling seed so CPU-side exploration matches
     // the rest of the run's seed. Pre-generate all random values in one pass so
-    // the mutable RNG is not borrowed across closures.
-    let mut rng = StdRng::seed_from_u64(eris::training::hybrid_buffer::sampling_seed());
+    // the mutable RNG is not borrowed across closures. Draw from the shared
+    // advancing sequence so successive calls differ (no frozen-mask bug).
+    let mut rng = eris::training::sampling_rng();
     let explore_values: Vec<f32> = (0..batch_size).map(|_| rng.random::<f32>()).collect();
     let random_actions: Vec<usize> = (0..batch_size)
         .map(|_| rng.random_range(0..action_dim))
@@ -1060,7 +1061,7 @@ fn run_training<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
 ) -> Result<(), String> {
-    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
+    eris::training::set_sampling_seed_for_run(args.seed);
     use eris::env::Environment;
     use eris::env::IOBufferEnv;
     use eris::space::Space;
@@ -1211,8 +1212,9 @@ fn select_action<B: burn::tensor::backend::AutodiffBackend>(
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
 
-    // Epsilon-greedy: random action with probability epsilon
-    let mut rng = StdRng::seed_from_u64(eris::training::hybrid_buffer::sampling_seed());
+    // Epsilon-greedy: random action with probability epsilon. Draw from the
+    // shared advancing sequence so repeated calls within the same run differ.
+    let mut rng = eris::training::sampling_rng();
     if rng.random::<f32>() < epsilon {
         let action_space = env.action_space();
         return rng.random_range(0..action_space.n);
@@ -1455,7 +1457,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
 ) -> Result<(), String> {
-    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
+    eris::training::set_sampling_seed_for_run(args.seed);
     use burnme_rly::coordinator::GpuTrainingCoordinator;
     use eris::env::VecEnv;
     use eris::policies::CatcherPolicy;
@@ -1717,7 +1719,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     device: B::Device,
     exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
-    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
+    eris::training::set_sampling_seed_for_run(args.seed);
     use burnme_rly::coordinator::GpuTrainingCoordinator;
     use eris::env::VecEnv;
     use eris::policies::{DQNExplorerConfig, DQNPolicy};
@@ -2007,7 +2009,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
     device: B::Device,
     exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
-    eris::training::set_sampling_seed(args.seed.wrapping_mul(0x9E3779B9));
+    eris::training::set_sampling_seed_for_run(args.seed);
     use eris::env::Environment;
     use eris::env::IOBufferEnv;
     use eris::policies::{

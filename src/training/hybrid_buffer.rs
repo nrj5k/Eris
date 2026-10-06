@@ -84,7 +84,7 @@ fn sampling_rng_advanced() -> StdRng {
 /// The returned RNG advances a per-thread draw counter so that successive
 /// calls produce distinct (but run-reproducible) samples.
 #[inline]
-fn sampling_rng() -> StdRng {
+pub fn sampling_rng() -> StdRng {
     sampling_rng_advanced()
 }
 
