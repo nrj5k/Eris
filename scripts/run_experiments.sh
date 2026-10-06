@@ -64,8 +64,8 @@ TRACES=(
 )
 
 # Policies to test
-# metis-v2 excluded: 0-episodes bug, being fixed last. Add back after fix.
-POLICIES=("dqn" "catcher")
+# All paper policies (metis-v2 0-episodes bug fixed: budget fix + fused rewrite)
+POLICIES=("metis-v2" "dqn" "catcher" "bandit")
 
 # Output directories
 RESULTS_DIR="results/experiments"
