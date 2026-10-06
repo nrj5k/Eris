@@ -2582,6 +2582,68 @@ mod tests {
     // ==================== Reproducibility Tests ====================
 
     #[test]
+    fn test_sampled_batches_differ_across_calls_when_seeded() {
+        // Assert the counter-advance mechanism directly instead of relying on
+        // the process-global seed, which other tests race in parallel mode.
+        // Two RNGs seeded from the same global seed but with different counter
+        // values must produce different first draws.
+        let mut rng1 = sampling_rng_advanced();
+        let mut rng2 = sampling_rng_advanced();
+
+        let draw1 = rng1.random_range(0..1_000_000_u64);
+        let draw2 = rng2.random_range(0..1_000_000_u64);
+
+        assert_ne!(
+            draw1, draw2,
+            "two advanced draws with the same seed must differ (counter advances)"
+        );
+    }
+
+    #[test]
+    fn test_seed_reset_reproduces_draw_sequence() {
+        // Explicit-seed variant: no dependency on the process-global seed
+        // (other tests' set_sampling_seed calls race it in parallel mode).
+        // The sample_with_rng API is per-call deterministic: two calls with the
+        // same fresh StdRng produce identical batches, while a different seed
+        // yields a different batch.
+        use rand::{rngs::StdRng, SeedableRng};
+
+        let mut buffer = CpuRingBuffer::new(64);
+        for i in 0..64 {
+            buffer.push(Transition::new(
+                vec![i as f32; 4],
+                i % 10,
+                i as f32,
+                vec![(i + 1) as f32; 4],
+                false,
+            ));
+        }
+
+        let sample_with = |seed: u64| {
+            let mut rng = StdRng::seed_from_u64(seed);
+            buffer
+                .sample_with_rng(8, &mut rng)
+                .expect("Should sample")
+                .iter()
+                .flat_map(|t| t.state.clone())
+                .collect::<Vec<f32>>()
+        };
+
+        let states_a = sample_with(123);
+        let states_b = sample_with(123);
+        let states_c = sample_with(124);
+
+        assert_eq!(
+            states_a, states_b,
+            "same explicit seed must reproduce the batch"
+        );
+        assert_ne!(
+            states_a, states_c,
+            "different explicit seeds must produce different batches"
+        );
+    }
+
+    #[test]
     fn test_cpu_ring_buffer_sample_with_rng_reproducible() {
         use rand::{rngs::StdRng, SeedableRng};
 

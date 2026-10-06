@@ -213,6 +213,22 @@ impl<B: Backend> HybridRingBuffer<B> {
         batch_size: usize,
         device: &B::Device,
     ) -> Option<TensorTransitionBatch<B>> {
+        self.sample_batch_with_seed(batch_size, device, None)
+    }
+
+    /// Sample a random batch with an explicit per-call seed.
+    ///
+    /// If `seed` is `Some`, the batch is sampled using a fresh RNG seeded from
+    /// that value, independent of the process-global sampling seed. This is
+    /// deterministic per call and does not advance any shared draw counter.
+    /// If `seed` is `None`, the global sampling seed is used (counter-advanced
+    /// for reproducible training runs).
+    pub fn sample_batch_with_seed(
+        &self,
+        batch_size: usize,
+        device: &B::Device,
+        seed: Option<u64>,
+    ) -> Option<TensorTransitionBatch<B>> {
         tracing::debug!(
             "sample_batch() called: batch_size={}, buffer_len={}",
             batch_size,
@@ -240,11 +256,16 @@ impl<B: Backend> HybridRingBuffer<B> {
 
         // Random indices using deterministic RNG when seeded, thread entropy otherwise.
         use rand::seq::IteratorRandom;
-        let mut rng: Box<dyn Rng> = if sampling_seed() == 0 {
-            // Tests assume unseeded randomness when no explicit seed is set.
-            Box::new(rand::rng()) as Box<dyn Rng>
-        } else {
-            Box::new(sampling_rng_advanced()) as Box<dyn Rng>
+        let mut rng: Box<dyn Rng> = match seed {
+            Some(s) => Box::new(StdRng::seed_from_u64(s)) as Box<dyn Rng>,
+            None => {
+                if sampling_seed() == 0 {
+                    // Tests assume unseeded randomness when no explicit seed is set.
+                    Box::new(rand::rng()) as Box<dyn Rng>
+                } else {
+                    Box::new(sampling_rng_advanced()) as Box<dyn Rng>
+                }
+            }
         };
         let indices: Vec<usize> = (0..self.size).sample(&mut rng, batch_size);
 
@@ -681,5 +702,81 @@ mod tests {
         buffer.fill_random(50, 10, 4);
         assert_eq!(buffer.len(), 10); // Capped at capacity
         assert!(buffer.is_full());
+    }
+
+    #[test]
+    fn test_sampled_batches_differ_across_calls_when_seeded() {
+        // Assert the counter-advance mechanism directly instead of relying on
+        // the process-global seed, which other tests race in parallel mode.
+        // Two RNGs seeded from the same global seed but with different counter
+        // values must produce different first draws.
+        use rand::RngExt;
+
+        let mut rng1 = sampling_rng_advanced();
+        let mut rng2 = sampling_rng_advanced();
+
+        let draw1: u64 = rng1.random_range(0..1_000_000);
+        let draw2: u64 = rng2.random_range(0..1_000_000);
+
+        assert_ne!(
+            draw1, draw2,
+            "two advanced draws with the same seed must differ (counter advances)"
+        );
+    }
+
+    #[test]
+    fn test_seed_reset_reproduces_draw_sequence() {
+        // Explicit-seed variant: no dependency on the process-global seed
+        // (other tests' set_sampling_seed calls race it in parallel mode).
+        // sample_batch_with_seed is per-call deterministic: two calls with the
+        // same explicit seed produce identical batches, while a different seed
+        // yields a different batch.
+        let device = Default::default();
+
+        let mut buffer = HybridRingBuffer::<TestBackend>::new(64, 4);
+        for i in 0..64 {
+            buffer.push(
+                vec![i as f32; 4],
+                i % 10,
+                i as f32,
+                vec![(i + 1) as f32; 4],
+                false,
+            );
+        }
+
+        let sample_with = |seed: u64| {
+            buffer
+                .sample_batch_with_seed(8, &device, Some(seed))
+                .expect("Should sample")
+                .states
+                .into_data()
+                .convert::<f32>()
+                .to_vec::<f32>()
+                .unwrap()
+        };
+
+        let states_a = sample_with(123);
+        let states_b = sample_with(123);
+        let states_c = sample_with(124);
+
+        assert_eq!(
+            states_a, states_b,
+            "same explicit seed must reproduce the batch"
+        );
+        assert_ne!(
+            states_a, states_c,
+            "different explicit seeds must produce different batches"
+        );
+    }
+
+    #[test]
+    fn test_seed_zero_guard() {
+        set_sampling_seed_for_run(0);
+        assert_ne!(
+            sampling_seed(),
+            0,
+            "seed-0 guard must derive a nonzero seed"
+        );
+        set_sampling_seed(0);
     }
 }

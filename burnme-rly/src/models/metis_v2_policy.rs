@@ -535,6 +535,7 @@ where
 mod tests {
     use super::*;
     use crate::traits::{BatchedActionSelector, GpuTrainable};
+    use crate::warmup::train_step_with_warmup;
     use burn::backend::autodiff::Autodiff;
     use burn::backend::ndarray::NdArrayDevice;
     use burn::backend::NdArray;
@@ -777,5 +778,116 @@ mod tests {
                 loss
             );
         }
+    }
+
+    #[test]
+    fn test_native_path_increments_step_count() {
+        // THE phantom-catcher: a prior fix claimed to increment step_count but
+        // only did so inside train_step_gpu_impl; tests calling that helper
+        // directly stayed green while the coordinator entry path
+        // (train_step_gpu_native via warmup::train_step_with_warmup) never
+        // incremented. This test drives the REAL entry path.
+        let device: NdArrayDevice = Default::default();
+        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let mut config = MetisV2Config::default();
+        config.batch_size = 4;
+        config.warmup_batch_size = 4;
+        config.buffer_capacity = 16;
+        config.target_update_freq = 4;
+
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+
+        // Fill the buffer with 4 diverse transitions (state_dim = 8) so the
+        // model actually learns and target updates become detectable.
+        for i in 0..4 {
+            let state: Vec<f32> = (0..8).map(|j| ((i * 8 + j) as f32) / 32.0).collect();
+            let next_state: Vec<f32> = (0..8).map(|j| ((i * 8 + j + 1) as f32) / 32.0).collect();
+            policy.buffer.push(state, i % 3, 1.0f32, next_state, false);
+        }
+        assert_eq!(policy.buffer.len(), 4);
+
+        // Helper: read deterministic target q-values on a zero input.
+        let target_q_snapshot = |policy: &MetisV2Policy<TestBackend>| {
+            let x = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+            policy
+                .target_model
+                .valid()
+                .forward(x.inner())
+                .2
+                .into_data()
+                .convert::<f32>()
+                .to_vec::<f32>()
+                .unwrap()
+        };
+
+        let initial_target_q = target_q_snapshot(&policy);
+
+        // Run 3 native steps. step_count should become 3, which is NOT a
+        // multiple of target_update_freq (4) when checked by the guard
+        // `step_count > 0 && step_count.is_multiple_of(freq)`, so a manual
+        // update_target_network call must be a no-op.
+        for i in 0..3 {
+            let loss = train_step_with_warmup(&mut policy, i, &device);
+            assert!(
+                loss.is_some(),
+                "native step {} should train (buffer has enough samples)",
+                i
+            );
+        }
+        assert_eq!(
+            policy.step_count(),
+            3,
+            "step_count must be 3 after 3 native steps"
+        );
+
+        let target_q_after_3 = target_q_snapshot(&policy);
+        policy.update_target_network();
+        let target_q_after_manual_at_3 = target_q_snapshot(&policy);
+        assert!(
+            target_q_after_3
+                .iter()
+                .zip(target_q_after_manual_at_3.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "manual update_target_network at step_count=3 must be a no-op"
+        );
+
+        // Run 1 more native step to cross the target_update_freq=4 boundary.
+        let loss = train_step_with_warmup(&mut policy, 3, &device);
+        assert!(loss.is_some(), "native step 3 should train");
+        assert_eq!(
+            policy.step_count(),
+            4,
+            "step_count must be 4 after 4 native steps"
+        );
+
+        // At step_count=4, a manual update must hard-update the target.
+        let target_q_before_manual_at_4 = target_q_snapshot(&policy);
+        policy.update_target_network();
+        let target_q_after_manual_at_4 = target_q_snapshot(&policy);
+        assert!(
+            target_q_before_manual_at_4
+                .iter()
+                .zip(target_q_after_manual_at_4.iter())
+                .any(|(a, b)| (a - b).abs() >= 1e-6),
+            "manual update at step_count=4 must change target q-values"
+        );
+        assert!(
+            initial_target_q
+                .iter()
+                .zip(target_q_after_manual_at_4.iter())
+                .any(|(a, b)| (a - b).abs() >= 1e-6),
+            "target must have changed from the initial clone after a real update"
+        );
+
+        // Continue to 7 total steps and assert the final step_count.
+        for i in 4..7 {
+            let loss = train_step_with_warmup(&mut policy, i, &device);
+            assert!(loss.is_some(), "native step {} should train", i);
+        }
+        assert_eq!(
+            policy.step_count(),
+            7,
+            "step_count must be 7 after 7 native steps (phantom-catcher)"
+        );
     }
 }

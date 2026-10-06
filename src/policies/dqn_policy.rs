@@ -1268,6 +1268,153 @@ mod tests {
     }
 
     #[test]
+    fn test_native_path_increments_step_count() {
+        use burn::backend::ndarray::NdArrayDevice;
+        use burnme_rly::warmup::train_step_with_warmup;
+
+        let device: NdArrayDevice = Default::default();
+        let dqn_config = DQNConfig::builder()
+            .input_dim(8)
+            .hidden_layers(vec![16])
+            .action_dim(4)
+            .build()
+            .expect("Valid config");
+
+        let exploration = super::super::exploration::ExplorationConfig::EpsilonGreedy {
+            epsilon_start: 1.0,
+            epsilon_end: 0.01,
+            epsilon_decay: 0.995,
+        };
+
+        let config = DQNExplorerConfig::new(dqn_config, exploration)
+            .with_batch_size(4)
+            .with_warmup_batch_size(4)
+            .with_target_update_freq(4)
+            .with_buffer_capacity(16);
+
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+
+        // Fill the buffer with 4 diverse transitions so sampling works.
+        for i in 0..4 {
+            let state: Vec<f32> = (0..8).map(|j| ((i * 8 + j) as f32) / 32.0).collect();
+            let next_state: Vec<f32> = (0..8).map(|j| ((i * 8 + j + 1) as f32) / 32.0).collect();
+            policy
+                .gpu_buffer
+                .push(state, i % 3, 1.0f32, next_state, false);
+        }
+        assert_eq!(policy.gpu_buffer.len(), 4);
+
+        // Helper: snapshot target Q-values on a zero input.
+        let target_q_snapshot = |policy: &DQNPolicy<TestBackend>| {
+            let x = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+            policy
+                .target_network
+                .forward(x)
+                .into_data()
+                .convert::<f32>()
+                .to_vec::<f32>()
+                .unwrap()
+        };
+
+        let initial_target_q = target_q_snapshot(&policy);
+
+        // Helper: snapshot online Q-values on a zero input.
+        let online_q_snapshot = |policy: &DQNPolicy<TestBackend>| {
+            let x = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+            policy
+                .q_network
+                .forward(x)
+                .into_data()
+                .convert::<f32>()
+                .to_vec::<f32>()
+                .unwrap()
+        };
+
+        // Run 3 native steps. step_count should become 3.
+        for i in 0..3 {
+            let loss = train_step_with_warmup(&mut policy, i, &device);
+            assert!(
+                loss.is_some(),
+                "native step {} should train (buffer has enough samples)",
+                i
+            );
+        }
+        assert_eq!(
+            burnme_rly::traits::GpuTrainable::step_count(&policy),
+            3,
+            "step_count must be 3 after 3 native steps"
+        );
+
+        // DQN's update_target_network is an UNCONDITIONAL clone, so a manual
+        // call at any step must copy the current online weights into target.
+        let online_q_at_3 = online_q_snapshot(&policy);
+        let target_q_before_manual_at_3 = target_q_snapshot(&policy);
+        burnme_rly::traits::GpuTrainable::update_target_network(&mut policy);
+        let target_q_after_manual_at_3 = target_q_snapshot(&policy);
+        assert!(
+            target_q_before_manual_at_3
+                .iter()
+                .zip(target_q_after_manual_at_3.iter())
+                .any(|(a, b)| (a - b).abs() >= 1e-6),
+            "manual update_target_network at step_count=3 must change target q-values"
+        );
+        assert!(
+            online_q_at_3
+                .iter()
+                .zip(target_q_after_manual_at_3.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "manual update at step_count=3 must make target match online"
+        );
+
+        // Run 1 more native step to reach step_count=4.
+        let loss = train_step_with_warmup(&mut policy, 3, &device);
+        assert!(loss.is_some(), "native step 3 should train");
+        assert_eq!(
+            burnme_rly::traits::GpuTrainable::step_count(&policy),
+            4,
+            "step_count must be 4 after 4 native steps"
+        );
+
+        // At step_count=4, another manual update must again copy online into target.
+        let online_q_at_4 = online_q_snapshot(&policy);
+        let target_q_before_manual_at_4 = target_q_snapshot(&policy);
+        burnme_rly::traits::GpuTrainable::update_target_network(&mut policy);
+        let target_q_after_manual_at_4 = target_q_snapshot(&policy);
+        assert!(
+            target_q_before_manual_at_4
+                .iter()
+                .zip(target_q_after_manual_at_4.iter())
+                .any(|(a, b)| (a - b).abs() >= 1e-6),
+            "manual update at step_count=4 must change target q-values"
+        );
+        assert!(
+            online_q_at_4
+                .iter()
+                .zip(target_q_after_manual_at_4.iter())
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "manual update at step_count=4 must make target match online"
+        );
+        assert!(
+            initial_target_q
+                .iter()
+                .zip(target_q_after_manual_at_4.iter())
+                .any(|(a, b)| (a - b).abs() >= 1e-6),
+            "target must have changed from the initial clone after real updates"
+        );
+
+        // Continue to 7 total steps and assert the final step_count.
+        for i in 4..7 {
+            let loss = train_step_with_warmup(&mut policy, i, &device);
+            assert!(loss.is_some(), "native step {} should train", i);
+        }
+        assert_eq!(
+            burnme_rly::traits::GpuTrainable::step_count(&policy),
+            7,
+            "step_count must be 7 after 7 native steps (phantom-catcher)"
+        );
+    }
+
+    #[test]
     fn test_dqn_save_load_checkpoint_roundtrip() {
         use burn::backend::ndarray::NdArrayDevice;
 

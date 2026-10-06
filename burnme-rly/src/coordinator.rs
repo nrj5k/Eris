@@ -885,4 +885,235 @@ mod integration_tests {
             "Target network update should be called"
         );
     }
+
+    /// Mock that does NOT self-increment step_count — mimics a policy that
+    /// "forgot" the increment (the f1e6514e phantom-fix class of bug).
+    /// update_target_network ONLY counts calls; it must NOT touch step_count
+    /// (contrast with ToyAgent, which conflates the two).
+    struct TargetTrackingAgent {
+        buffer: CpuRingBuffer,
+        warmup_complete: bool,
+        step_count: usize,
+        train_calls: usize,
+        update_calls: usize,
+        epsilon: f32,
+        epsilon_end: f32,
+        epsilon_decay: f32,
+        device: <NdArray as burn::tensor::backend::BackendTypes>::Device,
+        state_dim: usize,
+        target_update_freq: usize,
+        auto_increment: bool,
+    }
+
+    impl TargetTrackingAgent {
+        fn new(auto_increment: bool) -> Self {
+            Self {
+                buffer: CpuRingBuffer::new(1000),
+                warmup_complete: false,
+                step_count: 0,
+                train_calls: 0,
+                update_calls: 0,
+                epsilon: 1.0,
+                epsilon_end: 0.01,
+                epsilon_decay: 0.995,
+                device: Default::default(),
+                state_dim: 4,
+                target_update_freq: 4,
+                auto_increment,
+            }
+        }
+
+        fn train_calls(&self) -> usize {
+            self.train_calls
+        }
+
+        fn update_calls(&self) -> usize {
+            self.update_calls
+        }
+    }
+
+    impl GpuTrainable<TestBackend, CpuRingBuffer> for TargetTrackingAgent {
+        fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
+            &mut self.buffer
+        }
+
+        fn buffer(&self) -> &CpuRingBuffer {
+            &self.buffer
+        }
+
+        fn device(&self) -> &<TestBackend as burn::tensor::backend::BackendTypes>::Device {
+            &self.device
+        }
+
+        fn state_dim(&self) -> usize {
+            self.state_dim
+        }
+
+        fn buffer_len(&self) -> usize {
+            self.buffer.len()
+        }
+
+        fn train_step_gpu_native(
+            &mut self,
+            _steps: usize,
+            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
+        ) -> Option<f32> {
+            self.train_calls += 1;
+            if self.auto_increment {
+                self.step_count += 1;
+            }
+            Some(0.5)
+        }
+
+        fn train_step_gpu(
+            &mut self,
+            _batch: &crate::buffer::TensorTransitionBatch<TestBackend>,
+        ) -> f32 {
+            self.train_calls += 1;
+            if self.auto_increment {
+                self.step_count += 1;
+            }
+            0.5
+        }
+
+        fn warmup_batch_size(&self) -> usize {
+            32
+        }
+
+        fn is_warmup_complete(&self) -> bool {
+            self.warmup_complete
+        }
+
+        fn set_warmup_complete(&mut self, complete: bool) {
+            self.warmup_complete = complete;
+        }
+
+        fn epsilon(&self) -> f32 {
+            self.epsilon
+        }
+
+        fn step_count(&self) -> usize {
+            self.step_count
+        }
+
+        fn increment_step_count(&mut self) {
+            self.step_count += 1;
+        }
+
+        fn batch_size(&self) -> usize {
+            32
+        }
+
+        fn target_update_freq(&self) -> usize {
+            self.target_update_freq
+        }
+
+        fn learning_rate(&self) -> f32 {
+            0.001
+        }
+
+        fn gamma(&self) -> f32 {
+            0.99
+        }
+
+        fn decay_exploration(&mut self) {
+            self.epsilon = (self.epsilon * self.epsilon_decay).max(self.epsilon_end);
+        }
+
+        fn update_target_network(&mut self) {
+            // ONLY count calls — never touch step_count.
+            self.update_calls += 1;
+        }
+
+        fn save_checkpoint(&self, _path: &str) -> Result<(), Box<dyn std::error::Error>> {
+            Ok(())
+        }
+
+        fn load_checkpoint(&mut self, _path: &str) -> Result<(), Box<dyn std::error::Error>> {
+            Ok(())
+        }
+    }
+
+    impl BatchedActionSelector<TestBackend> for TargetTrackingAgent {
+        fn select_actions_batched(
+            &self,
+            _observations: &[Vec<f64>],
+            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
+            action_dim: usize,
+            _epsilon: f32,
+        ) -> Vec<usize> {
+            use rand::RngExt;
+            let mut rng = rand::rng();
+            (0.._observations.len())
+                .map(|_| rng.random_range(0..action_dim))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn test_target_update_cadence_exact_division() {
+        // Cadence contract: the coordinator calls update_target_network
+        // exactly when step_count % target_update_freq == 0. A policy that
+        // forgets to increment (step_count stuck at 0) makes the gate fire
+        // EVERY step; a policy that increments correctly makes it fire only
+        // at multiples. This test catches BOTH failure modes.
+        // Buffer needs enough transitions to sample the first batch. The coordinator
+        // pre-fills via PureRandom before the loop; 32 warmup_batch_size + 1 env.
+        let config = TrainingConfig::new(5, 40, 32)
+            .with_train_frequency(1)
+            .with_warmup_batch_size(32)
+            .with_checkpoint_interval(100);
+        let coordinator = GpuTrainingCoordinator::new(config);
+        // Agent whose train_step_gpu_native INCREMENTS step_count (the fixed behavior).
+        let mut agent = TargetTrackingAgent::new(true);
+        let mut env = ToyEnv::new(1);
+        let device = Default::default();
+
+        let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_cadence");
+
+        assert!(result.is_ok(), "Training should complete without errors");
+        let train_calls = agent.train_calls();
+        let update_calls = agent.update_calls();
+        assert!(
+            train_calls >= 4,
+            "Should have performed enough training steps to hit a cadence multiple"
+        );
+        // Exact cadence: update_calls == train_calls / target_update_freq.
+        assert_eq!(
+            update_calls,
+            train_calls / agent.target_update_freq(),
+            "update_target_network should fire exactly on cadence multiples"
+        );
+    }
+
+    #[test]
+    fn test_target_update_cadence_catches_missing_increment() {
+        // Negative-proof: when the policy's train_step_gpu_native does NOT
+        // increment step_count, the coordinator gate (step_count % freq == 0)
+        // fires on every train step because step_count stays at 0.
+        let config = TrainingConfig::new(5, 40, 32)
+            .with_train_frequency(1)
+            .with_warmup_batch_size(32)
+            .with_checkpoint_interval(100);
+        let coordinator = GpuTrainingCoordinator::new(config);
+        // Agent that forgets to increment step_count (phantom-fix bug class).
+        let mut agent = TargetTrackingAgent::new(false);
+        let mut env = ToyEnv::new(1);
+        let device = Default::default();
+
+        let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_phantom");
+
+        assert!(result.is_ok(), "Training should complete without errors");
+        let train_calls = agent.train_calls();
+        let update_calls = agent.update_calls();
+        assert!(
+            train_calls >= 4,
+            "Should have performed enough training steps to hit a cadence multiple"
+        );
+        // Document the buggy failure signature: update happens every train step.
+        assert_eq!(
+            update_calls, train_calls,
+            "when step_count is never incremented, target update should fire every step"
+        );
+    }
 }
