@@ -566,6 +566,10 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
             self.set_exploration_param(metadata.epsilon);
         }
 
+        log::warn!(
+            "DQNPolicy load_checkpoint: optimizer state is not serialized; the persistent Adam optimizer will be re-initialized and first/second moment estimates will rebuild from scratch on the next training step."
+        );
+
         Ok(())
     }
 }

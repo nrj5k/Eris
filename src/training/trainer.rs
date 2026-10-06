@@ -125,7 +125,7 @@ pub struct CombinedAgent<B: AutodiffBackend> {
     /// Number of losses accumulated
     accumulated_loss_count: usize,
     /// Frequency of loss sync to CPU (0 = sync every step)
-    loss_sync_freq: usize,
+    loss_sync_freq: usize, // Legacy Trainer-only field; not used by experiment policies (see metis_v2_policy.rs). Scheduled for removal with the legacy Trainer.
     /// Minimum batch size during warmup (starts training immediately)
     pub warmup_batch_size: usize,
     /// Whether warmup phase is complete

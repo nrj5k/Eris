@@ -14,7 +14,7 @@ pub struct TrainerConfigBase {
     pub buffer_capacity: usize,
     pub target_update_freq: usize,
     pub max_gradient_norm: f32,
-    pub loss_sync_freq: usize,
+    pub loss_sync_freq: usize, // Legacy Trainer-only field; not used by experiment policies (see metis_v2_policy.rs). Scheduled for removal with the legacy Trainer.
     pub warmup_steps: usize,
     pub warmup_batch_size: usize,
 }

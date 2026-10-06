@@ -433,6 +433,21 @@ where
                 .clone()
                 .load_file(&target_path, &recorder, &self.device)?;
 
+        // Restore scalar training state if metadata exists.
+        // Optimizer internal state is reset; a training step will rebuild
+        // first/second moment estimates from scratch.
+        let meta_path = checkpoint_dir.join("metadata.json");
+        if meta_path.exists() {
+            let metadata: crate::CheckpointMetadata =
+                serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+            self.step_count = metadata.step_count;
+            self.epsilon = metadata.epsilon;
+        }
+
+        log::warn!(
+            "MetisV2Policy load_checkpoint: optimizer state is not serialized; persistent Adam optimizer will be re-initialized and first/second moment estimates will rebuild from scratch on the next training step."
+        );
+
         Ok(())
     }
 }
@@ -750,11 +765,34 @@ mod tests {
         let mut fresh_policy =
             MetisV2Policy::<TestBackend>::new(fresh_model, fresh_config, device).unwrap();
 
+        // Mutate scalar state before saving so we can verify restoration.
+        let saved_step_count = 42usize;
+        let saved_epsilon = 0.123f32;
+        {
+            let meta_path = checkpoint_path.join("metadata.json");
+            let mut metadata: crate::CheckpointMetadata =
+                serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+            metadata.step_count = saved_step_count;
+            metadata.epsilon = saved_epsilon;
+            std::fs::write(&meta_path, serde_json::to_string_pretty(&metadata).unwrap()).unwrap();
+        }
+
         let load_result = fresh_policy.load_checkpoint(path_str);
         assert!(
             load_result.is_ok(),
             "load_checkpoint should succeed: {:?}",
             load_result
+        );
+
+        assert_eq!(
+            fresh_policy.step_count, saved_step_count,
+            "load_checkpoint should restore step_count from metadata"
+        );
+        assert!(
+            (fresh_policy.epsilon - saved_epsilon).abs() < 1e-6,
+            "load_checkpoint should restore epsilon from metadata; got {} expected {}",
+            fresh_policy.epsilon,
+            saved_epsilon
         );
     }
 

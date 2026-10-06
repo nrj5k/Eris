@@ -233,6 +233,11 @@ impl GpuTrainingCoordinator {
         let mut env_cumulative_rewards: Vec<f64> = vec![0.0; num_envs];
         let mut env_steps: Vec<usize> = vec![0; num_envs];
 
+        // Threshold-based checkpoint scheduling. total_steps advances in
+        // multiples of num_envs, so a plain `is_multiple_of(interval)` gate
+        // can fire at lcm(num_envs, interval) instead of at interval.
+        let mut next_checkpoint_step = self.config.checkpoint_interval;
+
         // Reset all environments
         let mut observations = env.reset_all()?;
 
@@ -362,13 +367,16 @@ impl GpuTrainingCoordinator {
 
             // Step-keyed checkpoints (canonical: SB3 save_freq counts env steps;
             // episode-keying never fires with lockstep VecEnv since episode_count
-            // only moves in multiples of num_envs)
-            if total_steps > 0 && total_steps.is_multiple_of(self.config.checkpoint_interval) {
+            // only moves in multiples of num_envs). Use a threshold accumulator so
+            // checkpoints fire as close as possible to the configured interval even
+            // when total_steps advances in num_envs-sized jumps.
+            if total_steps >= next_checkpoint_step {
                 let checkpoint_path = format!("{}_step_{}", checkpoint_prefix, total_steps);
                 match agent.save_checkpoint(&checkpoint_path) {
                     Ok(_) => log::info!("Saved checkpoint: {}", checkpoint_path),
                     Err(e) => log::error!("Failed to save checkpoint: {}", e),
                 }
+                next_checkpoint_step += self.config.checkpoint_interval;
             }
 
             // Progress logging
@@ -896,6 +904,7 @@ mod integration_tests {
         step_count: usize,
         train_calls: usize,
         update_calls: usize,
+        save_calls: std::cell::Cell<usize>,
         epsilon: f32,
         epsilon_end: f32,
         epsilon_decay: f32,
@@ -913,6 +922,7 @@ mod integration_tests {
                 step_count: 0,
                 train_calls: 0,
                 update_calls: 0,
+                save_calls: std::cell::Cell::new(0),
                 epsilon: 1.0,
                 epsilon_end: 0.01,
                 epsilon_decay: 0.995,
@@ -1026,6 +1036,7 @@ mod integration_tests {
         }
 
         fn save_checkpoint(&self, _path: &str) -> Result<(), Box<dyn std::error::Error>> {
+            self.save_calls.set(self.save_calls.get() + 1);
             Ok(())
         }
 
@@ -1114,6 +1125,32 @@ mod integration_tests {
         assert_eq!(
             update_calls, train_calls,
             "when step_count is never incremented, target update should fire every step"
+        );
+    }
+
+    #[test]
+    fn test_checkpoint_threshold_fires_at_interval() {
+        // Coordinator advances total_steps by num_envs each iteration. With
+        // num_envs=4 and checkpoint_interval=6, an `is_multiple_of` gate would
+        // never fire (4 never reaches a multiple of 6). The threshold
+        // accumulator should fire at total_steps=8 (first jump past 6) and again
+        // at total_steps=12 (past 12), giving >= 2 saves while the old gate
+        // gives 0.
+        let config = TrainingConfig::new(5, 40, 32)
+            .with_train_frequency(1)
+            .with_warmup_batch_size(32)
+            .with_checkpoint_interval(6);
+        let coordinator = GpuTrainingCoordinator::new(config);
+        let mut agent = TargetTrackingAgent::new(true);
+        let mut env = ToyEnv::new(4);
+        let device = Default::default();
+
+        let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_threshold");
+
+        assert!(result.is_ok(), "Training should complete without errors");
+        assert!(
+            agent.save_calls.get() >= 2,
+            "threshold checkpoint gate should fire at least twice with num_envs=4, interval=6; old is_multiple_of gate would fire 0 times"
         );
     }
 }

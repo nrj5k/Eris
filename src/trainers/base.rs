@@ -29,7 +29,7 @@ mod tests {
         assert_eq!(config.epsilon_start, 1.0);
         assert_eq!(config.epsilon_end, 0.01);
         assert_eq!(config.epsilon_decay, 0.995);
-        assert_eq!(config.loss_sync_freq, 500);
+        assert_eq!(config.loss_sync_freq, 500); // Legacy Trainer-only field; not used by experiment policies (see metis_v2_policy.rs). Scheduled for removal with the legacy Trainer.
         assert_eq!(config.warmup_steps, 1000);
     }
 

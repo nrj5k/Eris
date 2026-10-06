@@ -221,7 +221,6 @@ pub struct CatcherPolicy<B: AutodiffBackend> {
     /// Discount factor for future rewards
     gamma: f32,
     /// Soft update coefficient for target networks (τ)
-    #[allow(dead_code)] // Used in tests; will be used by soft update when implemented
     pub tau: f32,
     /// Batch size for training
     batch_size: usize,
@@ -348,6 +347,9 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         // Restore scalar training state if metadata exists.
         // Optimizer internal state is reset; a training step will rebuild
         // first/second moment estimates from scratch.
+        log::warn!(
+            "CatcherPolicy load_checkpoint: optimizer state is not serialized; persistent Adam optimizers will be re-initialized and first/second moment estimates will rebuild from scratch on the next training step."
+        );
         let meta_path = checkpoint_dir.join("metadata.json");
         if meta_path.exists() {
             let metadata: CheckpointMetadata =
@@ -1107,8 +1109,9 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
     }
 
     fn update_target_network(&mut self) {
-        // Catcher uses Polyak soft updates every train step inside train_step_gpu.
-        self.soft_update_targets();
+        // Catcher uses Polyak soft updates every train step inside train_step_gpu;
+        // the coordinator's periodic target_update_freq gate is kept harmlessly
+        // as a no-op to avoid double-blending on boundary steps.
     }
 
     fn increment_step_count(&mut self) {
