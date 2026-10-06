@@ -48,9 +48,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// [`set_sampling_seed`] once per training run with a CLI-derived seed.
 static SAMPLING_SEED: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// Per-thread draw counter: each sampling call advances it, making
+    /// successive draws differ while staying bit-reproducible run-to-run
+    /// (sequential training = deterministic call order).
+    static SAMPLING_CALL: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Set the global deterministic seed used by buffer sampling and `fill_random`.
 pub fn set_sampling_seed(seed: u64) {
     SAMPLING_SEED.store(seed, Ordering::Relaxed);
+    SAMPLING_CALL.with(|c| c.set(0));
 }
 
 /// Read the currently configured sampling seed.
@@ -59,10 +67,28 @@ fn sampling_seed() -> u64 {
     SAMPLING_SEED.load(Ordering::Relaxed)
 }
 
+/// Advance the draw counter and return an RNG seeded for THIS draw.
+///
+/// Replaces the per-call `seed_from_u64(sampling_seed())` reseed that
+/// froze batch composition once the buffer saturated. The seed-0
+/// escape hatch (entropy) is preserved.
+#[inline]
+fn sampling_rng_advanced() -> StdRng {
+    let n = SAMPLING_CALL.with(|c| {
+        let v = c.get();
+        c.set(v.wrapping_add(1));
+        v
+    });
+    StdRng::seed_from_u64(sampling_seed().wrapping_add(n))
+}
+
 /// Create a deterministic RNG seeded from the global sampling seed.
+///
+/// The returned RNG advances a per-thread draw counter so that successive
+/// calls produce distinct (but run-reproducible) samples.
 #[inline]
 fn sampling_rng() -> StdRng {
-    StdRng::seed_from_u64(sampling_seed())
+    sampling_rng_advanced()
 }
 
 /// Common trait for buffer operations used by the coordinator.
@@ -623,7 +649,7 @@ impl CpuRingBuffer {
             // Tests assume unseeded randomness when no explicit seed is set.
             Box::new(rand::rng()) as Box<dyn Rng>
         } else {
-            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+            Box::new(sampling_rng_advanced()) as Box<dyn Rng>
         };
         let indices: Vec<usize> = (0..batch_size)
             .map(|_| rng.random_range(0..self.core.len()))
@@ -1085,7 +1111,7 @@ impl<B: Backend> HybridRingBuffer<B> {
             // Tests assume unseeded randomness when no explicit seed is set.
             Box::new(rand::rng()) as Box<dyn Rng>
         } else {
-            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+            Box::new(sampling_rng_advanced()) as Box<dyn Rng>
         };
         let indices: Vec<usize> = (0..batch_size)
             .map(|_| rng.random_range(0..self.core.len()))
@@ -1125,7 +1151,7 @@ impl<B: Backend> HybridRingBuffer<B> {
             // Tests / default usage: unseeded randomness.
             Box::new(rand::rng()) as Box<dyn Rng>
         } else {
-            Box::new(StdRng::seed_from_u64(sampling_seed())) as Box<dyn Rng>
+            Box::new(sampling_rng_advanced()) as Box<dyn Rng>
         };
         let indices: Vec<usize> = (0..self.core.len()).sample(&mut rng, batch_size);
         if indices.len() < batch_size {
