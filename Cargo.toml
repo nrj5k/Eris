@@ -60,6 +60,7 @@ indicatif = "0.18"
 log = "0.4"
 memmap2 = "0.9.10"
 rand = "0.10.0"
+rand_core = "0.10"
 rand_pcg = "0.10.0"
 rand_distr = "0.6.0"
 rayon = { version = "1.11", optional = true }
