@@ -251,16 +251,15 @@ impl VecEnv {
             .collect()
     }
 
-    /// Aggregate per-tier write counts across all environments (sum)
+    /// Aggregate cumulative-inclusive per-tier write counts across all environments (sum)
     pub fn aggregate_tier_write_counts(&self) -> Vec<u64> {
         let num_tiers = self
             .envs
             .first()
-            .map(|e| e.tier_write_count_for(0))
-            .map(|_| self.envs[0].tier_utilizations().len())
+            .map(|e| e.tier_write_counts_total().len())
             .unwrap_or(0);
         (0..num_tiers)
-            .map(|t| self.envs.iter().map(|e| e.tier_write_count_for(t)).sum())
+            .map(|t| self.envs.iter().map(|e| e.tier_write_counts_total()[t]).sum())
             .collect()
     }
 
@@ -572,5 +571,60 @@ mod tests {
         let m = compute_cache_metrics(&tier_hits, not_found);
         assert_eq!(m.total_reads, 155);
         assert!((m.cache_hit_rate + m.backend_fraction - 1.0).abs() < 1e-12);
+    }
+
+    /// Skip-if-files-missing pattern (config/tiers.toml + NWChem trace).
+    fn create_test_vec_env() -> Option<VecEnv> {
+        let config_path = std::path::Path::new("config/tiers.toml");
+        let trace_path = std::path::Path::new("recorder-csv/NWChem-64_combined.csv");
+        if !config_path.exists() || !trace_path.exists() {
+            return None;
+        }
+        VecEnv::new(
+            2,
+            config_path,
+            trace_path,
+            crate::trace::TraceFormat::Autodetect,
+            50,
+            42,
+            0.0,
+            0.25,
+            false,
+        )
+        .ok()
+    }
+
+    #[test]
+    fn test_vecenv_cumulative_writes_aggregate() {
+        // D4: VecEnv must aggregate CUMULATIVE write counts — nonzero even after
+        // episode resets (the old snapshot aggregation read zeros post-reset).
+        if let Some(mut vec_env) = create_test_vec_env() {
+            let _ = vec_env.reset_all();
+
+            // Step both envs 100 times (ops come from the trace; writes happen
+            // on write records).
+            for _ in 0..100 {
+                let _ = vec_env.step_all(vec![0; 2]);
+            }
+
+            let writes = vec_env.aggregate_tier_write_counts();
+            let total: u64 = writes.iter().sum();
+            assert!(
+                total > 0,
+                "cumulative write aggregation must be > 0 after 100 steps, got {:?}",
+                writes
+            );
+
+            // Resets (episode boundaries) must NOT zero the cumulative counts.
+            let _ = vec_env.reset_all();
+            let after = vec_env.aggregate_tier_write_counts();
+            assert!(
+                after.iter().sum::<u64>() > 0,
+                "cumulative write aggregation must survive reset_all, got {:?}",
+                after
+            );
+        } else {
+            eprintln!("Skipping test: config or trace files not found");
+        }
     }
 }
