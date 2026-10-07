@@ -841,7 +841,11 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
         // Soft update target networks
         self.soft_update_targets();
 
-        critic_loss_val + actor_loss
+        // Loss reported to the coordinator = critic MSE only (comparable with
+        // DQN/Metis losses, always >= 0). The actor loss is -mean(Q) and is
+        // negative once the critic learns positive values — not a loss metric.
+        log::debug!("catcher actor_loss: {:.6}", actor_loss);
+        critic_loss_val
     }
 
     fn maybe_update_target(&mut self, _step_count: usize) {
@@ -1048,7 +1052,11 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         // Soft update target networks
         self.soft_update_targets();
 
-        critic_loss_val + actor_loss
+        // Loss reported to the coordinator = critic MSE only (comparable with
+        // DQN/Metis losses, always >= 0). The actor loss is -mean(Q) and is
+        // negative once the critic learns positive values — not a loss metric.
+        log::debug!("catcher actor_loss: {:.6}", actor_loss);
+        critic_loss_val
     }
 
     fn device(&self) -> &B::Device {
