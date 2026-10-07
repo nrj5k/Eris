@@ -452,9 +452,9 @@ impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
 
         let tier = tier_action.first().copied().unwrap_or(0) as usize;
 
-        // Default operation: read (multiply tier by 2)
-        // Actions are: tier * 2 for read, tier * 2 + 1 for write
-        // We default to read operations in bandit policy
+        // The env derives the operation from the trace record (forced-op
+        // semantics); this action encodes tier selection only, so the op-bit
+        // is redundant. tier * 2 is the canonical tier action.
         let action = tier * 2;
 
         Action::Discrete(action)
