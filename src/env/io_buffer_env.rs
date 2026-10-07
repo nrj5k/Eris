@@ -137,6 +137,8 @@ pub struct IOBufferEnv {
     /// Cumulative per-tier hit counts across ALL episodes (survive resets).
     /// Indexed by tier. Accumulated in reset() before buffer counters clear.
     cumulative_tier_hits: Vec<u64>,
+    /// Cumulative per-tier write counts across ALL episodes (survive resets), mirroring cumulative_tier_hits.
+    cumulative_tier_writes: Vec<u64>,
     /// Cumulative reads that resolved from NO tier (blob not found anywhere).
     /// Env-level counter — never reset across episodes.
     not_found_reads: u64,
@@ -231,6 +233,7 @@ impl IOBufferEnv {
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
             cumulative_tier_hits: vec![0; tier_configs_len],
+            cumulative_tier_writes: vec![0; tier_configs_len],
             not_found_reads: 0,
             cache_info,
         })
@@ -295,6 +298,7 @@ impl IOBufferEnv {
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
             cumulative_tier_hits: vec![0; tier_configs_len],
+            cumulative_tier_writes: vec![0; tier_configs_len],
             not_found_reads: 0,
             cache_info,
         })
@@ -627,6 +631,16 @@ impl IOBufferEnv {
             .collect()
     }
 
+    /// Cumulative-inclusive per-tier write counts: all episodes + current episode.
+    pub fn tier_write_counts_total(&self) -> Vec<u64> {
+        let current = self.buffer.tier_write_counts();
+        self.cumulative_tier_writes
+            .iter()
+            .zip(current.iter())
+            .map(|(&cum, &cur)| cum + cur)
+            .collect()
+    }
+
     /// Paper-correct cache metrics for this environment.
     pub fn cache_metrics(&self) -> CacheMetrics {
         compute_cache_metrics(&self.tier_hit_counts_total(), self.not_found_reads)
@@ -679,6 +693,16 @@ impl IOBufferEnv {
             .zip(current_hits.iter())
         {
             *cum += hits;
+        }
+
+        // Accumulate per-tier write stats before buffer reset clears them
+        let current_writes = self.buffer.tier_write_counts();
+        for (cum, writes) in self
+            .cumulative_tier_writes
+            .iter_mut()
+            .zip(current_writes.iter())
+        {
+            *cum += writes;
         }
 
         // Reset trace
@@ -1405,6 +1429,40 @@ mod tests {
 
         assert_eq!(hits_before, hits_after);
         assert_eq!(nf_before, nf_after);
+    }
+
+    #[test]
+    fn test_cumulative_writes_survive_reset() {
+        // D4: cumulative per-tier write counters survive resets (like tier hits).
+        if let Some(mut env) = create_test_env() {
+            env.reset();
+
+            // Perform some write steps (write-record blobs force writes)
+            for i in 0..3 {
+                env.current_blob = Some(BlobData {
+                    offset_id: format!("cum_writes_blob_{}", i),
+                    offset_size: 100.0,
+                    io_op: "write".into(),
+                    ..Default::default()
+                });
+                let _ = env.step(crate::models::encode_action(0, 1)); // tier 0
+            }
+            let before = env.tier_write_counts_total();
+            assert!(
+                before.iter().sum::<u64>() >= 3,
+                "expected >=3 cumulative tier-0 writes, got {:?}",
+                before
+            );
+
+            env.reset();
+            let after = env.tier_write_counts_total();
+            assert_eq!(
+                before, after,
+                "cumulative write counts must survive reset"
+            );
+        } else {
+            eprintln!("Skipping test: config or trace files not found");
+        }
     }
 
     #[test]
