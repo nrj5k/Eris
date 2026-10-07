@@ -823,17 +823,12 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         metrics_cache.not_found_reads
     );
 
-    // Per-tier usage logging (R1 experiment: is there data in each tier?)
-    let tier_utilizations = vec_env.aggregate_tier_utilizations();
-    let tier_item_counts = vec_env.aggregate_tier_item_counts();
+    // Per-tier usage logging: cumulative writes only (post-reset util/items are misleading)
     let tier_write_counts = vec_env.aggregate_tier_write_counts();
-    for tier_idx in 0..tier_utilizations.len() {
+    for tier_idx in 0..tier_write_counts.len() {
         println!(
-            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
-            tier_idx,
-            tier_utilizations[tier_idx],
-            tier_item_counts[tier_idx],
-            tier_write_counts[tier_idx]
+            "[TIER-USAGE] Tier {}: writes={} (cumulative)",
+            tier_idx, tier_write_counts[tier_idx]
         );
     }
 
@@ -867,8 +862,6 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         "not_found_reads": metrics_cache.not_found_reads,
         "tier_hit_counts": metrics_cache.tier_hit_counts,
         "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
-        "tier_utilizations": tier_utilizations,
-        "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
@@ -1606,17 +1599,12 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         metrics_cache.not_found_reads
     );
 
-    // Per-tier usage logging (R1 experiment: is there data in each tier?)
-    let tier_utilizations = vec_env.aggregate_tier_utilizations();
-    let tier_item_counts = vec_env.aggregate_tier_item_counts();
+    // Per-tier usage logging: cumulative writes only (post-reset util/items are misleading)
     let tier_write_counts = vec_env.aggregate_tier_write_counts();
-    for tier_idx in 0..tier_utilizations.len() {
+    for tier_idx in 0..tier_write_counts.len() {
         println!(
-            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
-            tier_idx,
-            tier_utilizations[tier_idx],
-            tier_item_counts[tier_idx],
-            tier_write_counts[tier_idx]
+            "[TIER-USAGE] Tier {}: writes={} (cumulative)",
+            tier_idx, tier_write_counts[tier_idx]
         );
     }
 
@@ -1668,8 +1656,6 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         "not_found_reads": metrics_cache.not_found_reads,
         "tier_hit_counts": metrics_cache.tier_hit_counts,
         "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
-        "tier_utilizations": tier_utilizations,
-        "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
@@ -1899,17 +1885,12 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         metrics_cache.not_found_reads
     );
 
-    // Per-tier usage logging (R1 experiment: is there data in each tier?)
-    let tier_utilizations = vec_env.aggregate_tier_utilizations();
-    let tier_item_counts = vec_env.aggregate_tier_item_counts();
+    // Per-tier usage logging: cumulative writes only (post-reset util/items are misleading)
     let tier_write_counts = vec_env.aggregate_tier_write_counts();
-    for tier_idx in 0..tier_utilizations.len() {
+    for tier_idx in 0..tier_write_counts.len() {
         println!(
-            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
-            tier_idx,
-            tier_utilizations[tier_idx],
-            tier_item_counts[tier_idx],
-            tier_write_counts[tier_idx]
+            "[TIER-USAGE] Tier {}: writes={} (cumulative)",
+            tier_idx, tier_write_counts[tier_idx]
         );
     }
 
@@ -1958,8 +1939,6 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         "not_found_reads": metrics_cache.not_found_reads,
         "tier_hit_counts": metrics_cache.tier_hit_counts,
         "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
-        "tier_utilizations": tier_utilizations,
-        "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
@@ -2190,22 +2169,11 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         cache_info.cache_fraction
     );
 
-    let tier_utilizations = env.tier_utilizations();
-    let tier_item_counts = env
-        .tier_item_counts()
-        .iter()
-        .map(|&c| c as f64)
-        .collect::<Vec<_>>();
-    let tier_write_counts: Vec<u64> = (0..tier_utilizations.len())
-        .map(|t| env.tier_write_count_for(t))
-        .collect();
-    for tier_idx in 0..tier_utilizations.len() {
+    let tier_write_counts = env.tier_write_counts_total();
+    for tier_idx in 0..tier_write_counts.len() {
         println!(
-            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
-            tier_idx,
-            tier_utilizations[tier_idx],
-            tier_item_counts[tier_idx],
-            tier_write_counts[tier_idx]
+            "[TIER-USAGE] Tier {}: writes={} (cumulative)",
+            tier_idx, tier_write_counts[tier_idx]
         );
     }
 
@@ -2233,8 +2201,6 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         "not_found_reads": metrics_cache.not_found_reads,
         "tier_hit_counts": metrics_cache.tier_hit_counts,
         "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
-        "tier_utilizations": tier_utilizations,
-        "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
@@ -2410,22 +2376,11 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
         cache_info.cache_fraction
     );
 
-    let tier_utilizations = env.tier_utilizations();
-    let tier_item_counts = env
-        .tier_item_counts()
-        .iter()
-        .map(|&c| c as f64)
-        .collect::<Vec<_>>();
-    let tier_write_counts: Vec<u64> = (0..tier_utilizations.len())
-        .map(|t| env.tier_write_count_for(t))
-        .collect();
-    for tier_idx in 0..tier_utilizations.len() {
+    let tier_write_counts = env.tier_write_counts_total();
+    for tier_idx in 0..tier_write_counts.len() {
         println!(
-            "[TIER-USAGE] Tier {}: utilization={:.4}, items={:.1}, writes={}",
-            tier_idx,
-            tier_utilizations[tier_idx],
-            tier_item_counts[tier_idx],
-            tier_write_counts[tier_idx]
+            "[TIER-USAGE] Tier {}: writes={} (cumulative)",
+            tier_idx, tier_write_counts[tier_idx]
         );
     }
 
@@ -2453,8 +2408,6 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
         "not_found_reads": metrics_cache.not_found_reads,
         "tier_hit_counts": metrics_cache.tier_hit_counts,
         "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
-        "tier_utilizations": tier_utilizations,
-        "tier_item_counts": tier_item_counts,
         "tier_write_counts": tier_write_counts,
         "config": {
             "episodes": args.episodes,
