@@ -356,6 +356,10 @@ impl IOBufferEnv {
 
     /// Handle write operation to a specific tier.
     ///
+    /// Successful writes are reward-neutral (0.0). The value of a placement
+    /// arrives only through future read hits via γ. The -10000.0 hard
+    /// failure return (clamped to -1 upstream) remains for total write failure.
+    ///
     /// Attempts to write blob to the specified tier. If tier is full,
     /// evicts coldest blob from TARGET tier with cascading demotion.
     fn handle_write(&mut self, tier_idx: usize, blob_id: &str, size: f64) -> Result<f64> {
@@ -370,12 +374,7 @@ impl IOBufferEnv {
         // Fast path: try direct write
         if let Some(tier) = self.buffer.get_tier(tier_idx) {
             if tier.write(blob_id, size).is_ok() {
-                let latency = self.tier_configs[tier_idx].access_latency as f64;
-                return Ok(calculate_latency_reward(
-                    latency,
-                    self.noise_std,
-                    &mut self.random,
-                ));
+                return Ok(0.0);
             }
         }
 
@@ -412,12 +411,7 @@ impl IOBufferEnv {
                     // Retry original write
                     if let Some(tier) = self.buffer.get_tier(tier_idx) {
                         if tier.write(blob_id, size).is_ok() {
-                            let latency = self.tier_configs[tier_idx].access_latency as f64;
-                            return Ok(calculate_latency_reward(
-                                latency,
-                                self.noise_std,
-                                &mut self.random,
-                            ));
+                            return Ok(0.0);
                         }
                     }
                     // Still full - loop to evict another blob
@@ -430,12 +424,7 @@ impl IOBufferEnv {
         let last = self.buffer.num_tiers() - 1;
         if let Some(tape) = self.buffer.get_tier(last) {
             if tape.write(blob_id, size).is_ok() {
-                let latency = self.tier_configs[last].access_latency as f64;
-                return Ok(calculate_latency_reward(
-                    latency,
-                    self.noise_std,
-                    &mut self.random,
-                ));
+                return Ok(0.0);
             }
         }
 
@@ -1242,6 +1231,29 @@ mod tests {
                 !env.buffer.get_tier_ref(1).unwrap().contains("forced_read_blob"),
                 "read-record blob + write-bit action must NOT place the blob"
             );
+        } else {
+            eprintln!("Skipping test: config or trace files not found");
+        }
+    }
+
+    #[test]
+    fn test_write_reward_zero() {
+        // D2: successful writes are reward-neutral. Placement value arrives only
+        // via future read hits through gamma.
+        if let Some(mut env) = create_test_env() {
+            env.reset();
+
+            // Write-record blob -> a write happens regardless of action bit.
+            env.current_blob = Some(BlobData {
+                offset_id: "neutral_write_blob".to_string(),
+                offset_size: 100.0,
+                io_op: "write".into(),
+                ..Default::default()
+            });
+            let action = crate::models::encode_action(0, 1); // tier 0
+            let (_obs, reward, _done) = env.step(action);
+
+            assert_eq!(reward, 0.0, "successful write must return exactly 0.0, got {}", reward);
         } else {
             eprintln!("Skipping test: config or trace files not found");
         }
