@@ -940,8 +940,9 @@ mod tests {
 
     #[test]
     fn test_action_operation_mapping() {
-        // Test that op_type 0 = read and op_type 1 = write
-        // This is CRITICAL: op_type encoding must match our processing logic
+        // Test that op_type 0 = read and op_type 1 = write.
+        // The env now derives the actual operation from the trace record's io_op,
+        // so this op-bit mapping is only meaningful for encode/decode round trips.
         for tier_idx in 0..MAX_TIERS {
             // op_type 0 = read
             let read_action = crate::models::encode_action(tier_idx, 0);
