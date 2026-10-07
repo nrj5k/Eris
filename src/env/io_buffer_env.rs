@@ -1205,6 +1205,49 @@ mod tests {
     }
 
     #[test]
+    fn test_forced_op_write_from_trace() {
+        // Regression (write-farming era): the operation must come from the TRACE
+        // RECORD, not the action's op-bit. A write-record blob + READ-bit action
+        // must perform a WRITE (tier placement proves it), and a read-record blob
+        // + WRITE-bit action must NOT place the blob.
+        if let Some(mut env) = create_test_env() {
+            env.reset();
+
+            // Case 1: write-record blob issued with a READ-bit action (tier 0)
+            // -> env must WRITE it into tier 0.
+            env.current_blob = Some(BlobData {
+                offset_id: "forced_write_blob".to_string(),
+                offset_size: 100.0,
+                io_op: "write".into(),
+                ..Default::default()
+            });
+            let read_bit_action = crate::models::encode_action(0, 0); // tier 0, read bit
+            let _ = env.step(read_bit_action);
+            assert!(
+                env.buffer.get_tier_ref(0).unwrap().contains("forced_write_blob"),
+                "write-record blob + read-bit action must still perform the write"
+            );
+
+            // Case 2: read-record blob issued with a WRITE-bit action (tier 1)
+            // -> env must READ (all-tier lookup), never place into tier 1.
+            env.current_blob = Some(BlobData {
+                offset_id: "forced_read_blob".to_string(),
+                offset_size: 100.0,
+                io_op: "read".into(),
+                ..Default::default()
+            });
+            let write_bit_action = crate::models::encode_action(1, 1); // tier 1, write bit
+            let _ = env.step(write_bit_action);
+            assert!(
+                !env.buffer.get_tier_ref(1).unwrap().contains("forced_read_blob"),
+                "read-record blob + write-bit action must NOT place the blob"
+            );
+        } else {
+            eprintln!("Skipping test: config or trace files not found");
+        }
+    }
+
+    #[test]
     fn test_backend_read_returns_miss_penalty() {
         let mut env = match create_test_env() {
             Some(env) => env,
