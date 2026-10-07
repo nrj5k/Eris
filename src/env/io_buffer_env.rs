@@ -317,10 +317,13 @@ impl IOBufferEnv {
 
     /// Process the current blob with the given action.
     ///
+    /// The operation is derived from the current trace record (`blob.is_read()`);
+    /// the action contributes the tier index only.
+    ///
     /// # Returns
     /// Reward for the action (negative for latency penalties)
     fn process_action(&mut self, action: usize) -> Result<f64> {
-        let (tier_idx, op_type) = decode_action(action);
+        let tier_idx = decode_action(action).0; // op-bit is redundant: the operation comes from the trace record below
 
         // Extract blob data before mutating
         let blob = match self.current_blob.as_ref() {
@@ -339,10 +342,13 @@ impl IOBufferEnv {
             size,
         });
 
-        let reward = match op_type {
-            0 => self.handle_read(tier_idx, &blob_id, size)?, // Read (action encoding: op_type 0 = read)
-            1 => self.handle_write(tier_idx, &blob_id, size)?, // Write (action encoding: op_type 1 = write)
-            _ => unreachable!("Invalid op_type: {}", op_type),
+        // Operation comes from the CURRENT TRACE RECORD, not the action. The action
+        // encodes tier selection only. Both actions per tier (read/write bit) are
+        // therefore equivalent; policies across the board now follow the workload mix.
+        let reward = if blob.is_read() {
+            self.handle_read(tier_idx, &blob_id, size)?
+        } else {
+            self.handle_write(tier_idx, &blob_id, size)?
         };
 
         Ok(reward)
@@ -817,7 +823,7 @@ mod tests {
         if let Some(mut env) = create_test_env() {
             env.reset();
 
-            // Take a step with action 0 (tier 0, write)
+            // Take a step with action 0 (tier 0; operation comes from the trace record)
             let (obs, _reward, done) = env.step(0);
 
             assert_eq!(obs.len(), env.observation_dim());
@@ -1133,6 +1139,7 @@ mod tests {
         env.current_blob = Some(BlobData {
             offset_id: known_blob.to_string(),
             offset_size: known_size,
+            io_op: "write".into(),
             ..Default::default()
         });
         let _ = env.step(write_action);
@@ -1216,6 +1223,7 @@ mod tests {
         env.current_blob = Some(BlobData {
             offset_id: backend_blob.to_string(),
             offset_size: known_size,
+            io_op: "write".into(),
             ..Default::default()
         });
         let _ = env.step(write_action);
