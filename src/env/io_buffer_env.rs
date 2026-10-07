@@ -379,7 +379,7 @@ impl IOBufferEnv {
         let ok = self
             .buffer
             .get_tier(tier_idx)
-            .map_or(false, |t| t.write(blob_id, size).is_ok());
+            .is_some_and(|t| t.write(blob_id, size).is_ok());
         if ok {
             self.remove_from_other_tiers(blob_id, tier_idx);
             return Ok(0.0);
@@ -419,7 +419,7 @@ impl IOBufferEnv {
                     let ok = self
                         .buffer
                         .get_tier(tier_idx)
-                        .map_or(false, |t| t.write(blob_id, size).is_ok());
+                        .is_some_and(|t| t.write(blob_id, size).is_ok());
                     if ok {
                         self.remove_from_other_tiers(blob_id, tier_idx);
                         return Ok(0.0);
@@ -435,7 +435,7 @@ impl IOBufferEnv {
         let ok = self
             .buffer
             .get_tier(last)
-            .map_or(false, |t| t.write(blob_id, size).is_ok());
+            .is_some_and(|t| t.write(blob_id, size).is_ok());
         if ok {
             self.remove_from_other_tiers(blob_id, last);
             return Ok(0.0);
@@ -1261,7 +1261,10 @@ mod tests {
             let read_bit_action = crate::models::encode_action(0, 0); // tier 0, read bit
             let _ = env.step(read_bit_action);
             assert!(
-                env.buffer.get_tier_ref(0).unwrap().contains("forced_write_blob"),
+                env.buffer
+                    .get_tier_ref(0)
+                    .unwrap()
+                    .contains("forced_write_blob"),
                 "write-record blob + read-bit action must still perform the write"
             );
 
@@ -1276,7 +1279,10 @@ mod tests {
             let write_bit_action = crate::models::encode_action(1, 1); // tier 1, write bit
             let _ = env.step(write_bit_action);
             assert!(
-                !env.buffer.get_tier_ref(1).unwrap().contains("forced_read_blob"),
+                !env.buffer
+                    .get_tier_ref(1)
+                    .unwrap()
+                    .contains("forced_read_blob"),
                 "read-record blob + write-bit action must NOT place the blob"
             );
         } else {
@@ -1301,7 +1307,10 @@ mod tests {
             let tier0_action = crate::models::encode_action(0, 1);
             let _ = env.step(tier0_action);
             assert!(
-                env.buffer.get_tier_ref(0).unwrap().contains("single_copy_blob"),
+                env.buffer
+                    .get_tier_ref(0)
+                    .unwrap()
+                    .contains("single_copy_blob"),
                 "blob must be in tier 0 after first write"
             );
 
@@ -1315,11 +1324,17 @@ mod tests {
             let tier1_action = crate::models::encode_action(1, 1);
             let _ = env.step(tier1_action);
             assert!(
-                env.buffer.get_tier_ref(1).unwrap().contains("single_copy_blob"),
+                env.buffer
+                    .get_tier_ref(1)
+                    .unwrap()
+                    .contains("single_copy_blob"),
                 "blob must now be in tier 1"
             );
             assert!(
-                !env.buffer.get_tier_ref(0).unwrap().contains("single_copy_blob"),
+                !env.buffer
+                    .get_tier_ref(0)
+                    .unwrap()
+                    .contains("single_copy_blob"),
                 "single-copy invariant violated: tier 0 still holds the old copy"
             );
         } else {
@@ -1344,7 +1359,11 @@ mod tests {
             let action = crate::models::encode_action(0, 1); // tier 0
             let (_obs, reward, _done) = env.step(action);
 
-            assert_eq!(reward, 0.0, "successful write must return exactly 0.0, got {}", reward);
+            assert_eq!(
+                reward, 0.0,
+                "successful write must return exactly 0.0, got {}",
+                reward
+            );
         } else {
             eprintln!("Skipping test: config or trace files not found");
         }
@@ -1457,10 +1476,7 @@ mod tests {
 
             env.reset();
             let after = env.tier_write_counts_total();
-            assert_eq!(
-                before, after,
-                "cumulative write counts must survive reset"
-            );
+            assert_eq!(before, after, "cumulative write counts must survive reset");
         } else {
             eprintln!("Skipping test: config or trace files not found");
         }

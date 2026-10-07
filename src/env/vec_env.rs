@@ -259,7 +259,12 @@ impl VecEnv {
             .map(|e| e.tier_write_counts_total().len())
             .unwrap_or(0);
         (0..num_tiers)
-            .map(|t| self.envs.iter().map(|e| e.tier_write_counts_total()[t]).sum())
+            .map(|t| {
+                self.envs
+                    .iter()
+                    .map(|e| e.tier_write_counts_total()[t])
+                    .sum()
+            })
             .collect()
     }
 
