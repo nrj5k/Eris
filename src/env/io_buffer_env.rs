@@ -372,10 +372,13 @@ impl IOBufferEnv {
         }
 
         // Fast path: try direct write
-        if let Some(tier) = self.buffer.get_tier(tier_idx) {
-            if tier.write(blob_id, size).is_ok() {
-                return Ok(0.0);
-            }
+        let ok = self
+            .buffer
+            .get_tier(tier_idx)
+            .map_or(false, |t| t.write(blob_id, size).is_ok());
+        if ok {
+            self.remove_from_other_tiers(blob_id, tier_idx);
+            return Ok(0.0);
         }
 
         // Slow path: evict from TARGET tier with cascading demotion
@@ -409,10 +412,13 @@ impl IOBufferEnv {
                     }
 
                     // Retry original write
-                    if let Some(tier) = self.buffer.get_tier(tier_idx) {
-                        if tier.write(blob_id, size).is_ok() {
-                            return Ok(0.0);
-                        }
+                    let ok = self
+                        .buffer
+                        .get_tier(tier_idx)
+                        .map_or(false, |t| t.write(blob_id, size).is_ok());
+                    if ok {
+                        self.remove_from_other_tiers(blob_id, tier_idx);
+                        return Ok(0.0);
                     }
                     // Still full - loop to evict another blob
                 }
@@ -422,10 +428,13 @@ impl IOBufferEnv {
 
         // Fallback: write to last tier with penalty
         let last = self.buffer.num_tiers() - 1;
-        if let Some(tape) = self.buffer.get_tier(last) {
-            if tape.write(blob_id, size).is_ok() {
-                return Ok(0.0);
-            }
+        let ok = self
+            .buffer
+            .get_tier(last)
+            .map_or(false, |t| t.write(blob_id, size).is_ok());
+        if ok {
+            self.remove_from_other_tiers(blob_id, last);
+            return Ok(0.0);
         }
 
         Ok(-10000.0)
@@ -448,6 +457,20 @@ impl IOBufferEnv {
         }
 
         false // Could not place anywhere
+    }
+
+    /// Remove blob from all tiers except `except_tier` (single-copy invariant).
+    ///
+    /// Called AFTER a successful write so the blob lives in exactly one tier.
+    /// Removal only happens post-write-success — no data-loss window.
+    fn remove_from_other_tiers(&mut self, blob_id: &str, except_tier: usize) {
+        for i in 0..self.buffer.num_tiers() {
+            if i != except_tier {
+                if let Some(tier) = self.buffer.get_tier(i) {
+                    tier.remove(blob_id);
+                }
+            }
+        }
     }
 
     /// Handle read operation with smart cache lookup.
@@ -1230,6 +1253,49 @@ mod tests {
             assert!(
                 !env.buffer.get_tier_ref(1).unwrap().contains("forced_read_blob"),
                 "read-record blob + write-bit action must NOT place the blob"
+            );
+        } else {
+            eprintln!("Skipping test: config or trace files not found");
+        }
+    }
+
+    #[test]
+    fn test_single_copy_placement() {
+        // D3: single-copy invariant — after writing a blob to a new tier, the old
+        // tier must no longer contain it.
+        if let Some(mut env) = create_test_env() {
+            env.reset();
+
+            // Write-record blob -> write into tier 0
+            env.current_blob = Some(BlobData {
+                offset_id: "single_copy_blob".to_string(),
+                offset_size: 100.0,
+                io_op: "write".into(),
+                ..Default::default()
+            });
+            let tier0_action = crate::models::encode_action(0, 1);
+            let _ = env.step(tier0_action);
+            assert!(
+                env.buffer.get_tier_ref(0).unwrap().contains("single_copy_blob"),
+                "blob must be in tier 0 after first write"
+            );
+
+            // Same blob written to tier 1 -> tier 0 must no longer hold a copy
+            env.current_blob = Some(BlobData {
+                offset_id: "single_copy_blob".to_string(),
+                offset_size: 100.0,
+                io_op: "write".into(),
+                ..Default::default()
+            });
+            let tier1_action = crate::models::encode_action(1, 1);
+            let _ = env.step(tier1_action);
+            assert!(
+                env.buffer.get_tier_ref(1).unwrap().contains("single_copy_blob"),
+                "blob must now be in tier 1"
+            );
+            assert!(
+                !env.buffer.get_tier_ref(0).unwrap().contains("single_copy_blob"),
+                "single-copy invariant violated: tier 0 still holds the old copy"
             );
         } else {
             eprintln!("Skipping test: config or trace files not found");
