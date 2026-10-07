@@ -54,7 +54,7 @@ CACHE_FRACTION="${CACHE_FRACTION:-1.0}"
 TRACES=(
     "recorder-csv/NWChem-64_combined.csv"
     "recorder-csv/LAMMPS_combined.csv"
-    "recorder-csv/GTC_combined.csv"
+    # GTC excluded: dataset 27KB — sub-capacity at frac 0.25 (nothing fits any tier)
     "recorder-csv/Chombo_combined.csv"
     "recorder-csv/GAMESS_combined.csv"
     "recorder-csv/LBANN_combined.csv"
