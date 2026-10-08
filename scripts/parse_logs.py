@@ -349,6 +349,14 @@ def main() -> int:
         help="Output directory for JSONs and aggregates.",
     )
     parser.add_argument(
+        "--frac",
+        type=float,
+        default=None,
+        help="Only keep runs whose parsed cache_fraction matches this value "
+        "(e.g. 0.25). Files without a _frac suffix parse as cache_fraction=None "
+        "and are kept only when --frac is not given.",
+    )
+    parser.add_argument(
         "--include-hitrates",
         action="store_true",
         help="Include files with the 'hitrates' label.",
@@ -397,6 +405,15 @@ def main() -> int:
             if identity is None:
                 skipped_unparseable += 1
                 reason = "unparseable filename"
+                skipped_logs.append(
+                    {"file": f"{log_dir.name}/{log_path.name}", "reason": reason}
+                )
+                if args.verbose:
+                    print(f"SKIP {log_path}: {reason}", file=sys.stderr)
+                continue
+            if args.frac is not None and identity["cache_fraction"] != args.frac:
+                skipped_unparseable += 1
+                reason = f"frac filter ({identity['cache_fraction']} != {args.frac})"
                 skipped_logs.append(
                     {"file": f"{log_dir.name}/{log_path.name}", "reason": reason}
                 )
