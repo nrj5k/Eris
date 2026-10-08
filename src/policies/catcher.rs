@@ -819,11 +819,11 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
             let actor_q_values = self.critic.forward(batch.states.clone(), actor_actions);
             let actor_loss = -actor_q_values.mean();
 
-            let actor_loss_val = actor_loss
+            let actor_loss_val: f32 = actor_loss
                 .clone()
                 .into_data()
                 .convert::<f32>()
-                .as_slice()
+                .as_slice::<f32>()
                 .unwrap()[0];
 
             // Backward pass and optimize actor
@@ -835,7 +835,7 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
 
             actor_loss_val
         } else {
-            0.0
+            0.0f32
         };
 
         // Soft update target networks
@@ -1030,11 +1030,11 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
             let actor_q_values = self.critic.forward(batch.states.clone(), actor_actions);
             let actor_loss = -actor_q_values.mean();
 
-            let actor_loss_val = actor_loss
+            let actor_loss_val: f32 = actor_loss
                 .clone()
                 .into_data()
                 .convert::<f32>()
-                .as_slice()
+                .as_slice::<f32>()
                 .unwrap()[0];
 
             // Backward pass and optimize actor
@@ -1046,7 +1046,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 
             actor_loss_val
         } else {
-            0.0
+            0.0f32
         };
 
         // Soft update target networks
@@ -1766,5 +1766,50 @@ mod tests {
                 actions
             );
         }
+    }
+
+    #[test]
+    fn test_train_step_gpu_actor_path_no_type_panic() {
+        // Regression (v2.1 CUDA panic): actor_loss_val inferred f64 after the
+        // critic-MSE-only change -> as_slice::<f64> on F32 data -> TypeMismatch
+        // panic on the first actor update. Drive train_step_gpu directly with
+        // step_count = 0 (0 % 2 == 0 -> actor branch runs) and assert it returns
+        // a finite critic MSE.
+        use burnme_rly::buffer::Transition;
+
+        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
+        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+
+        // Build a small batch of padded/zero transitions with state_dim 128.
+        let transitions: Vec<Transition> = (0..4)
+            .map(|i| {
+                Transition::new(
+                    vec![0.0f32; 128],
+                    (i % 10) as usize,
+                    0.0f32,
+                    vec![0.0f32; 128],
+                    false,
+                )
+            })
+            .collect();
+        let batch = burnme_rly::buffer::TensorTransitionBatch::<TestBackend>::from_transitions(
+            &transitions,
+            128,
+            &device,
+        );
+
+        assert_eq!(policy.step_count, 0);
+
+        // First call hits the actor branch (step_count == 0 is a multiple of 2).
+        let loss = burnme_rly::traits::GpuTrainable::train_step_gpu(&mut policy, &batch,
+        );
+        assert!(loss.is_finite(), "train_step_gpu must return finite critic MSE, got {}", loss);
+        assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
+
+        // Second call exercises the eris trait site on the non-actor branch.
+        let loss2 = crate::training::GpuTrainable::train_step_gpu(&mut policy, &batch,
+        );
+        assert!(loss2.is_finite(), "eris train_step_gpu must return finite critic MSE, got {}", loss2);
+        assert!(loss2 >= 0.0, "critic MSE must be >= 0, got {}", loss2);
     }
 }
