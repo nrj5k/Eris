@@ -163,7 +163,7 @@ impl IOBufferEnv {
             crate::config_old::scale_tier_capacities(&config.tier, dataset_size, cache_fraction)?;
         let info = crate::config_old::CacheCapacityInfo::new(&scaled, dataset_size, cache_fraction);
         println!(
-            "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), tape=infinite",
+            "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes (cache tiers T0-T2, {:.1}% working set), tape=infinite",
             info.dataset_size_bytes, info.cache_capacity_bytes, info.working_set_fraction * 100.0
         );
         Ok((scaled, info))

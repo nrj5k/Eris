@@ -83,6 +83,7 @@ training-loss metric.
 - **Redundant op-bit.** The action space remains 10 (5 tiers × 2 ops), but the op-bit is
   redundant under forced-op semantics; policies may split Q-value mass across the two equivalent
   actions early in training.
+- **Working-set definition.** `working_set_fraction` = (T0+T1+T2 capacity) / dataset size — cache tiers only. HDD reads are misses per §2; with the fixed ladder the reported working set is now truthful. Prior collections used a config where backend HDD was inside the scaled set.
 
 ## 8. Commit map
 
@@ -99,3 +100,38 @@ training-loss metric.
 | D7: catcher train loss = critic MSE only; actor loss to debug log | e0acccc7 |
 | D5: exclude GTC from sweeps — sub-capacity at frac 0.25 | a521b1f8 |
 | Audit: sweep stale op/reward-semantics assertions and comments | 5f1b3673 |
+| D8: physical 10x tier capacity ladder (tiers.toml) | 1ddcb26f |
+| D8: cache_fraction scales/sums cache tiers T0-T2 only; HDD+tape fixed | 14ec0621 |
+| D8: cache-fraction test recompute (T0-T2 semantics) | b6b936f1 |
+
+## 9. Storage hierarchy and cache-fraction semantics (D8)
+
+The tier configuration is a physical 10x capacity ladder (latencies unchanged
+from the original config):
+
+| Tier | Capacity | Latency | Role |
+|---|---|---|---|
+| T0 Memory (RAM) | 4 MB | 0.01 ms | cache (HIT) |
+| T1 NVMe | 40 MB | 1 ms | cache (HIT) |
+| T2 SSD | 400 MB | 10 ms | cache (HIT) |
+| T3 HDD | 4 GB | 10,000 ms | backend, FIXED capacity (read = MISS) |
+| T4 Tape | ~1 TB | 1,000,000 ms | backend, fixed, effectively infinite |
+
+`--cache-fraction f` scales the CACHE tiers T0-T2 only (the same
+`NUM_CACHE_TIERS = 3` constant that defines HIT), so their sum equals
+`f x dataset_size` exactly. T3 (HDD) and T4 (tape) are fixed physical
+backend and are never scaled.
+
+Worked example (NWChem-64, dataset = 1,925,554,813 bytes, f = 0.25):
+target = 481,388,703.25 bytes; ladder base = 444,000,000; scale =
+1.0842088; scaled capacities T0 ~ 4,336,835 / T1 ~ 43,368,352 /
+T2 ~ 433,683,516 (proportions 0.9% / 9% / 90% of the cache budget);
+HDD remains 4 GB; tape remains ~1 TB.
+
+VOID NOTICE: all numbers collected before this section landed (the
+v2.1/v2.2 runs) were produced with the broken zigzag ladder and the
+T0-T3 scaled set, and are VOID. Re-collection is required.
+
+GTC exclusion (§5) remains valid under the new semantics: at f = 0.25
+the scaled T0 capacity for the 27 KB GTC dataset is ~61 bytes — still
+sub-capacity.
