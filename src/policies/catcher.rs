@@ -1801,15 +1801,21 @@ mod tests {
         assert_eq!(policy.step_count, 0);
 
         // First call hits the actor branch (step_count == 0 is a multiple of 2).
-        let loss = burnme_rly::traits::GpuTrainable::train_step_gpu(&mut policy, &batch,
+        let loss = burnme_rly::traits::GpuTrainable::train_step_gpu(&mut policy, &batch);
+        assert!(
+            loss.is_finite(),
+            "train_step_gpu must return finite critic MSE, got {}",
+            loss
         );
-        assert!(loss.is_finite(), "train_step_gpu must return finite critic MSE, got {}", loss);
         assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
 
         // Second call exercises the eris trait site on the non-actor branch.
-        let loss2 = crate::training::GpuTrainable::train_step_gpu(&mut policy, &batch,
+        let loss2 = crate::training::GpuTrainable::train_step_gpu(&mut policy, &batch);
+        assert!(
+            loss2.is_finite(),
+            "eris train_step_gpu must return finite critic MSE, got {}",
+            loss2
         );
-        assert!(loss2.is_finite(), "eris train_step_gpu must return finite critic MSE, got {}", loss2);
         assert!(loss2 >= 0.0, "critic MSE must be >= 0, got {}", loss2);
     }
 }
