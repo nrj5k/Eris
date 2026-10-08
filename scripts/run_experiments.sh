@@ -68,6 +68,23 @@ TRACES=(
 # All paper policies (metis-v2 0-episodes bug fixed: budget fix + fused rewrite)
 POLICIES=(${POLICIES:-"metis-v2 dqn catcher bandit"})
 
+# Normalize + validate: split on whitespace (defends against any quoting of
+# POLICIES), drop empties, and fail fast on unknown policy names (a bad value
+# previously reached --model after a 15-min build and killed the collection).
+read -ra POLICIES <<< "${POLICIES[*]}"
+VALID_POLICIES="metis metis-v2 cacheus catcher dqn bandit lru"
+for p in "${POLICIES[@]}"; do
+    if [[ ! " $VALID_POLICIES " == *" $p "* ]]; then
+        echo "ERROR: invalid policy '$p' in POLICIES. Valid: $VALID_POLICIES" >&2
+        echo "       Invoke as: POLICIES=\"catcher bandit\" ./scripts/run_experiments.sh seeds" >&2
+        exit 1
+    fi
+done
+if [[ ${#POLICIES[@]} -eq 0 ]]; then
+    echo "ERROR: POLICIES is empty after normalization" >&2
+    exit 1
+fi
+
 # Output directories
 RESULTS_DIR="results/experiments"
 LOG_DIR="logs/experiments"
@@ -101,7 +118,7 @@ run_train() {
     mkdir -p "$output_dir"
     
     cargo run --release --bin train_model --features $FEATURES -- \
-        --model "$policy" \
+        --model "$policy" --config config/tiers.toml \
         --episodes $EPISODES \
         --max-steps $MAX_STEPS \
         --batch-size $BATCH_SIZE \
