@@ -1,6 +1,7 @@
 use crate::error::{EnvError, Result};
 use serde::Deserialize;
 use std::path::Path;
+use crate::env::NUM_CACHE_TIERS;
 
 /// Configuration for a storage tier
 #[derive(Debug, Clone, Deserialize)]
@@ -90,7 +91,7 @@ impl Config {
 pub struct CacheCapacityInfo {
     /// Total dataset size in bytes (sum of unique blob sizes)
     pub dataset_size_bytes: f64,
-    /// Total cache capacity in bytes (tiers 0..N-2, tape excluded)
+    /// Total cache capacity in bytes (cache tiers T0-T2; HDD/tape are fixed backend, excluded)
     pub cache_capacity_bytes: f64,
     /// Actual working set fraction: cache_capacity / dataset_size
     pub working_set_fraction: f64,
@@ -129,25 +130,24 @@ pub fn validate_cache_fraction(fraction: f64) -> Result<()> {
     Ok(())
 }
 
-/// Total cache capacity: sum of capacities of tiers 0..N-2 (last tier/tape excluded).
-/// Returns 0.0 if there is 1 or fewer tiers.
+/// Total cache capacity: sum of cache tiers 0..NUM_CACHE_TIERS-1 (HDD and
+/// tape are fixed backend, excluded). Sums what exists when fewer than
+/// NUM_CACHE_TIERS tiers are configured (empty -> 0.0).
 pub fn total_cache_capacity(tiers: &[TierConfig]) -> f64 {
-    if tiers.len() <= 1 {
-        return 0.0;
-    }
-    tiers[..tiers.len() - 1].iter().map(|t| t.capacity).sum()
+    let n = NUM_CACHE_TIERS.min(tiers.len());
+    tiers[..n].iter().map(|t| t.capacity).sum()
 }
 
-/// Scale tier capacities so that tiers 0..N-2 sum to `cache_fraction * dataset_size`.
+/// Scale tier capacities so that cache tiers T0-T2 sum to `cache_fraction * dataset_size`.
 ///
 /// Rules (locked, do not change):
 /// 1. fraction == 1.0 → passthrough clone, NO validation error, no dataset requirement
 /// 2. Otherwise validate fraction (0.0, 1.0]
 /// 3. dataset_size <= 0.0 (with fraction != 1.0) → Err
 /// 4. tiers.len() <= 1 → passthrough clone
-/// 5. base = total_cache_capacity(tiers); base <= 0.0 → Err
+/// 5. base = total_cache_capacity(tiers) = T0-T2 sum; base <= 0.0 → Err
 /// 6. scale = dataset_size * fraction / base
-/// 7. Clone all tiers; multiply capacity by scale for indices 0..len-1; last tier UNCHANGED
+/// 7. Clone all tiers; multiply capacity by scale for indices 0..NUM_CACHE_TIERS (cache tiers); T3 (HDD) and T4 (tape) UNCHANGED (fixed backend)
 pub fn scale_tier_capacities(
     tiers: &[TierConfig],
     dataset_size: f64,
@@ -177,18 +177,18 @@ pub fn scale_tier_capacities(
     let base = total_cache_capacity(tiers);
     if base <= 0.0 {
         return Err(EnvError::ConfigError {
-            message: "cannot scale: sum of cache tier (0..N-2) capacities is 0".to_string(),
+            message: "cannot scale: sum of cache tier (T0-T2) capacities is 0".to_string(),
         });
     }
 
     let scale = dataset_size * cache_fraction / base;
 
     let mut scaled = tiers.to_vec();
-    let cache_tier_count = scaled.len().saturating_sub(1);
+    let cache_tier_count = NUM_CACHE_TIERS.min(scaled.len());
     for tier in &mut scaled[..cache_tier_count] {
         tier.capacity *= scale;
     }
-    // Last tier (tape) intentionally left unchanged
+    // T3 (HDD) and T4 (tape) intentionally left unchanged (fixed backend)
 
     Ok(scaled)
 }
