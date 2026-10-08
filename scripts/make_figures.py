@@ -237,7 +237,7 @@ def plot_tier(ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, An
     ax.legend(
         handles=handles,
         loc="lower center",
-        bbox_to_anchor=(0.5, -0.22),
+        bbox_to_anchor=(0.5, -0.28),
         ncol=legend_cfg["tier_ncol"],
         frameon=legend_cfg["frameon"],
         fontsize=cfg["sizes"]["legend"],

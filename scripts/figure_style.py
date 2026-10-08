@@ -74,7 +74,7 @@ CONFIG: Dict[str, Any] = {
         "noise_loc": "lower right",
         "noise_ncol": 2,
         "tier_loc": "outside lower center",
-        "tier_ncol": 6,
+        "tier_ncol": 3,
     },
     "xtick_rotation": 20,
     "combined": {"enabled": True, "wspace": 0.30},
