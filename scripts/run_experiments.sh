@@ -63,9 +63,10 @@ TRACES=(
     "recorder-csv/pF3D_combined.csv"
 )
 
-# Policies to test
+# Policies to test (env-overridable for targeted re-runs, e.g.:
+#   POLICIES="catcher bandit" ./scripts/run_experiments.sh seeds
 # All paper policies (metis-v2 0-episodes bug fixed: budget fix + fused rewrite)
-POLICIES=("metis-v2" "dqn" "catcher" "bandit")
+POLICIES=(${POLICIES:-"metis-v2 dqn catcher bandit"})
 
 # Output directories
 RESULTS_DIR="results/experiments"
