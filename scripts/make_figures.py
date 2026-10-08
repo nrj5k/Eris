@@ -46,7 +46,7 @@ def _save_figure(fig: matplotlib.figure.Figure, base_name: str, cfg: Dict[str, A
     return paths
 
 
-def plot_main(ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, Any]) -> None:
+def plot_main(fig: matplotlib.figure.Figure, ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, Any]) -> None:
     """Bar chart with 95% CI error bars and jittered raw-value scatter."""
     series = block["series"]
     policy_colors = cfg["policy_colors"]
@@ -129,7 +129,7 @@ def plot_main(ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, An
         )
 
 
-def plot_noise(ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, Any]) -> None:
+def plot_noise(fig: matplotlib.figure.Figure, ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, Any]) -> None:
     """Multi-line plot of hit rate versus reward-noise sigma."""
     series = block["series"]
     x_values = block["x_values"]
@@ -178,7 +178,7 @@ def plot_noise(ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, A
         )
 
 
-def plot_tier(ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, Any]) -> None:
+def plot_tier(fig: matplotlib.figure.Figure, ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, Any]) -> None:
     """Stacked bar chart of per-tier hit shares with a miss remainder."""
     series = block["series"]
     tiers = block["tiers"]
@@ -234,17 +234,18 @@ def plot_tier(ax: matplotlib.axes.Axes, block: Dict[str, Any], cfg: Dict[str, An
 
     handles, labels = ax.get_legend_handles_labels()
     legend_cfg = cfg["legend"]
-    ax.legend(
+    # Figure-level legend: constrained_layout reserves space for it below the
+    # axes automatically (loc="outside ..."), so it can never overlap the
+    # y-axis regardless of label widths — no manual offsets.
+    fig.legend(
         handles=handles,
-        loc="lower center",
-        bbox_to_anchor=(0.5, -0.28),
+        loc="outside lower center",
         ncol=legend_cfg["tier_ncol"],
         frameon=legend_cfg["frameon"],
         fontsize=cfg["sizes"]["legend"],
         handlelength=1.0,
         columnspacing=0.9,
         handletextpad=0.4,
-        borderaxespad=0.0,
     )
 
     if cfg["grid"]["on"] and cfg["grid"]["axis"] in ("y", "both"):
@@ -264,9 +265,9 @@ def plot_combined(
 ) -> None:
     """Render the 1×3 combined figure using the three single-panel plotters."""
     ax_main, ax_noise, ax_tier = axes
-    plot_main(ax_main, blocks["main_results"], cfg)
-    plot_noise(ax_noise, blocks["noise_robustness"], cfg)
-    plot_tier(ax_tier, blocks["per_tier_hits"], cfg)
+    plot_main(fig, ax_main, blocks["main_results"], cfg)
+    plot_noise(fig, ax_noise, blocks["noise_robustness"], cfg)
+    plot_tier(fig, ax_tier, blocks["per_tier_hits"], cfg)
 
     panel_size = cfg["sizes"]["panel_label"]
     for ax, label in zip(axes, ("(a)", "(b)", "(c)")):
@@ -290,7 +291,7 @@ def _build_single_figure(
 ) -> Tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]:
     """Create a single-panel figure and return (fig, ax)."""
     fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
-    plot_fn(ax, block, cfg)
+    plot_fn(fig, ax, block, cfg)
     return fig, ax
 
 

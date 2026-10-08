@@ -34,8 +34,8 @@ CONFIG: Dict[str, Any] = {
     "figures": {
         "main": [3.5, 2.4],
         "noise": [3.5, 2.2],
-        "tier": [3.5, 2.9],
-        "combined": [7.16, 2.6],
+        "tier": [3.5, 2.6],
+        "combined": [7.16, 2.3],
     },
     "output": {
         "dir": "results/figures",
