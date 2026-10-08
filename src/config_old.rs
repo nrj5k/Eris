@@ -213,20 +213,25 @@ mod cache_fraction_tests {
 
     #[test]
     fn test_scale_exact_values() {
-        // From the plan: tiers [100, 10, 1000, 50, 999999999999], dataset 2000, fraction 0.5
-        // base = 100+10+1000+50 = 1160, target = 2000*0.5 = 1000, scale = 1000/1160
+        // tiers [100, 10, 1000, 50, 999999999999], dataset 2000, fraction 0.5
+        // base = T0+T1+T2 = 100+10+1000 = 1110 (T3's 50 EXCLUDED: HDD is backend)
+        // target = 2000*0.5 = 1000, scale = 1000/1110 = 100/111 = 0.900900900...
+        // T0 = 100 * 100/111  = 10000/111  = 90.090090...
+        // T1 = 10  * 100/111  = 1000/111   = 9.009009...
+        // T2 = 1000* 100/111  = 100000/111 = 900.900900...
         let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999_999_999_999.0]);
         let scaled = scale_tier_capacities(&tiers, 2000.0, 0.5).unwrap();
 
-        assert!((scaled[0].capacity - 86.206_896_6).abs() < 1e-3);
-        assert!((scaled[1].capacity - 8.620_689_66).abs() < 1e-3);
-        assert!((scaled[2].capacity - 862.068_966).abs() < 1e-3);
-        assert!((scaled[3].capacity - 43.103_448_3).abs() < 1e-3);
+        assert!((scaled[0].capacity - 90.090_090).abs() < 1e-3);
+        assert!((scaled[1].capacity - 9.009_009).abs() < 1e-3);
+        assert!((scaled[2].capacity - 900.900_901).abs() < 1e-3);
+        // HDD exactly unchanged — backend is never scaled
+        assert_eq!(scaled[3].capacity, 50.0);
         // Tape exactly unchanged
         assert_eq!(scaled[4].capacity, 999_999_999_999.0);
 
-        // Scaled tiers 0..3 sum to target (fraction * dataset)
-        let sum: f64 = scaled[..4].iter().map(|t| t.capacity).sum();
+        // Scaled cache tiers T0..T2 sum to target (fraction * dataset)
+        let sum: f64 = scaled[..3].iter().map(|t| t.capacity).sum();
         assert!((sum - 1000.0).abs() < 1e-6);
     }
 
@@ -271,6 +276,9 @@ mod cache_fraction_tests {
         // All cache tiers zero capacity, fraction != 1.0 → Err (division guard)
         let tiers = make_tiers(&[0.0, 0.0, 0.0, 0.0, 999.0]);
         assert!(scale_tier_capacities(&tiers, 2000.0, 0.5).is_err());
+        // T3's capacity must NOT rescue base: HDD is excluded from the scaled set
+        let tiers = make_tiers(&[0.0, 0.0, 0.0, 50.0, 999.0]);
+        assert!(scale_tier_capacities(&tiers, 2000.0, 0.5).is_err());
     }
 
     #[test]
@@ -284,10 +292,16 @@ mod cache_fraction_tests {
     #[test]
     fn test_total_cache_capacity() {
         let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999.0]);
-        assert_eq!(total_cache_capacity(&tiers), 1160.0);
-        // Single tier → 0.0
+        // 100+10+1000; T3=50 excluded (HDD is backend)
+        assert_eq!(total_cache_capacity(&tiers), 1110.0);
+        // Fewer than NUM_CACHE_TIERS tiers: sum what exists
         let single = make_tiers(&[42.0]);
-        assert_eq!(total_cache_capacity(&single), 0.0);
+        assert_eq!(total_cache_capacity(&single), 42.0);
+        let two = make_tiers(&[10.0, 20.0]);
+        assert_eq!(total_cache_capacity(&two), 30.0);
+        // 4th tier (HDD-sized) excluded even when present
+        let four = make_tiers(&[10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(total_cache_capacity(&four), 60.0);
     }
 
     #[test]
@@ -295,8 +309,10 @@ mod cache_fraction_tests {
         let tiers = make_tiers(&[100.0, 10.0, 1000.0, 50.0, 999.0]);
         let info = CacheCapacityInfo::new(&tiers, 2000.0, 0.5);
         assert_eq!(info.dataset_size_bytes, 2000.0);
-        assert_eq!(info.cache_capacity_bytes, 1160.0);
-        assert!((info.working_set_fraction - 0.58).abs() < 1e-9);
+        // T0-T2 only: 100+10+1000 = 1110 (T3's 50 excluded)
+        assert_eq!(info.cache_capacity_bytes, 1110.0);
+        // 1110/2000 = 0.555
+        assert!((info.working_set_fraction - 0.555).abs() < 1e-9);
         assert_eq!(info.cache_fraction, 0.5);
         assert_eq!(info.tier_capacities.len(), 5);
     }
