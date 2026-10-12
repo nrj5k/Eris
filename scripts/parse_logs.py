@@ -27,7 +27,17 @@ KNOWN_POLICIES = {"metis-v2", "dqn", "catcher", "bandit", "lru", "metis"}
 
 # Two-sided 95% t-distribution critical values for small samples (df = n-1).
 # For df >= 10 the normal approximation z=1.96 is adequate.
-_T_975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
+_T_975 = {
+    1: 12.706,
+    2: 4.303,
+    3: 3.182,
+    4: 2.776,
+    5: 2.571,
+    6: 2.447,
+    7: 2.365,
+    8: 2.306,
+    9: 2.262,
+}
 
 
 def _t_ci_multiplier(n: int) -> float:
@@ -149,6 +159,7 @@ COORDINATOR_LOSS_RE = re.compile(
 )
 ELAPSED_RE = re.compile(r"Elapsed time: ([0-9.eE+-]+)s")
 THROUGHPUT_RE = re.compile(r"Throughput: ([0-9.eE+-]+) steps/sec")
+TRAIN_METHOD_RE = re.compile(r"\[TRAIN-METHOD\] (coordinator|light-loop)")
 
 
 def safe_float(value: Any) -> float | None:
@@ -288,6 +299,11 @@ def parse_log_file(path: Path, source_dir: Path) -> dict[str, Any]:
     if avg_reward is None and coord_reward is not None:
         avg_reward = coord_reward
 
+    # Training method (era marker; None for pre-R6 logs that lack the line).
+    training_method: str | None = None
+    for match in TRAIN_METHOD_RE.finditer(text):
+        training_method = match.group(1)
+
     result: dict[str, Any] = {
         "policy": identity["policy"],
         "trace": identity["trace"],
@@ -296,6 +312,7 @@ def parse_log_file(path: Path, source_dir: Path) -> dict[str, Any]:
         "cache_fraction": cache_fraction,
         "label": identity["label"],
         "source_log": f"{source_dir.name}/{path.name}",
+        "training_method": training_method,
         "total_reads": total_reads,
         "cache_hit_rate": cache_hit_rate,
         "per_tier_hit_shares": per_tier_hit_shares,
@@ -479,6 +496,33 @@ def main() -> int:
 
     unique_runs = [run for (_, _, run) in best.values()]
 
+    # Era-mixing guard: warn when the same identity has runs from different
+    # training methods (e.g. old-bandit light-loop vs new-bandit coordinator).
+    method_mismatches = []
+    methods_by_identity: dict[tuple[str, str, int, float, float | None], set[str]] = {}
+    for _, _, run in parsed_files:
+        identity_key = _identity_key(run)
+        method = run.get("training_method")
+        if method is not None:
+            methods_by_identity.setdefault(identity_key, set()).add(method)
+    for identity_key, methods in methods_by_identity.items():
+        if len(methods) > 1:
+            mismatch_info = {
+                "identity": str(identity_key),
+                "methods": sorted(methods),
+                "runs": [
+                    r.get("source_log", "?")
+                    for _, _, r in parsed_files
+                    if _identity_key(r) == identity_key
+                ],
+            }
+            method_mismatches.append(mismatch_info)
+            print(
+                f"WARNING: era mixing detected for {identity_key}: "
+                f"training methods {sorted(methods)} — check collection directories",
+                file=sys.stderr,
+            )
+
     # Write per-run JSONs.
     for run in unique_runs:
         json_path = out_dir / _json_filename(run)
@@ -494,6 +538,9 @@ def main() -> int:
             "unparseable": skipped_unparseable,
         },
         "runs": unique_runs,
+        "provenance": {
+            "training_method_mismatches": method_mismatches,
+        },
     }
 
     # Table 1: seeds (label=seed, noise=0.0) grouped by (policy, trace)
