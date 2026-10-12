@@ -220,6 +220,7 @@ use super::policy::{Action, CachePolicy, OnlinePolicy, PolicyType, State, Transi
 use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
+use crate::training::HybridRingBuffer;
 use burn::optim::{AdamConfig, GradientsParams, Optimizer};
 use burn::tensor::backend::AutodiffBackend;
 use burn::tensor::{Tensor, TensorData};
@@ -239,6 +240,12 @@ pub struct BanditPolicyConfig {
     pub learning_rate: f64,
     /// Number of tiers for action mapping
     pub num_tiers: usize,
+    /// Replay buffer capacity for coordinator-path training
+    pub buffer_capacity: usize,
+    /// Training batch size
+    pub batch_size: usize,
+    /// Warmup batch size (before full training)
+    pub warmup_batch_size: usize,
 }
 
 impl BanditPolicyConfig {
@@ -254,7 +261,23 @@ impl BanditPolicyConfig {
             exploration,
             learning_rate,
             num_tiers,
+            buffer_capacity: 100_000,
+            batch_size: 2048,
+            warmup_batch_size: 256,
         }
+    }
+
+    pub fn with_buffer_capacity(mut self, capacity: usize) -> Self {
+        self.buffer_capacity = capacity;
+        self
+    }
+    pub fn with_batch_size(mut self, size: usize) -> Self {
+        self.batch_size = size;
+        self
+    }
+    pub fn with_warmup_batch_size(mut self, size: usize) -> Self {
+        self.warmup_batch_size = size;
+        self
     }
 }
 
@@ -307,6 +330,14 @@ pub struct BanditPolicy<B: AutodiffBackend> {
     learning_rate: f64,
     /// Optimizer configuration
     optimizer_config: AdamConfig,
+    /// Replay buffer for coordinator-path training (GPU transitions)
+    pub gpu_buffer: HybridRingBuffer<B>,
+    /// Training step count (coordinator path)
+    pub step_count: usize,
+    /// Current exploration rate (coordinator path)
+    pub epsilon: f32,
+    /// Warmup phase complete flag (coordinator path)
+    pub warmup_complete: bool,
 }
 
 impl<B: AutodiffBackend> BanditPolicy<B> {
@@ -329,6 +360,9 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
         // Initialize optimizer configuration
         let optimizer_config = AdamConfig::new();
 
+        let gpu_buffer =
+            HybridRingBuffer::<B>::new(config.buffer_capacity, config.bandit_config.input_dim);
+
         Self {
             bandit,
             explorer,
@@ -336,6 +370,10 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
             device: device.clone(),
             learning_rate: config.learning_rate,
             optimizer_config,
+            gpu_buffer,
+            step_count: 0,
+            epsilon: 1.0,
+            warmup_complete: false,
         }
     }
 
@@ -782,5 +820,16 @@ mod tests {
                 _ => panic!("Expected discrete action"),
             }
         }
+    }
+
+    #[test]
+    fn test_gpu_fields_initialized() {
+        // GPU-path fields exist with correct defaults after construction
+        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
+        let policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        assert_eq!(policy.step_count, 0);
+        assert_eq!(policy.epsilon, 1.0);
+        assert!(!policy.warmup_complete);
+        assert_eq!(policy.gpu_buffer.len(), 0);
     }
 }
