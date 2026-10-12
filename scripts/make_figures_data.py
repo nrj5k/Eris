@@ -124,8 +124,28 @@ def _find_run(
     return None
 
 
+def _enforce_cache_fraction(runs: List[Dict[str, Any]], context: str) -> None:
+    """Fail loudly if any selected run has a cache_fraction that doesn't match
+    the paper's configured value. The meta block asserts CACHE_FRACTION -- this
+    enforces it. Catches the case where parse_logs.py was run without --frac
+    and void-era (frac=None) or wrong-frac runs leaked into aggregates.json."""
+    offenders = [
+        r for r in runs
+        if r.get("cache_fraction") != CACHE_FRACTION
+    ]
+    if offenders:
+        details = "\n".join(
+            f"  cache_fraction={r.get('cache_fraction')!r}  {r.get('source_log', r.get('policy', '?'))}"
+            for r in offenders
+        )
+        print(f"ERROR: {context}: {len(offenders)} run(s) have cache_fraction != {CACHE_FRACTION}.\n"
+              f"Re-run parse_logs.py with --frac {CACHE_FRACTION}.\n{details}", file=sys.stderr)
+        sys.exit(1)
+
+
 def _build_main_results(runs: List[Dict[str, Any]], warnings: List[str]) -> Dict[str, Any]:
     """Build the main_results figure block."""
+    _enforce_cache_fraction(runs, "main_results")
     series: List[Dict[str, Any]] = []
     for order, internal in enumerate(POLICY_ORDER):
         display = POLICY_DISPLAY[internal]
@@ -220,6 +240,7 @@ def _build_main_results(runs: List[Dict[str, Any]], warnings: List[str]) -> Dict
 
 def _build_noise_robustness(runs: List[Dict[str, Any]], warnings: List[str]) -> Dict[str, Any]:
     """Build the noise_robustness figure block."""
+    _enforce_cache_fraction(runs, "noise_robustness")
     series: List[Dict[str, Any]] = []
     for order, internal in enumerate(POLICY_ORDER):
         display = POLICY_DISPLAY[internal]
@@ -281,6 +302,7 @@ def _build_noise_robustness(runs: List[Dict[str, Any]], warnings: List[str]) -> 
 
 def _build_per_tier_hits(runs: List[Dict[str, Any]], warnings: List[str]) -> Dict[str, Any]:
     """Build the per_tier_hits figure block."""
+    _enforce_cache_fraction(runs, "per_tier_hits")
     series: List[Dict[str, Any]] = []
     for order, internal in enumerate(POLICY_ORDER):
         display = POLICY_DISPLAY[internal]
@@ -327,6 +349,7 @@ def _build_per_tier_hits(runs: List[Dict[str, Any]], warnings: List[str]) -> Dic
 
 def _build_traces(runs: List[Dict[str, Any]], warnings: List[str]) -> Dict[str, Any]:
     """Build the traces figure block."""
+    _enforce_cache_fraction(runs, "traces")
     # Collect the dedup winner set for each policy/trace.
     trace_values: Dict[str, Dict[str, List[float]]] = {p: {} for p in POLICY_ORDER}
     for r in runs:
