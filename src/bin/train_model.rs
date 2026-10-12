@@ -699,6 +699,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Batch size: {}", args.batch_size);
     println!("Learning rate: {}", args.learning_rate);
     println!("Parallel environments: {}", args.num_envs);
+    println!("[TRAIN-METHOD] coordinator");
 
     // Create vectorized environment
     let trace_path = &args.trace_file;
@@ -844,6 +845,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     // Write structured JSON results for experiment analysis
     let results_json = serde_json::json!({
         "policy": "metis-v2",
+        "training_method": "coordinator",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -1464,6 +1466,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Batch size: {}", args.batch_size);
     println!("Learning rate: {}", args.learning_rate);
     println!("Parallel environments: {}", args.num_envs);
+    println!("[TRAIN-METHOD] coordinator");
 
     // Validate num_envs
     if args.num_envs == 0 {
@@ -1638,6 +1641,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     // Write structured JSON results for experiment analysis
     let results_json = serde_json::json!({
         "policy": "catcher",
+        "training_method": "coordinator",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -1720,6 +1724,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Learning rate: {}", args.learning_rate);
     println!("Parallel environments: {}", args.num_envs);
     println!("Exploration: {:?}", exploration);
+    println!("[TRAIN-METHOD] coordinator");
 
     // Validate num_envs
     if args.num_envs == 0 {
@@ -1921,6 +1926,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     // Write structured JSON results for experiment analysis
     let results_json = serde_json::json!({
         "policy": "dqn",
+        "training_method": "coordinator",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2005,6 +2011,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Episodes: {}", args.episodes);
     println!("Learning rate: {}", args.learning_rate);
     println!("Exploration: {:?}", exploration);
+    println!("[TRAIN-METHOD] light-loop");
 
     // Create environment
     let trace_path = &args.trace_file;
@@ -2188,6 +2195,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         .unwrap_or("trace");
     let results_json = serde_json::json!({
         "policy": "bandit",
+        "training_method": "light-loop",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2254,6 +2262,7 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
     println!("Episodes: {}", args.episodes);
     println!("Max steps: {}", args.max_steps);
     println!("Cache fraction: {}", args.cache_fraction);
+    println!("[TRAIN-METHOD] light-loop");
 
     // Create environment
     let trace_path = &args.trace_file;
@@ -2395,6 +2404,7 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
         .unwrap_or("trace");
     let results_json = serde_json::json!({
         "policy": "tiered-lru",
+        "training_method": "light-loop",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
