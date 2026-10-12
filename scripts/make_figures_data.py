@@ -47,6 +47,22 @@ SEEDS = [42, 123, 456, 789, 1024]
 NOISE_LEVELS = [0.0, 0.05, 0.1, 0.2, 0.5]
 TIER_LABELS = ["T0 (RAM)", "T1 (NVMe)", "T2 (SSD)", "T3 (HDD)", "T4 (PFS)"]
 NUM_CACHE_TIERS = 3
+
+# Two-sided 95% t-distribution critical values for small samples (df = n-1).
+# For df >= 10 the normal approximation z=1.96 is adequate.
+_T_975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
+
+
+def _t_ci_multiplier(n: int) -> float:
+    """Return the 95% CI multiplier for a sample of size n (df = n-1)."""
+    df = n - 1
+    if df < 1:
+        return 0.0  # n=1: single observation, std=0, CI is 0 by definition
+    if df >= 10:
+        return 1.96
+    return _T_975[df]
+
+
 DISCLOSURES = [
     "Cache-tier hit rewards span ~1e-5 of the reward range; per-tier placement learns via capacity/eviction dynamics over multiple steps.",
     "Noise levels 0.0-0.50 are latency noise (ms) against a 1e6 ms normalizer; measured placement invariance is by construction (MetisV2/Bandit placements bit-identical across all levels).",
@@ -75,7 +91,7 @@ def _mean_std_ci(values: List[float]) -> Tuple[Optional[float], Optional[float],
     if n == 1:
         return mean, 0.0, 0.0, 1
     std = statistics.stdev(values)
-    ci95 = 1.96 * std / math.sqrt(n)
+    ci95 = _t_ci_multiplier(n) * std / math.sqrt(n)
     return mean, std, ci95, n
 
 
@@ -195,7 +211,7 @@ def _build_main_results(runs: List[Dict[str, Any]], warnings: List[str]) -> Dict
         )
     return {
         "kind": "bar_with_error_bars",
-        "caption": "Cache hit rate by policy on NWChem-64 (cache_fraction=0.25), 5 seeds: mean with 95% CI (1.96*std/sqrt(n))",
+        "caption": "Cache hit rate by policy on NWChem-64 (cache_fraction=0.25), 5 seeds: mean with 95% CI (t(df=n-1)·std/√n; t for df<10, else z=1.96)",
         "xlabel": "Policy",
         "ylabel": "Cache hit rate (T0-T2)",
         "series": series,

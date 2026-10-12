@@ -25,6 +25,20 @@ LABEL_PRIORITY = {
 KNOWN_LABELS = {"seed", "noise", "hitrates", "multitrace", "baseline_lru"}
 KNOWN_POLICIES = {"metis-v2", "dqn", "catcher", "bandit", "lru", "metis"}
 
+# Two-sided 95% t-distribution critical values for small samples (df = n-1).
+# For df >= 10 the normal approximation z=1.96 is adequate.
+_T_975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
+
+
+def _t_ci_multiplier(n: int) -> float:
+    """Return the 95% CI multiplier for a sample of size n (df = n-1)."""
+    df = n - 1
+    if df < 1:
+        return 0.0  # n=1: single observation, std=0, CI is 0 by definition
+    if df >= 10:
+        return 1.96
+    return _T_975[df]
+
 
 def _split_right_suffix(stem: str, marker: str, pattern: str) -> tuple[str, Any] | None:
     """Return (remaining, value) if stem ends with marker<value> matching pattern."""
@@ -320,11 +334,11 @@ def _identity_key(run: dict[str, Any]) -> tuple[str, str, int, float, float | No
 
 
 def _mean_std(values: list[float]) -> tuple[float, float, float]:
-    """Return (mean, sample std, 95% CI half-width using normal approx)."""
+    """Return (mean, sample std, 95% CI half-width)."""
     n = len(values)
     mean = statistics.mean(values)
     std = statistics.stdev(values) if n > 1 else 0.0
-    ci = 1.96 * std / math.sqrt(n) if n > 0 else 0.0
+    ci = _t_ci_multiplier(n) * std / math.sqrt(n) if n > 0 else 0.0
     return mean, std, ci
 
 
@@ -624,7 +638,7 @@ def main() -> int:
     md_lines.append("## Table 1: Seed variation (noise=0.0)\n\n")
     md_lines.append(
         "Rows are grouped by policy and trace. Values are mean ± sample std (n) and "
-        "95% CI half-width = 1.96·std/√n (normal approx.).\n\n"
+        "95% CI half-width = t(0.975, df=n-1)·std/√n (t for df<10, else z=1.96).\n\n"
     )
     md_lines.append(
         "| Policy | Trace | n | Hit Rate | Hit Rate 95% CI | Avg Reward | Avg Reward 95% CI |\n"
