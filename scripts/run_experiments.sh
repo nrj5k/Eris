@@ -47,7 +47,7 @@ SEEDS=(42 123 456 789 1024)
 NOISE_LEVELS=(0.0 0.05 0.10 0.20 0.50)
 
 # Cache fraction: cache capacity as fraction of dataset size (1.0 = no scaling)
-# Tiers 0..N-2 are scaled so their total = fraction x dataset size; tape untouched.
+# Cache tiers T0..T2 are scaled so their total = fraction x dataset size; HDD/tape are fixed backend.
 CACHE_FRACTION="${CACHE_FRACTION:-1.0}"
 
 # Traces for multi-trace experiments

@@ -179,7 +179,7 @@ struct Args {
     noise_std: f64,
 
     /// Cache capacity as a fraction of dataset size (0.0 < f <= 1.0).
-    /// Scales tiers 0..N-2 so their total equals fraction * dataset_size; tape untouched.
+    /// Scales cache tiers T0..T2 so their total equals fraction * dataset_size; HDD and tape are fixed backend, never scaled
     /// Default 1.0 = no scaling (backward compatible).
     #[arg(long, default_value = "1.0", value_parser = validate_cache_fraction)]
     cache_fraction: f64,
@@ -703,6 +703,10 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     // Create vectorized environment
     let trace_path = &args.trace_file;
     let config_path = &args.config;
+
+    if args.num_envs == 0 {
+        return Err("num_envs must be greater than 0".to_string());
+    }
 
     println!("Creating {} parallel environments...", args.num_envs);
     let mut vec_env = VecEnv::new(
