@@ -220,10 +220,12 @@ use super::policy::{Action, CachePolicy, OnlinePolicy, PolicyType, State, Transi
 use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
+use crate::training::BatchedActionSelector;
 use crate::training::HybridRingBuffer;
+use burn::module::AutodiffModule;
 use burn::optim::{AdamConfig, GradientsParams, Optimizer};
 use burn::tensor::backend::AutodiffBackend;
-use burn::tensor::{Tensor, TensorData};
+use burn::tensor::{Distribution, Int, Tensor, TensorData};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fs;
@@ -601,10 +603,84 @@ impl<B: AutodiffBackend> OnlinePolicy for BanditPolicy<B> {
     }
 }
 
+// ============================================================================
+// BatchedActionSelector Implementation for BanditPolicy
+// ============================================================================
+
+impl<B: AutodiffBackend> BatchedActionSelector<B> for BanditPolicy<B> {
+    fn select_actions_batched(
+        &self,
+        observations: &[Vec<f64>],
+        device: &B::Device,
+        action_dim: usize,
+        epsilon: f32,
+    ) -> Vec<usize> {
+        let batch_size = observations.len();
+        if batch_size == 0 {
+            return Vec::new();
+        }
+
+        // Convert observations to tensor
+        let obs_data: Vec<f32> = observations
+            .iter()
+            .flat_map(|obs| obs.iter().map(|&x| x as f32))
+            .collect();
+        let state_dim = observations[0].len();
+        let states: Tensor<B, 2> =
+            Tensor::from_data(TensorData::new(obs_data, [batch_size, state_dim]), device);
+
+        // Inference on the inner (non-autodiff) backend: no graph construction.
+        let inner_model = self.bandit.valid();
+        let inner_states = states.inner();
+        let (_features, importance_inner) = inner_model.forward(inner_states);
+        let importance = Tensor::<B, 2>::from_inner(importance_inner);
+
+        // Extract importance values to CPU
+        let importance_vals: Vec<f32> = importance
+            .into_data()
+            .convert::<f32>()
+            .to_vec::<f32>()
+            .expect("Failed to convert importance scores");
+
+        // Greedy: importance -> tier -> action = tier * 2 (canonical even action)
+        let greedy_actions: Vec<i64> = importance_vals
+            .iter()
+            .map(|&imp| self.importance_to_tier(imp) as i64 * 2)
+            .collect();
+        let greedy_actions: Tensor<B, 1, Int> = Tensor::from_data(
+            TensorData::new(greedy_actions, [batch_size]).convert::<i64>(),
+            device,
+        );
+
+        // Epsilon-greedy per-environment
+        let random_vals =
+            Tensor::<B, 1>::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
+
+        let random_actions_float = Tensor::<B, 1>::random(
+            [batch_size],
+            Distribution::Uniform(0.0, action_dim as f64),
+            device,
+        );
+        let random_actions: Tensor<B, 1, Int> = random_actions_float.int();
+
+        let explore_mask = random_vals.lower_elem(epsilon as f64);
+        let explore_int: Tensor<B, 1, Int> = explore_mask.int();
+
+        // Select actions: where explore_int == 0, use greedy; else use random
+        let selected = random_actions.mask_where(explore_int.equal_elem(0), greedy_actions);
+
+        // Convert to Vec<usize>
+        let actions_data = selected.into_data().convert::<i64>();
+        let actions_slice: &[i64] = actions_data.as_slice().unwrap();
+        actions_slice.iter().map(|&x| x as usize).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Activation;
+    use crate::training::BatchedActionSelector;
     use burn::backend::{Autodiff, NdArray};
     use burn::tensor::backend::Backend;
 
@@ -831,5 +907,45 @@ mod tests {
         assert_eq!(policy.epsilon, 1.0);
         assert!(!policy.warmup_complete);
         assert_eq!(policy.gpu_buffer.len(), 0);
+    }
+
+    #[test]
+    fn test_batched_select_sigma_zero_all_even() {
+        let device = Default::default();
+        let policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        let action_dim = policy.action_dim();
+        let observations: Vec<Vec<f64>> = (0..32).map(|_| vec![0.5; 15]).collect();
+
+        let actions = policy.select_actions_batched(&observations, &device, action_dim, 0.0);
+
+        assert_eq!(actions.len(), 32);
+        for &action in &actions {
+            assert!(action < action_dim, "action {} out of range", action);
+            assert_eq!(
+                action % 2,
+                0,
+                "greedy action {} must be even (tier*2)",
+                action
+            );
+        }
+    }
+
+    #[test]
+    fn test_batched_select_explores() {
+        let device = Default::default();
+        let policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        let action_dim = policy.action_dim();
+        let observations: Vec<Vec<f64>> = (0..100).map(|_| vec![0.5; 15]).collect();
+
+        let actions = policy.select_actions_batched(&observations, &device, action_dim, 1.0);
+
+        assert_eq!(actions.len(), 100);
+        assert!(
+            actions.iter().any(|&a| a % 2 == 1),
+            "expected at least one odd action when exploring"
+        );
+        for &action in &actions {
+            assert!(action < action_dim, "action {} out of range", action);
+        }
     }
 }
