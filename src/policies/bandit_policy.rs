@@ -221,9 +221,10 @@ use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
 use crate::training::{BatchedActionSelector, HybridRingBuffer, TensorTransitionBatch};
-use burn::module::AutodiffModule;
+use burn::module::{AutodiffModule, Module};
 use burn::optim::adaptor::OptimizerAdaptor;
 use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
+use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
 use burn::tensor::backend::AutodiffBackend;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
 use serde::{Deserialize, Serialize};
@@ -507,6 +508,157 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
     }
 }
 
+// ============================================================================
+// burnme_rly::traits::GpuTrainable Implementation
+// ============================================================================
+
+impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>>
+    for BanditPolicy<B>
+{
+    fn buffer_mut(&mut self) -> &mut HybridRingBuffer<B> {
+        &mut self.gpu_buffer
+    }
+
+    fn buffer(&self) -> &HybridRingBuffer<B> {
+        &self.gpu_buffer
+    }
+
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+        self.train_step_gpu_impl(batch)
+    }
+
+    fn train_step_gpu_native(
+        &mut self,
+        _steps_since_last_train: usize,
+        device: &B::Device,
+    ) -> Option<f32> {
+        use burnme_rly::traits::GpuTrainableExt;
+
+        let batch_size = self.effective_batch_size();
+        let batch = self.gpu_buffer.sample_batch(batch_size, device)?;
+        let loss = self.train_step_gpu(&batch);
+        self.increment_step_count();
+        Some(loss)
+    }
+
+    fn is_warmup_complete(&self) -> bool {
+        self.warmup_complete
+    }
+
+    fn set_warmup_complete(&mut self, complete: bool) {
+        self.warmup_complete = complete;
+    }
+
+    fn step_count(&self) -> usize {
+        self.step_count
+    }
+
+    fn increment_step_count(&mut self) {
+        self.step_count += 1;
+    }
+
+    fn epsilon(&self) -> f32 {
+        self.epsilon
+    }
+
+    fn decay_exploration(&mut self) {
+        self.decay_epsilon();
+    }
+
+    fn target_update_freq(&self) -> usize {
+        // The bandit has no target network (single head, contextual bandit),
+        // so the coordinator will never call update_target_network.
+        usize::MAX
+    }
+
+    fn update_target_network(&mut self) {
+        // No-op: the bandit has a single network head and no target network.
+    }
+
+    fn batch_size(&self) -> usize {
+        self.config.batch_size
+    }
+
+    fn warmup_batch_size(&self) -> usize {
+        self.config.warmup_batch_size
+    }
+
+    fn device(&self) -> &B::Device {
+        &self.device
+    }
+
+    fn state_dim(&self) -> usize {
+        self.config.bandit_config.input_dim
+    }
+
+    fn buffer_len(&self) -> usize {
+        self.gpu_buffer.len()
+    }
+
+    fn learning_rate(&self) -> f32 {
+        self.learning_rate as f32
+    }
+
+    fn gamma(&self) -> f32 {
+        // The bandit is a ONE-STEP learner; it does not bootstrap from next states.
+        0.0
+    }
+
+    fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let checkpoint_dir = std::path::Path::new(path);
+        std::fs::create_dir_all(checkpoint_dir)?;
+
+        // Save model weights
+        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+        let model_path = checkpoint_dir.join("model.mpk");
+        self.bandit.clone().save_file(&model_path, &recorder)?;
+
+        // Save scalar training state
+        let metadata = serde_json::json!({
+            "policy": "bandit",
+            "step_count": self.step_count,
+            "epsilon": self.epsilon,
+        });
+        let meta_path = checkpoint_dir.join("metadata.json");
+        std::fs::write(&meta_path, serde_json::to_string_pretty(&metadata)?)?;
+
+        Ok(())
+    }
+
+    fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let checkpoint_dir = std::path::Path::new(path);
+
+        // Load model weights
+        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+        let model_path = checkpoint_dir.join("model.mpk");
+        self.bandit = self
+            .bandit
+            .clone()
+            .load_file(&model_path, &recorder, &self.device)?;
+
+        // Restore scalar training state if metadata exists.
+        // Optimizer internal state is intentionally not serialized; a training step
+        // will rebuild first/second moment estimates from scratch.
+        let meta_path = checkpoint_dir.join("metadata.json");
+        if meta_path.exists() {
+            let metadata: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
+            if let Some(step) = metadata.get("step_count").and_then(|v| v.as_u64()) {
+                self.step_count = step as usize;
+            }
+            if let Some(eps) = metadata.get("epsilon").and_then(|v| v.as_f64()) {
+                self.epsilon = eps as f32;
+            }
+        }
+
+        log::warn!(
+            "BanditPolicy load_checkpoint: optimizer state is not serialized; the persistent Adam optimizer will be re-initialized and first/second moment estimates will rebuild from scratch on the next training step."
+        );
+
+        Ok(())
+    }
+}
+
 impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
     fn select_action(&self, state: &State) -> Action {
         // Convert state to tensor
@@ -745,6 +897,7 @@ impl<B: AutodiffBackend> BatchedActionSelector<B> for BanditPolicy<B> {
 mod tests {
     use super::*;
     use crate::model::Activation;
+    use crate::policies::policy::OnlinePolicy;
     use crate::training::BatchedActionSelector;
     use burn::backend::ndarray::NdArrayDevice;
     use burn::backend::{Autodiff, NdArray};
@@ -781,7 +934,7 @@ mod tests {
         let policy = BanditPolicy::<TestBackend>::new(config, &device);
 
         assert_eq!(policy.action_dim(), 10); // 5 tiers * 2 operations
-        assert_eq!(policy.learning_rate(), 0.001);
+        assert_eq!(OnlinePolicy::learning_rate(&policy), 0.001);
     }
 
     #[test]
@@ -876,13 +1029,13 @@ mod tests {
         let device = Default::default();
         let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
 
-        assert_eq!(policy.learning_rate(), 0.001);
+        assert_eq!(OnlinePolicy::learning_rate(&policy), 0.001);
 
         policy.set_learning_rate(0.01);
-        assert_eq!(policy.learning_rate(), 0.01);
+        assert_eq!(OnlinePolicy::learning_rate(&policy), 0.01);
 
         policy.set_learning_rate(0.0001);
-        assert_eq!(policy.learning_rate(), 0.0001);
+        assert_eq!(OnlinePolicy::learning_rate(&policy), 0.0001);
     }
 
     #[test]

@@ -2107,7 +2107,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
 
         // Decay learning rate
         if episode % 100 == 0 {
-            let new_lr = policy.learning_rate() * 0.95;
+            let new_lr = OnlinePolicy::learning_rate(&policy) * 0.95;
             policy.set_learning_rate(new_lr);
         }
 
@@ -2121,7 +2121,7 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
                 episode_reward,
                 step,
                 avg_reward,
-                policy.learning_rate()
+                OnlinePolicy::learning_rate(&policy)
             );
         }
 
@@ -2150,7 +2150,10 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Model: Bandit");
     println!("Total episodes: {}", args.episodes);
     println!("Average reward: {:.2}", avg_reward);
-    println!("Final learning rate: {:.4}", policy.learning_rate());
+    println!(
+        "Final learning rate: {:.4}",
+        OnlinePolicy::learning_rate(&policy)
+    );
 
     // Paper-correct cache metrics + usage for the baseline (single env)
     let metrics_cache = env.cache_metrics();
