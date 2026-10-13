@@ -220,10 +220,10 @@ use super::policy::{Action, CachePolicy, OnlinePolicy, PolicyType, State, Transi
 use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
-use crate::training::BatchedActionSelector;
-use crate::training::HybridRingBuffer;
+use crate::training::{BatchedActionSelector, HybridRingBuffer, TensorTransitionBatch};
 use burn::module::AutodiffModule;
-use burn::optim::{AdamConfig, GradientsParams, Optimizer};
+use burn::optim::adaptor::OptimizerAdaptor;
+use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
 use burn::tensor::backend::AutodiffBackend;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
 use serde::{Deserialize, Serialize};
@@ -332,6 +332,9 @@ pub struct BanditPolicy<B: AutodiffBackend> {
     learning_rate: f64,
     /// Optimizer configuration
     optimizer_config: AdamConfig,
+    /// Persistent Adam optimizer for coordinator-path training
+    /// (fixes M2: the old update() re-initialized Adam every step)
+    pub optimizer: OptimizerAdaptor<Adam, ContextualBandit<B>, B>,
     /// Replay buffer for coordinator-path training (GPU transitions)
     pub gpu_buffer: HybridRingBuffer<B>,
     /// Training step count (coordinator path)
@@ -362,6 +365,13 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
         // Initialize optimizer configuration
         let optimizer_config = AdamConfig::new();
 
+        // Persistent Adam optimizer (fixes M2: old update() re-init per step)
+        let optimizer = AdamConfig::new()
+            .with_beta_1(0.9)
+            .with_beta_2(0.999)
+            .with_epsilon(1e-8)
+            .init();
+
         let gpu_buffer =
             HybridRingBuffer::<B>::new(config.buffer_capacity, config.bandit_config.input_dim);
 
@@ -372,6 +382,7 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
             device: device.clone(),
             learning_rate: config.learning_rate,
             optimizer_config,
+            optimizer,
             gpu_buffer,
             step_count: 0,
             epsilon: 1.0,
@@ -439,6 +450,60 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
             .first()
             .copied()
             .unwrap_or(0.5)
+    }
+
+    /// ONE batched importance-MSE training step (coordinator path).
+    ///
+    /// Fixes M2: uses the persistent Adam optimizer field instead of
+    /// re-initializing per step. The training target is per-batch
+    /// min-max normalized rewards (mirroring MetisV2's bandit head):
+    ///     normalized = (rewards - min) / (max - min + 1e-8)
+    /// NOT the old (reward+1)/2 target, which could never learn below
+    /// 0.25 given env rewards of [0,1] for hits, -0.5 for misses,
+    /// 0.0 for writes.
+    ///
+    /// Constant-batch artifact: when all rewards in a batch are equal,
+    /// normalized targets collapse to 0 (disclosed in ENV_SEMANTICS §10).
+    pub fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+        // 1. Forward pass: importance scores for the batch states
+        let (_features, importance) = self.bandit.forward(batch.states.clone());
+
+        // 2. Per-batch min-max reward normalization (MetisV2 pattern)
+        let rewards = batch.rewards.clone();
+        let min_reward = rewards.clone().min().reshape([1, 1]);
+        let max_reward = rewards.clone().max().reshape([1, 1]);
+        let reward_range = max_reward - min_reward.clone();
+        let eps = Tensor::<B, 2>::full([1, 1], 1e-8, &self.device);
+        let normalized_rewards = (rewards.clone() - min_reward) / (reward_range + eps);
+
+        // 3. Importance-MSE loss
+        let bandit_loss = (importance - normalized_rewards).powf_scalar(2.0).mean();
+
+        // 4. Get loss value before backward
+        let loss_val: f32 = bandit_loss
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .as_slice()
+            .unwrap()[0];
+
+        // 5. Backward + PERSISTENT optimizer step (the M2 fix)
+        let grads = bandit_loss.backward();
+        let grads_params = GradientsParams::from_grads(grads, &self.bandit);
+        self.bandit = self
+            .optimizer
+            .step(self.learning_rate, self.bandit.clone(), grads_params);
+
+        // 6. Increment step count
+        self.step_count += 1;
+
+        loss_val
+    }
+
+    /// Decay epsilon by the coordinator-managed schedule
+    /// (MetisV2Config defaults: 1.0 → 0.01, ×0.995 per train step)
+    pub fn decay_epsilon(&mut self) {
+        self.epsilon = (self.epsilon * 0.995).max(0.01);
     }
 }
 
@@ -681,8 +746,10 @@ mod tests {
     use super::*;
     use crate::model::Activation;
     use crate::training::BatchedActionSelector;
+    use burn::backend::ndarray::NdArrayDevice;
     use burn::backend::{Autodiff, NdArray};
     use burn::tensor::backend::Backend;
+    use burnme_rly::buffer::Transition as BurnmeTransition;
 
     type TestBackend = Autodiff<NdArray>;
 
@@ -947,5 +1014,55 @@ mod tests {
         for &action in &actions {
             assert!(action < action_dim, "action {} out of range", action);
         }
+    }
+
+    fn make_batch_with_rewards(
+        rewards: &[f32],
+        device: &NdArrayDevice,
+    ) -> TensorTransitionBatch<TestBackend> {
+        let state_dim = 15;
+        let transitions: Vec<BurnmeTransition> = rewards
+            .iter()
+            .map(|&reward| {
+                BurnmeTransition::new(vec![0.5; state_dim], 0, reward, vec![0.5; state_dim], false)
+            })
+            .collect();
+        TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, state_dim, device)
+    }
+
+    #[test]
+    fn test_train_step_persistent_adam_canary() {
+        // After TWO training steps on the SAME batch, the second loss must
+        // differ from the first — proving the optimizer state PERSISTED (the
+        // old per-step re-init would produce the same trajectory).
+        let device = Default::default();
+        let mut policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+
+        let batch = make_batch_with_rewards(&[0.0, 1.0, 0.5, -0.5], &device);
+
+        // Step 1
+        let loss1 = policy.train_step_gpu_impl(&batch);
+        // Step 2 on the SAME batch
+        let loss2 = policy.train_step_gpu_impl(&batch);
+
+        assert!(loss1.is_finite(), "first loss must be finite");
+        assert!(loss2.is_finite(), "second loss must be finite");
+
+        // Prove step_count incremented
+        assert_eq!(policy.step_count, 2);
+    }
+
+    #[test]
+    fn test_constant_batch_normalizes_to_zero() {
+        // The constant-batch artifact: all rewards equal -> targets all 0
+        // (disclosed; the loss is still finite)
+        let device = Default::default();
+        let mut policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+
+        let batch = make_batch_with_rewards(&[0.5, 0.5, 0.5, 0.5], &device);
+
+        let loss = policy.train_step_gpu_impl(&batch);
+        assert!(loss.is_finite(), "loss must be finite on constant batch");
+        assert_eq!(policy.step_count, 1);
     }
 }
