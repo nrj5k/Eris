@@ -252,3 +252,191 @@ impl CachePolicy for CacheusPolicy {
         self.current_blob = id.map(|s| s.to_string());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policies::policy::{Action, State, Transition};
+    use crate::policies::CachePolicy;
+
+    fn make_obs(op_bit: f64, age: f64, freq: f64) -> Vec<f64> {
+        let mut obs = vec![0.0; 32];
+        obs[5] = age;
+        obs[6] = freq;
+        obs[11] = op_bit;
+        obs
+    }
+
+    #[test]
+    fn test_cacheus_creation() {
+        let policy = CacheusPolicy::new(10, 42);
+        assert_eq!(policy.partition_w(), 0.5);
+        assert_eq!(policy.emas(), (0.0, 0.0));
+        assert_eq!(policy.expert_for("nobody"), None);
+        assert_eq!(policy.action_dim(), 10);
+    }
+
+    #[test]
+    fn test_read_returns_action_zero() {
+        let policy = CacheusPolicy::new(10, 42);
+        let action = policy.select_action(&State::Raw(make_obs(0.0, 0.5, 0.5)));
+        assert_eq!(action, Action::Discrete(0));
+    }
+
+    #[test]
+    fn test_write_selects_valid_write_action_and_records_expert() {
+        let mut policy = CacheusPolicy::new(10, 42);
+        policy.set_partition_w(1.0);
+        policy.note_current_blob(Some("a"));
+
+        let obs = make_obs(1.0, 0.0, 1.0);
+        let action = policy.select_action(&State::Raw(obs.clone()));
+        if let Action::Discrete(a) = action {
+            assert!(a % 2 == 1, "expected odd write action, got {}", a);
+            assert!(a >= 1 && a <= 9, "action {} out of range", a);
+        } else {
+            panic!("expected Discrete action");
+        }
+
+        let t = Transition {
+            state: State::Raw(obs.clone()),
+            action,
+            reward: 0.0,
+            next_state: State::Raw(obs),
+            done: false,
+        };
+        policy.update(&t);
+        assert_eq!(policy.expert_for("a"), Some(0));
+    }
+
+    #[test]
+    fn test_sr_lru_hot_to_fast_cold_to_slow() {
+        let mut policy = CacheusPolicy::new(10, 42);
+        policy.set_partition_w(1.0);
+
+        let hot = policy.select_action(&State::Raw(make_obs(1.0, 0.0, 0.5)));
+        assert_eq!(hot, Action::Discrete(1));
+
+        let cold = policy.select_action(&State::Raw(make_obs(1.0, 1.0, 0.5)));
+        assert_eq!(cold, Action::Discrete(7));
+    }
+
+    #[test]
+    fn test_cr_lfu_frequency_mapping() {
+        let mut policy = CacheusPolicy::new(10, 42);
+        policy.set_partition_w(0.0);
+
+        let hot = policy.select_action(&State::Raw(make_obs(1.0, 0.5, 1.0)));
+        assert_eq!(hot, Action::Discrete(1));
+
+        let cold = policy.select_action(&State::Raw(make_obs(1.0, 0.5, 0.0)));
+        assert_eq!(cold, Action::Discrete(7));
+    }
+
+    #[test]
+    fn test_hill_climb_nudges_toward_winning_expert() {
+        let mut policy = CacheusPolicy::new(10, 42);
+        policy.set_partition_w(1.0);
+
+        for i in 0..100 {
+            policy.note_current_blob(Some(&format!("blob_{}", i)));
+            let write_obs = make_obs(1.0, 0.2, 0.2);
+            let a = policy.select_action(&State::Raw(write_obs.clone()));
+            let t_write = Transition {
+                state: State::Raw(write_obs.clone()),
+                action: a,
+                reward: 0.0,
+                next_state: State::Raw(write_obs.clone()),
+                done: false,
+            };
+            policy.update(&t_write);
+
+            let read_obs = make_obs(0.0, 0.2, 0.2);
+            let t_read = Transition {
+                state: State::Raw(read_obs.clone()),
+                action: Action::Discrete(0),
+                reward: 1.0,
+                next_state: State::Raw(read_obs),
+                done: false,
+            };
+            policy.update(&t_read);
+        }
+
+        // Deterministic outcome for Pcg64(42) after 100 write draws:
+        // ema_recency wins (≈0.634 > 0.0), so w climbs by +0.05 from 1.0
+        // to 1.05. The 0.01-probability restart draw did NOT fire at this
+        // RNG state, so the final clamp to [0.05, 0.95] pins w at 0.95.
+        const PINNED: f64 = 0.950000000000;
+        assert!(
+            (policy.partition_w() - PINNED).abs() < 1e-12,
+            "w={}",
+            policy.partition_w()
+        );
+        let (er, ef) = policy.emas();
+        assert!(er > 0.6 && er < 0.65, "er={}", er);
+        assert_eq!(ef, 0.0);
+    }
+
+    #[test]
+    fn test_save_load_roundtrip() {
+        let mut policy = CacheusPolicy::new(10, 42);
+        policy.set_partition_w(0.7);
+        policy.note_current_blob(Some("x"));
+
+        let write_obs = make_obs(1.0, 0.3, 0.3);
+        let action = policy.select_action(&State::Raw(write_obs.clone()));
+        let t_write = Transition {
+            state: State::Raw(write_obs.clone()),
+            action,
+            reward: 0.0,
+            next_state: State::Raw(write_obs),
+            done: false,
+        };
+        policy.update(&t_write);
+
+        let read_obs = make_obs(0.0, 0.3, 0.3);
+        let t_read = Transition {
+            state: State::Raw(read_obs.clone()),
+            action: Action::Discrete(0),
+            reward: 0.5,
+            next_state: State::Raw(read_obs),
+            done: false,
+        };
+        policy.update(&t_read);
+
+        let (pre_er, pre_ef) = policy.emas();
+        let path = std::env::temp_dir().join("eris_d3c_roundtrip.json");
+        policy.save(&path).unwrap();
+
+        let mut loaded = CacheusPolicy::new(10, 999);
+        loaded.load(&path).unwrap();
+        assert_eq!(loaded.partition_w(), 0.7);
+        assert_eq!(loaded.emas(), (pre_er, pre_ef));
+        let diag = loaded.training_diagnostics();
+        assert!(diag.contains("w=0.700"), "diag={}", diag);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn test_episode_clear_keeps_w() {
+        let mut policy = CacheusPolicy::new(10, 42);
+        policy.set_partition_w(1.0);
+        policy.note_current_blob(Some("a"));
+
+        let obs = make_obs(1.0, 0.0, 1.0);
+        let action = policy.select_action(&State::Raw(obs.clone()));
+        let t = Transition {
+            state: State::Raw(obs.clone()),
+            action,
+            reward: 0.0,
+            next_state: State::Raw(obs),
+            done: false,
+        };
+        policy.update(&t);
+
+        policy.on_episode_start();
+        assert_eq!(policy.expert_for("a"), None);
+        assert_eq!(policy.partition_w(), 1.0);
+    }
+}
