@@ -9,6 +9,7 @@ pub mod exploration;
 pub mod lru_baseline;
 pub mod metis;
 pub mod policy;
+pub mod rlcm;
 pub mod td_loss;
 pub mod tensor_utils;
 
@@ -23,6 +24,7 @@ pub use exploration::{
 pub use lru_baseline::TieredLruPolicy;
 pub use metis::MetisPolicy;
 pub use policy::*;
+pub use rlcm::RlcmPolicy;
 
 // Re-export PolicyType variants for convenience
 pub use policy::PolicyType;
