@@ -31,6 +31,9 @@ pub enum PolicyType {
     Catcher,
     Bandit,
     Dqn,
+
+    /// RLCM: tabular Q-learning tier-placement light-loop baseline
+    Rlcm,
 }
 
 /// Transition for policy updates
@@ -62,6 +65,27 @@ pub trait CachePolicy {
 
     /// Get number of actions (for discrete policies)
     fn action_dim(&self) -> usize;
+
+    /// Light-loop side channel: identity of the trace blob about to be
+    /// processed this step (None if unavailable). Default: no-op.
+    fn note_current_blob(&mut self, _id: Option<&str>) {}
+
+    /// Light-loop per-episode bookkeeping hook (called at every
+    /// env.reset() by the light loop). Default: no-op.
+    fn on_episode_start(&mut self) {}
+
+    /// Light-loop proactive-eviction threshold handed to
+    /// IOBufferEnv::set_evict_below_score each step by the light loop.
+    /// Default: None (legacy eviction only).
+    fn eviction_threshold(&self) -> Option<f32> {
+        None
+    }
+
+    /// Extra per-policy fields appended to light-loop progress prints.
+    /// Default: empty string.
+    fn training_diagnostics(&self) -> String {
+        String::new()
+    }
 }
 
 /// Marker trait for online learning policies (no replay buffer)
@@ -83,4 +107,49 @@ pub trait ReplayPolicy: CachePolicy {
 
     /// Update target network (if applicable)
     fn update_target(&mut self);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cache_policy_default_hooks() {
+        // A minimal CachePolicy impl to verify the default side-channel methods
+        // are no-ops and the trait remains object-safe.
+        struct Dummy;
+        impl CachePolicy for Dummy {
+            fn select_action(&self, _state: &State) -> Action {
+                Action::Discrete(0)
+            }
+
+            fn update(&mut self, _transition: &Transition) -> f32 {
+                0.0
+            }
+
+            fn save(&self, _path: &Path) -> Result<(), Box<dyn Error>> {
+                Ok(())
+            }
+
+            fn load(&mut self, _path: &Path) -> Result<(), Box<dyn Error>> {
+                Ok(())
+            }
+
+            fn policy_type(&self) -> PolicyType {
+                PolicyType::Rlcm
+            }
+
+            fn action_dim(&self) -> usize {
+                1
+            }
+        }
+
+        let mut d = Dummy;
+        let dynref: &mut dyn CachePolicy = &mut d;
+        dynref.note_current_blob(Some("blob-1"));
+        dynref.on_episode_start();
+        assert_eq!(dynref.eviction_threshold(), None);
+        assert_eq!(dynref.training_diagnostics(), "");
+        assert!(PolicyType::Rlcm != PolicyType::Cacheus);
+    }
 }
