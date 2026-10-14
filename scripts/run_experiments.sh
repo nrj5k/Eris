@@ -66,13 +66,15 @@ TRACES=(
 # Policies to test (env-overridable for targeted re-runs, e.g.:
 #   POLICIES="catcher bandit" ./scripts/run_experiments.sh seeds
 # All paper policies (metis-v2 0-episodes bug fixed: budget fix + fused rewrite)
+# Light-loop family (rlcm, cacheus, lru) runs the same 100x500 single-env light loop:
+#   POLICIES="rlcm cacheus lru" ./scripts/run_experiments.sh seeds
 POLICIES=(${POLICIES:-"metis-v2 dqn catcher bandit"})
 
 # Normalize + validate: split on whitespace (defends against any quoting of
 # POLICIES), drop empties, and fail fast on unknown policy names (a bad value
 # previously reached --model after a 15-min build and killed the collection).
 read -ra POLICIES <<< "${POLICIES[*]}"
-VALID_POLICIES="metis metis-v2 cacheus catcher dqn bandit lru"
+VALID_POLICIES="metis metis-v2 cacheus catcher dqn bandit lru rlcm"
 for p in "${POLICIES[@]}"; do
     if [[ ! " $VALID_POLICIES " == *" $p "* ]]; then
         echo "ERROR: invalid policy '$p' in POLICIES. Valid: $VALID_POLICIES" >&2
