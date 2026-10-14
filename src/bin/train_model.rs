@@ -31,7 +31,7 @@ enum ModelType {
     Metis,
     /// MetisV2: Fused Bandit + Dueling DQN policy
     MetisV2,
-    /// Cacheus: Contextual Multi-Armed Bandit
+    /// Cacheus: CACHEUS-inspired expert-competition light-loop baseline
     Cacheus,
     /// Catcher: DDPG Actor-Critic
     Catcher,
@@ -1330,124 +1330,6 @@ fn save_checkpoint<B: burn::tensor::backend::AutodiffBackend>(
 }
 
 // ============================================================================
-// CACHEUS TRAINING (ONLINE LEARNING - NO BACKEND NEEDED)
-// ============================================================================
-
-/// Train CACHEUS policy (tabular bandit, no deep learning).
-fn run_cacheus_training(args: &Args) -> Result<(), String> {
-    use eris::env::Environment;
-    use eris::env::IOBufferEnv;
-    use eris::policies::cacheus::CacheusPolicy;
-    use eris::policies::{Action, CachePolicy, State, Transition};
-    use std::path::Path;
-
-    println!("=== Training CACHEUS Policy ===");
-    println!("Episodes: {}", args.episodes);
-    println!("Learning rate: {}", args.learning_rate);
-
-    // Create CACHEUS policy (no device needed - tabular)
-    let mut policy = CacheusPolicy::new(10, args.seed);
-
-    // Create environment
-    let trace_path = &args.trace_file;
-    let config_path = &args.config;
-    let mut env = IOBufferEnv::new(
-        config_path,
-        trace_path,
-        to_trace_format(&args.trace_format),
-        args.max_steps,
-        None,
-        None,
-        Some(args.noise_std),
-        Some(args.cache_fraction),
-    )
-    .map_err(|e| format!("Failed to create env: {}", e))?;
-    env.seed(args.seed);
-
-    // Training loop (online learning)
-    let mut episode_rewards = Vec::new();
-
-    for episode in 0..args.episodes {
-        let mut state_vec = env.reset();
-        let mut episode_reward = 0.0;
-        let mut done = false;
-        let mut steps = 0;
-
-        while !done && steps < args.max_steps {
-            // Extract features for CACHEUS
-            let features = extract_cacheus_features(&[state_vec.clone()], &env);
-            let state = State::Features(features);
-
-            // Select action
-            let action = policy.select_action(&state);
-            let action_idx = match action {
-                Action::Discrete(idx) => idx,
-                _ => 0,
-            };
-
-            // Step environment
-            let (next_state_vec, reward, done_flag) = env.step(action_idx);
-
-            // Create transition
-            let next_features = extract_cacheus_features(&[next_state_vec.clone()], &env);
-            let transition = Transition {
-                state: state.clone(),
-                action: action.clone(),
-                reward: reward as f32,
-                next_state: State::Features(next_features),
-                done: done_flag,
-            };
-
-            // Online update
-            let _regret = policy.update(&transition);
-
-            state_vec = next_state_vec;
-            episode_reward += reward;
-            done = done_flag;
-            steps += 1;
-        }
-
-        episode_rewards.push(episode_reward);
-
-        // Print progress
-        if (episode + 1) % 10 == 0 {
-            let avg_reward: f64 =
-                episode_rewards.iter().sum::<f64>() / episode_rewards.len() as f64;
-            println!(
-                "Episode {}/{}: reward={:.2}, steps={}, avg={:.2}",
-                episode + 1,
-                args.episodes,
-                episode_reward,
-                steps,
-                avg_reward,
-            );
-        }
-    }
-
-    // Save policy
-    std::fs::create_dir_all("checkpoints")
-        .map_err(|e| format!("Failed to create checkpoints dir: {}", e))?;
-    let save_path = "checkpoints/cacheus_policy.json";
-    policy
-        .save(Path::new(save_path))
-        .map_err(|e| format!("Failed to save: {}", e))?;
-    println!("Policy saved to {}", save_path);
-
-    Ok(())
-}
-
-/// Extract features for CACHEUS: [recency, frequency, size].
-fn extract_cacheus_features(state: &[Vec<f64>], _env: &eris::env::IOBufferEnv) -> Vec<f32> {
-    // Simplified: use state statistics
-    // Real implementation would track per-blob access patterns
-    let recency = state.iter().flatten().cloned().fold(0.0f64, f64::max) as f32;
-    let frequency = state.len() as f32;
-    let size = state.iter().flatten().count() as f32;
-
-    vec![recency, frequency, size]
-}
-
-// ============================================================================
 // CATCHER TRAINING (DDPG ACTOR-CRITIC WITH COORDINATOR)
 // ============================================================================
 
@@ -2539,6 +2421,19 @@ fn run_rlcm_training(args: &Args) -> Result<(), String> {
     run_light_loop(args, "RLCM", "rlcm", "rlcm", |action_dim| {
         Box::new(eris::policies::RlcmPolicy::new(action_dim, args.seed))
     })
+}
+
+/// Train CACHEUS-inspired (expert competition, Rodriguez et al. FAST '21
+/// adapted) on the light loop. Non-NN baseline: SR-LRU vs CR-LFU experts,
+/// hill-climbed stochastic partition (see src/policies/cacheus.rs).
+fn run_cacheus_training(args: &Args) -> Result<(), String> {
+    run_light_loop(
+        args,
+        "CACHEUS-inspired",
+        "cacheus",
+        "cacheus",
+        |action_dim| Box::new(eris::policies::CacheusPolicy::new(action_dim, args.seed)),
+    )
 }
 
 // ============================================================================
