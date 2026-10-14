@@ -49,6 +49,8 @@ CONFIG: Dict[str, Any] = {
         "catcher": "#009E73",
         "bandit": "#CC79A7",
         "lru": "#999999",
+        "rlcm": "#D55E00",
+        "cacheus": "#56B4E9",
     },
     "policy_markers": {
         "metis-v2": "o",
@@ -56,6 +58,8 @@ CONFIG: Dict[str, Any] = {
         "catcher": "^",
         "bandit": "D",
         "lru": "v",
+        "rlcm": "P",
+        "cacheus": "X",
     },
     # Tier stack: hot RAM -> cold PFS (diverging RdBu-like), then the miss remainder
     "tier_colors": ["#B2182B", "#EF8A62", "#F4A582", "#92C5DE", "#2166AC"],

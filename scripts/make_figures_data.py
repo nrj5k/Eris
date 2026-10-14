@@ -17,12 +17,20 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 # Fixed ordering and display metadata for policies.
+# Display-name disclosures:
+#   "CACHEUS-insp": adaptation of Rodriguez et al. (FAST '21) expert
+#       competition to tier placement — NOT the original CACHEUS
+#       (single-tier replacement);
+#   "RLCM": tabular Q-learning representative of the RLCM family (cut-dicl),
+#       not the original SMACC system.
 POLICY_ORDER: List[str] = [
     "metis-v2",
     "dqn",
     "catcher",
     "bandit",
     "lru",
+    "rlcm",
+    "cacheus",
 ]
 
 POLICY_DISPLAY: Dict[str, str] = {
@@ -31,6 +39,8 @@ POLICY_DISPLAY: Dict[str, str] = {
     "catcher": "Catcher (DDPG)",
     "bandit": "Bandit",
     "lru": "Tiered-LRU",
+    "rlcm": "RLCM",
+    "cacheus": "CACHEUS-insp",
 }
 
 DETERMINISTIC: Dict[str, bool] = {
@@ -39,6 +49,8 @@ DETERMINISTIC: Dict[str, bool] = {
     "catcher": False,
     "bandit": False,
     "lru": True,
+    "rlcm": False,
+    "cacheus": False,
 }
 
 TRACE_NAME = "NWChem-64_combined"
