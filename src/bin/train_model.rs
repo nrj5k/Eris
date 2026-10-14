@@ -2273,21 +2273,25 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
     Ok(())
 }
 
-/// Train Tiered-LRU deterministic heuristic baseline.
-///
-/// No backend, no neural network, no exploration. The policy maps each
-/// observation to a tiered placement action: reads request tier 0 (the env
-/// finds the blob wherever it actually lives), writes map blob hotness to a
-/// cache tier. Evictions are handled by the environment's own recency-based
-/// eviction scoring, so this path only adds adaptive tier selection.
-fn run_lru_training(args: &Args) -> Result<(), String> {
+/// Generic single-env light-loop runner for non-NN policies (Tiered-LRU,
+/// RLCM, CACHEUS-inspired). One IOBufferEnv, episodes × max_steps, the
+/// D1 side channels threaded through the loop, results JSON with
+/// "training_method": "light-loop".
+#[allow(clippy::too_many_arguments)]
+fn run_light_loop(
+    args: &Args,
+    banner: &str,
+    policy_label: &str,
+    checkpoint_stem: &str,
+    make_policy: impl FnOnce(usize) -> Box<dyn eris::policies::CachePolicy>,
+) -> Result<(), String> {
     use eris::env::Environment;
     use eris::env::IOBufferEnv;
-    use eris::policies::{Action, CachePolicy, State};
+    use eris::policies::{Action, State, Transition};
     use eris::space::Space;
     use std::path::Path;
 
-    println!("=== Training Tiered-LRU Policy ===");
+    println!("=== Training {} Policy ===", banner);
     println!("Episodes: {}", args.episodes);
     println!("Max steps: {}", args.max_steps);
     println!("Cache fraction: {}", args.cache_fraction);
@@ -2320,10 +2324,10 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
     println!("Action dim: {}", action_dim);
     println!("Num tiers: {}", num_tiers);
 
-    // Create deterministic Tiered-LRU policy
-    let policy = eris::policies::TieredLruPolicy::new(action_dim);
+    // Create policy
+    let mut policy = make_policy(action_dim);
 
-    println!("Tiered-LRU policy initialized!");
+    println!("{} policy initialized!", banner);
 
     // Training loop (deterministic rollouts)
     let mut episode_rewards = Vec::with_capacity(args.episodes);
@@ -2334,7 +2338,14 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
         let mut done = false;
         let mut step = 0;
 
+        policy.on_episode_start();
+
         while !done && step < args.max_steps {
+            // D1 side-channel insertions before action selection
+            let blob_id = env.current_blob_id().map(|s| s.to_string());
+            policy.note_current_blob(blob_id.as_deref());
+            env.set_evict_below_score(policy.eviction_threshold());
+
             // Convert state to State enum
             let state = State::Raw(state_vec.clone());
 
@@ -2348,9 +2359,15 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
             // Step environment
             let (next_state_vec, reward, done_flag) = env.step(action_idx);
 
-            // No online learning for deterministic LRU baseline, but keep the
-            // transition shape if we ever want to log experience.
-            let _next_state = State::Raw(next_state_vec.clone());
+            // Feed transition to policy (no-op for Tiered-LRU)
+            let transition = Transition {
+                state: State::Raw(state_vec.clone()),
+                action: Action::Discrete(action_idx),
+                reward: reward as f32,
+                next_state: State::Raw(next_state_vec.clone()),
+                done: done_flag,
+            };
+            let _ = policy.update(&transition);
 
             state_vec = next_state_vec;
             episode_reward += reward;
@@ -2363,13 +2380,20 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
         // Print progress
         if (episode + 1) % 10 == 0 {
             let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len() as f64;
+            let diag = policy.training_diagnostics();
+            let suffix = if diag.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", diag)
+            };
             println!(
-                "Episode {}/{}: reward={:.2}, steps={}, avg={:.2}",
+                "Episode {}/{}: reward={:.2}, steps={}, avg={:.2}{}",
                 episode + 1,
                 args.episodes,
                 episode_reward,
                 step,
-                avg_reward
+                avg_reward,
+                suffix
             );
         }
     }
@@ -2377,16 +2401,16 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
     // Save final policy metadata (lightweight JSON)
     std::fs::create_dir_all("checkpoints")
         .map_err(|e| format!("Failed to create checkpoints dir: {}", e))?;
-    let save_path = "checkpoints/tiered_lru_policy.json";
+    let save_path = format!("checkpoints/{}_policy.json", checkpoint_stem);
     policy
-        .save(Path::new(save_path))
+        .save(Path::new(&save_path))
         .map_err(|e| format!("Failed to save: {}", e))?;
     println!("Policy metadata saved to {}", save_path);
 
     // Print summary
     let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len().max(1) as f64;
     println!("\nTraining complete!");
-    println!("Model: Tiered-LRU");
+    println!("Model: {}", banner);
     println!("Total episodes: {}", args.episodes);
     println!("Average reward: {:.2}", avg_reward);
 
@@ -2432,7 +2456,7 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
         .and_then(|s| s.to_str())
         .unwrap_or("trace");
     let results_json = serde_json::json!({
-        "policy": "tiered-lru",
+        "policy": policy_label,
         "training_method": "light-loop",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
@@ -2469,8 +2493,8 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
         String::new()
     };
     let results_path = results_dir.join(format!(
-        "tiered-lru_{}_seed{}_noise{:.2}{}.json",
-        trace_name, args.seed, args.noise_std, frac_suffix
+        "{}_{}_seed{}_noise{:.2}{}.json",
+        policy_label, trace_name, args.seed, args.noise_std, frac_suffix
     ));
     std::fs::write(
         &results_path,
@@ -2480,6 +2504,23 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
     println!("[RESULTS] Saved to: {:?}", results_path);
 
     Ok(())
+}
+
+/// Train Tiered-LRU deterministic heuristic baseline.
+///
+/// No backend, no neural network, no exploration. The policy maps each
+/// observation to a tiered placement action: reads request tier 0 (the env
+/// finds the blob wherever it actually lives), writes map blob hotness to a
+/// cache tier. Evictions are handled by the environment's own recency-based
+/// eviction scoring, so this path only adds adaptive tier selection.
+fn run_lru_training(args: &Args) -> Result<(), String> {
+    run_light_loop(
+        args,
+        "Tiered-LRU",
+        "tiered-lru",
+        "tiered_lru",
+        |action_dim| Box::new(eris::policies::TieredLruPolicy::new(action_dim)),
+    )
 }
 
 // ============================================================================
