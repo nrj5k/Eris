@@ -1331,7 +1331,7 @@ fn run_cacheus_training(args: &Args) -> Result<(), String> {
     use eris::env::Environment;
     use eris::env::IOBufferEnv;
     use eris::policies::cacheus::CacheusPolicy;
-    use eris::policies::{Action, CachePolicy, OnlinePolicy, State, Transition};
+    use eris::policies::{Action, CachePolicy, State, Transition};
     use std::path::Path;
 
     println!("=== Training CACHEUS Policy ===");
@@ -1339,7 +1339,7 @@ fn run_cacheus_training(args: &Args) -> Result<(), String> {
     println!("Learning rate: {}", args.learning_rate);
 
     // Create CACHEUS policy (no device needed - tabular)
-    let mut policy = CacheusPolicy::new(2, args.learning_rate as f64);
+    let mut policy = CacheusPolicy::new(10, args.seed);
 
     // Create environment
     let trace_path = &args.trace_file;
@@ -1402,24 +1402,17 @@ fn run_cacheus_training(args: &Args) -> Result<(), String> {
 
         episode_rewards.push(episode_reward);
 
-        // Decay learning rate
-        if episode % 100 == 0 {
-            let new_lr = policy.learning_rate() * 0.95;
-            policy.set_learning_rate(new_lr);
-        }
-
         // Print progress
         if (episode + 1) % 10 == 0 {
             let avg_reward: f64 =
                 episode_rewards.iter().sum::<f64>() / episode_rewards.len() as f64;
             println!(
-                "Episode {}/{}: reward={:.2}, steps={}, avg={:.2}, lr={:.4}",
+                "Episode {}/{}: reward={:.2}, steps={}, avg={:.2}",
                 episode + 1,
                 args.episodes,
                 episode_reward,
                 steps,
                 avg_reward,
-                policy.learning_rate()
             );
         }
     }

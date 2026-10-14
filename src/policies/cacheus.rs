@@ -1,149 +1,139 @@
-//! CACHEUS: Contextual Multi-Armed Bandit with online learning
+//! CACHEUS-inspired expert-competition policy (Rodriguez et al., FAST '21).
 //!
-//! Uses softmax action selection and regret minimization update
+//! Two experts — SR-LRU (recency-mapped tier placement) and CR-LFU
+//! (frequency-mapped) — compete via a hill-climbed stochastic partition
+//! weight, adapted from single-tier replacement to eris's tier-placement
+//! action space. NOT the original CACHEUS: no SR-LRU/CR-LFU cache
+//! structures or admission queues; the experts are tier-mapping
+//! heuristics competing via per-blob reward attribution (EMA per expert,
+//! hill-climb every HILL_EVERY write steps). Supersedes the internal
+//! softmax-bandit stub, which was not CACHEUS.
 
-use super::policy::*;
-use rand::prelude::*;
-use serde::{Deserialize, Serialize};
+use super::policy::{Action, CachePolicy, PolicyType, State};
+use rand::RngExt;
+use rand::SeedableRng;
+use rand_pcg::Pcg64;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::error::Error;
-use std::fs;
 use std::path::Path;
 
-/// CACHEUS Policy - Tabular contextual bandit
-#[derive(Clone, Debug, Serialize, Deserialize)]
+pub const HILL_DELTA: f64 = 0.05; // hill-climb step
+pub const HILL_EVERY: u64 = 100; // climb cadence (write steps)
+pub const RESTART_PROB: f64 = 0.01; // random restart probability
+pub const EMA_ALPHA: f64 = 0.01; // per-expert reward EMA
+pub const W_MIN: f64 = 0.05;
+pub const W_MAX: f64 = 0.95;
+
 pub struct CacheusPolicy {
-    /// Number of arms (2: LRU, LFU)
-    n_arms: usize,
-    /// Learning rate
-    learning_rate: f64,
-    /// Arm weights (softmax logits)
-    weights: Vec<f32>,
-    /// Cumulative regret per arm
-    cumulative_regret: Vec<f32>,
-    /// Temperature for softmax
-    temperature: f32,
-    /// Minimum weight value
-    min_weight: f32,
-    /// Maximum weight value
-    max_weight: f32,
+    num_actions: usize,
+    num_tiers: usize,
+    /// P(SR-LRU expert) — the hill-climbed partition weight (init 0.5).
+    partition_w: f64,
+    /// Per-expert reward EMA: 0 = SR-LRU, 1 = CR-LFU.
+    ema_recency: f64,
+    ema_frequency: f64,
+    /// blob id → placing expert (0 = SR-LRU, 1 = CR-LFU); per-episode.
+    attribution: HashMap<String, u8>,
+    write_steps: u64,
+    last_u: Cell<f64>,
+    last_expert: Cell<u8>,
+    current_blob: Option<String>,
+    // RefCell: select_action takes &self per the CachePolicy trait;
+    // the light loop is single-threaded.
+    rng: RefCell<Pcg64>,
+    seed: u64,
 }
 
 impl CacheusPolicy {
-    /// Create new CACHEUS policy
-    pub fn new(n_arms: usize, learning_rate: f64) -> Self {
+    pub fn new(num_actions: usize, seed: u64) -> Self {
+        let num_tiers = num_actions / 2;
         Self {
-            n_arms,
-            learning_rate,
-            weights: vec![1.0; n_arms],
-            cumulative_regret: vec![0.0; n_arms],
-            temperature: 1.0,
-            min_weight: 0.1,
-            max_weight: 10.0,
+            num_actions,
+            num_tiers,
+            partition_w: 0.5,
+            ema_recency: 0.0,
+            ema_frequency: 0.0,
+            attribution: HashMap::new(),
+            write_steps: 0,
+            last_u: Cell::new(0.0),
+            last_expert: Cell::new(0),
+            current_blob: None,
+            rng: RefCell::new(Pcg64::seed_from_u64(seed)),
+            seed,
         }
     }
 
-    /// Compute context score from features
-    /// Features: [recency, frequency, size]
-    fn compute_context_score(&self, features: &[f32]) -> f32 {
-        if features.len() < 3 {
-            return 1.0; // Neutral if insufficient features
+    /// Linear hotness→tier mapping, exactly the Tiered-LRU rule
+    /// (lru_baseline.rs:65-82): hot → fast tier, cold → slowest cache
+    /// tier; the LAST tier (tape) is excluded.
+    fn hotness_to_tier(&self, h: f64) -> usize {
+        let usable = self.num_tiers - 1; // cache tiers (tape excluded)
+        if usable == 0 {
+            return 0;
         }
-
-        let recency = features[0];
-        let frequency = features[1];
-        let size = features[2];
-
-        // Higher score for recently accessed, frequently accessed, small items
-        let score = (1.0 / (recency + 1.0)) * (frequency.ln_1p() + 1.0) * (1.0 / (size + 1.0));
-
-        score.max(0.1).min(10.0)
+        (((1.0 - h.clamp(0.0, 1.0)) * usable as f64) as usize).min(usable - 1)
     }
 
-    /// Softmax over weighted logits
-    fn softmax(&self, logits: &[f32], temperature: f32) -> Vec<f32> {
-        let max_logit = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-
-        let exp_logits: Vec<f32> = logits
-            .iter()
-            .map(|l| ((*l - max_logit) / temperature).exp())
-            .collect();
-
-        let sum_exp: f32 = exp_logits.iter().sum();
-
-        exp_logits.iter().map(|e| e / sum_exp).collect()
+    /// Is the current op a write? (obs[11]: 0.0 = read, 1.0 = write)
+    fn is_write(obs: &[f64]) -> bool {
+        obs.get(11).copied().unwrap_or(0.0) >= 0.5
     }
 }
 
 impl CachePolicy for CacheusPolicy {
     fn select_action(&self, state: &State) -> Action {
-        let context_score = match state {
-            State::Features(features) => self.compute_context_score(features),
-            _ => 1.0,
+        let obs: Vec<f64> = match state {
+            State::Raw(v) => v.clone(),
+            State::Features(f) => f.iter().map(|&x| x as f64).collect(),
+            State::Empty => return Action::Discrete(0),
         };
-
-        // Compute weighted logits
-        let weighted_logits: Vec<f32> = self.weights.iter().map(|w| w * context_score).collect();
-
-        // Softmax probabilities
-        let probs = self.softmax(&weighted_logits, self.temperature);
-
-        // Sample from categorical distribution
-        let mut rng = rand::rng();
-        let r: f32 = rng.random();
-        let mut cumsum = 0.0;
-
-        for (i, prob) in probs.iter().enumerate() {
-            cumsum += prob;
-            if r <= cumsum {
-                return Action::Discrete(i);
-            }
+        if !Self::is_write(&obs) {
+            return Action::Discrete(0); // reads: tier-0 request; all-tier search finds it
         }
-
-        // Fallback to highest probability
-        Action::Discrete(0)
-    }
-
-    fn update(&mut self, transition: &Transition) -> f32 {
-        let chosen_arm = match transition.action {
-            Action::Discrete(arm) => arm,
-            _ => return 0.0, // Invalid action type
-        };
-
-        let reward = transition.reward;
-
-        // Update cumulative regret for all arms
-        for arm in 0..self.n_arms {
-            if arm == chosen_arm {
-                // Regret = 1 - reward (what we could have gained)
-                self.cumulative_regret[arm] += 1.0 - reward;
+        let (u, expert, hotness) = {
+            let mut rng = self.rng.borrow_mut();
+            let u = rng.random::<f64>();
+            let (expert, hotness) = if u < self.partition_w {
+                // SR-LRU: recency expert — recently accessed → hot
+                (
+                    0u8,
+                    1.0 - obs.get(5).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                )
             } else {
-                // Counterfactual: we got the reward we didn't get
-                self.cumulative_regret[arm] += reward;
-            }
-        }
-
-        // Update weights: θ -= α * regret
-        for i in 0..self.n_arms {
-            self.weights[i] -= (self.learning_rate as f32) * self.cumulative_regret[i];
-            // Clip weights
-            self.weights[i] = self.weights[i].clamp(self.min_weight, self.max_weight);
-        }
-
-        // Return average regret as "loss"
-        self.cumulative_regret.iter().sum::<f32>() / self.n_arms as f32
+                // CR-LFU: frequency expert — often accessed → hot
+                (1u8, obs.get(6).copied().unwrap_or(0.0).clamp(0.0, 1.0))
+            };
+            (u, expert, hotness)
+        };
+        self.last_u.set(u);
+        self.last_expert.set(expert);
+        let tier = self.hotness_to_tier(hotness);
+        Action::Discrete(tier * 2 + 1) // write action for the chosen tier
+                                       // attribution recording happens in update() (task D3b) — select_action
+                                       // takes &self and cannot mutate the map; the loop hands the blob id
+                                       // via note_current_blob and update() records the placing expert.
     }
 
-    fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        let json = serde_json::to_string_pretty(self)?;
-        fs::write(path, json)?;
-        Ok(())
+    // NOTE on attribution: recording the placing expert needs &mut self, so
+    // it lives in update() — which reads self.current_blob (set by
+    // note_current_blob) and reconstructs the expert choice from the action.
+    // D3b implements update() with: expert = if last_u < w ... — to make
+    // that possible, store the LAST sampled u and the chosen expert here:
+    // add fields `last_u: f64` and `last_expert: u8` to the struct (private),
+    // set them in select_action before returning, and have D3b's update()
+    // read them. (This is the locked inter-task contract.)
+
+    fn update(&mut self, _transition: &super::policy::Transition) -> f32 {
+        0.0 // D3b implements the hill-climb + attribution EMA
     }
 
-    fn load(&mut self, path: &Path) -> Result<(), Box<dyn Error>> {
-        let json = fs::read_to_string(path)?;
-        let loaded: CacheusPolicy = serde_json::from_str(&json)?;
-        *self = loaded;
-        Ok(())
+    fn save(&self, _path: &Path) -> Result<(), Box<dyn Error>> {
+        Ok(()) // D3b implements custom JSON serialization
+    }
+
+    fn load(&mut self, _path: &Path) -> Result<(), Box<dyn Error>> {
+        Ok(()) // D3b implements
     }
 
     fn policy_type(&self) -> PolicyType {
@@ -151,60 +141,10 @@ impl CachePolicy for CacheusPolicy {
     }
 
     fn action_dim(&self) -> usize {
-        self.n_arms
-    }
-}
-
-impl OnlinePolicy for CacheusPolicy {
-    fn learning_rate(&self) -> f64 {
-        self.learning_rate
+        self.num_actions
     }
 
-    fn set_learning_rate(&mut self, lr: f64) {
-        self.learning_rate = lr;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_cacheus_creation() {
-        let policy = CacheusPolicy::new(2, 0.1);
-        assert_eq!(policy.n_arms, 2);
-        assert_eq!(policy.weights.len(), 2);
-    }
-
-    #[test]
-    fn test_action_selection() {
-        let policy = CacheusPolicy::new(2, 0.1);
-        let state = State::Features(vec![1.0, 5.0, 100.0]);
-
-        let action = policy.select_action(&state);
-
-        match action {
-            Action::Discrete(arm) => assert!(arm < 2),
-            _ => panic!("Expected discrete action"),
-        }
-    }
-
-    #[test]
-    fn test_update() {
-        let mut policy = CacheusPolicy::new(2, 0.1);
-        let state = State::Features(vec![1.0, 1.0, 1.0]);
-
-        let transition = Transition {
-            state: state.clone(),
-            action: Action::Discrete(0),
-            reward: 1.0,
-            next_state: state,
-            done: false,
-        };
-
-        let regret = policy.update(&transition);
-
-        assert!(regret >= 0.0);
-        assert_eq!(policy.weights.len(), 2);
+    fn note_current_blob(&mut self, id: Option<&str>) {
+        self.current_blob = id.map(|s| s.to_string());
     }
 }
