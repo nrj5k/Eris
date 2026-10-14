@@ -128,9 +128,18 @@ impl CachePolicy for RlcmPolicy {
             rng.random_range(0..self.num_tiers)
         } else {
             // greedy: argmax over q_value(key, tier) for tier in 0..num_tiers
-            (0..self.num_tiers)
-                .max_by(|a, b| self.q_value(key, *a).total_cmp(&self.q_value(key, *b)))
-                .unwrap_or(0)
+            // (FIRST-max tie-breaking: standard argmax convention — on
+            // all-equal unseen rows this picks tier 0, the fastest tier)
+            let mut best_tier = 0;
+            let mut best_q = self.q_value(key, 0);
+            for t in 1..self.num_tiers {
+                let q = self.q_value(key, t);
+                if q > best_q {
+                    best_q = q;
+                    best_tier = t;
+                }
+            }
+            best_tier
         };
         Action::Discrete(tier * 2 + 1) // write action for the chosen tier
     }
@@ -264,5 +273,172 @@ impl CachePolicy for RlcmPolicy {
 
     fn note_current_blob(&mut self, id: Option<&str>) {
         self.current_blob = id.map(|s| s.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policies::policy::{Action, State, Transition};
+    use crate::policies::CachePolicy;
+
+    fn make_obs(op_bit: f64, t0: f64, t1: f64, t2: f64, age: f64, freq: f64) -> Vec<f64> {
+        let mut obs = vec![0.0; 32];
+        obs[0] = t0;
+        obs[1] = t1;
+        obs[2] = t2;
+        obs[5] = age;
+        obs[6] = freq;
+        obs[11] = op_bit; // 1.0 = write, 0.0 = read
+        obs
+    }
+
+    #[test]
+    fn test_rlcm_creation_defaults() {
+        let policy = RlcmPolicy::new(10, 42);
+        let diag = policy.training_diagnostics();
+        assert!(diag.contains("epsilon=1.000"), "diag={}", diag);
+        assert!(diag.contains("q_entries=0"), "diag={}", diag);
+        assert_eq!(policy.pending_len(), 0);
+        assert_eq!(policy.action_dim(), 10);
+    }
+
+    #[test]
+    fn test_context_key_bucketing() {
+        let obs = make_obs(0.0, 0.2, 0.5, 0.9, 0.9, 0.1);
+        let key = RlcmPolicy::context_key(&obs);
+        // hotness = ((1 - 0.9) + 0.1) * 0.5 = 0.1 -> bucket 0
+        assert_eq!(key, [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn test_read_returns_action_zero() {
+        let policy = RlcmPolicy::new(10, 42);
+        let action = policy.select_action(&State::Raw(make_obs(0.0, 0.5, 0.5, 0.5, 0.5, 0.5)));
+        assert_eq!(action, Action::Discrete(0));
+    }
+
+    #[test]
+    fn test_greedy_write_picks_cache_tier() {
+        let mut policy = RlcmPolicy::new(10, 42);
+        policy.set_epsilon(0.0);
+        let action = policy.select_action(&State::Raw(make_obs(1.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
+        assert_eq!(action, Action::Discrete(1));
+    }
+
+    #[test]
+    fn test_epsilon_one_write_is_valid_write_action() {
+        let policy = RlcmPolicy::new(10, 42);
+        let state = State::Raw(make_obs(1.0, 0.5, 0.5, 0.5, 0.5, 0.5));
+        let mut values = std::collections::HashSet::new();
+        for _ in 0..50 {
+            let action = policy.select_action(&state);
+            if let Action::Discrete(a) = action {
+                assert!(a % 2 == 1, "expected odd write action, got {}", a);
+                assert!(a >= 1 && a <= 9, "action {} out of write range", a);
+                values.insert(a);
+            } else {
+                panic!("expected Discrete action");
+            }
+        }
+        assert!(
+            values.len() >= 2,
+            "expected at least 2 distinct actions, got {:?}",
+            values
+        );
+    }
+
+    #[test]
+    fn test_initial_q_per_tier() {
+        let policy = RlcmPolicy::new(10, 42);
+        let key = [0, 0, 0, 0];
+        assert_eq!(policy.q_value(key, 0), 0.0);
+        assert_eq!(policy.q_value(key, 2), 0.0);
+        assert_eq!(policy.q_value(key, 3), -0.5);
+        assert_eq!(policy.q_value(key, 4), -0.5);
+    }
+
+    #[test]
+    fn test_read_attribution_updates_q() {
+        let mut policy = RlcmPolicy::new(10, 42);
+        policy.set_epsilon(0.0);
+        policy.note_current_blob(Some("a"));
+
+        // key K1 = [0, 0, 0, 1]: hotness = ((1 - 0.0) + 0.0) * 0.5 = 0.5 -> bucket 1
+        let write_obs = make_obs(1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let t_write = Transition {
+            state: State::Raw(write_obs.clone()),
+            action: Action::Discrete(1),
+            reward: 0.0,
+            next_state: State::Raw(write_obs),
+            done: false,
+        };
+        policy.update(&t_write); // pending["a"] = (K1, 0)
+
+        // next-state key also [0, 0, 0, 1] (same hotness 0.5 -> bucket 1)
+        let read_obs = make_obs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let t_read = Transition {
+            state: State::Raw(read_obs.clone()),
+            action: Action::Discrete(0),
+            reward: 0.99,
+            next_state: State::Raw(read_obs),
+            done: false,
+        };
+        let td = policy.update(&t_read);
+
+        assert!((td as f64 - 0.99).abs() < 1e-6, "td={}", td);
+        let q = policy.q_value([0, 0, 0, 1], 0);
+        assert!((q - 0.099).abs() < 1e-9, "q={}", q);
+    }
+
+    #[test]
+    fn test_epsilon_decays_on_write() {
+        let mut policy = RlcmPolicy::new(10, 42);
+        policy.note_current_blob(Some("b"));
+        let write_obs = make_obs(1.0, 0.5, 0.5, 0.5, 0.5, 0.5);
+        let t_write = Transition {
+            state: State::Raw(write_obs.clone()),
+            action: Action::Discrete(1),
+            reward: 0.0,
+            next_state: State::Raw(write_obs),
+            done: false,
+        };
+        policy.update(&t_write);
+        let diag = policy.training_diagnostics();
+        assert!(diag.contains("epsilon=0.995"), "diag={}", diag);
+    }
+
+    #[test]
+    fn test_episode_clear_keeps_q() {
+        let mut policy = RlcmPolicy::new(10, 42);
+        policy.set_epsilon(0.0);
+        policy.note_current_blob(Some("a"));
+
+        // key K1 = [0, 0, 0, 1]: hotness = ((1 - 0.0) + 0.0) * 0.5 = 0.5 -> bucket 1
+        let write_obs = make_obs(1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let t_write = Transition {
+            state: State::Raw(write_obs.clone()),
+            action: Action::Discrete(1),
+            reward: 0.0,
+            next_state: State::Raw(write_obs),
+            done: false,
+        };
+        policy.update(&t_write); // pending["a"] = (K1, 0)
+
+        // next-state key also [0, 0, 0, 1] (same hotness 0.5 -> bucket 1)
+        let read_obs = make_obs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let t_read = Transition {
+            state: State::Raw(read_obs.clone()),
+            action: Action::Discrete(0),
+            reward: 0.99,
+            next_state: State::Raw(read_obs),
+            done: false,
+        };
+        policy.update(&t_read);
+
+        policy.on_episode_start();
+        assert_eq!(policy.pending_len(), 0);
+        let q = policy.q_value([0, 0, 0, 1], 0);
+        assert!((q - 0.099).abs() < 1e-9, "q={}", q);
     }
 }
