@@ -23,7 +23,7 @@ LABEL_PRIORITY = {
 }
 
 KNOWN_LABELS = {"seed", "noise", "hitrates", "multitrace", "baseline_lru"}
-KNOWN_POLICIES = {"metis-v2", "dqn", "catcher", "bandit", "lru", "metis"}
+KNOWN_POLICIES = {"metis-v2", "dqn", "catcher", "bandit", "lru", "metis", "rlcm", "cacheus"}
 
 # Two-sided 95% t-distribution critical values for small samples (df = n-1).
 # For df >= 10 the normal approximation z=1.96 is adequate.
