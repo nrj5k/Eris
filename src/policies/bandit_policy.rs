@@ -537,7 +537,6 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         let batch_size = self.effective_batch_size();
         let batch = self.gpu_buffer.sample_batch(batch_size, device)?;
         let loss = self.train_step_gpu(&batch);
-        self.increment_step_count();
         Some(loss)
     }
 
@@ -903,6 +902,7 @@ mod tests {
     use burn::backend::{Autodiff, NdArray};
     use burn::tensor::backend::Backend;
     use burnme_rly::buffer::Transition as BurnmeTransition;
+    use burnme_rly::traits::GpuTrainable;
 
     type TestBackend = Autodiff<NdArray>;
 
@@ -1217,5 +1217,58 @@ mod tests {
         let loss = policy.train_step_gpu_impl(&batch);
         assert!(loss.is_finite(), "loss must be finite on constant batch");
         assert_eq!(policy.step_count, 1);
+    }
+
+    #[test]
+    fn test_native_path_increments_step_count_once() {
+        // THE phantom-catcher, bandit edition (mirrors metis_v2_policy.rs
+        // test_native_path_increments_step_count): drives the REAL coordinator
+        // entry path (train_step_gpu_native), not the helper directly. A prior
+        // draft incremented step_count BOTH inside train_step_gpu_impl AND
+        // explicitly in train_step_gpu_native — every native step would have
+        // counted as 2. This test pins one increment per native train step.
+        let device: NdArrayDevice = Default::default();
+        let mut config = create_test_config();
+        config.batch_size = 4;
+        config.warmup_batch_size = 4;
+        config.buffer_capacity = 16;
+        let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+
+        // --- No-op case: empty buffer must NOT increment (no phantom steps). ---
+        assert_eq!(policy.step_count(), 0);
+        let loss = policy.train_step_gpu_native(0, &device);
+        assert!(loss.is_none(), "empty buffer must not train");
+        assert_eq!(
+            policy.step_count(),
+            0,
+            "a no-op native step must not increment step_count (phantom-catcher)"
+        );
+
+        // --- Fill the buffer with 4 diverse transitions (state_dim = 15). ---
+        let state_dim = 15;
+        let rewards = [0.0f32, 1.0, 0.5, -0.5];
+        for (i, &r) in rewards.iter().enumerate() {
+            let state = vec![0.25f32 + i as f32; state_dim];
+            let next_state = vec![0.5f32 + i as f32; state_dim];
+            policy
+                .gpu_buffer
+                .push(state, (i % 5) * 2, r, next_state, false);
+        }
+        assert_eq!(policy.buffer_len(), 4);
+
+        // --- Main case: 3 native steps, step_count must be EXACTLY 3. ---
+        for i in 0..3 {
+            let loss = policy.train_step_gpu_native(i, &device);
+            assert!(
+                loss.map(|l| l.is_finite()).unwrap_or(false),
+                "native step {} must train and return a finite loss",
+                i
+            );
+        }
+        assert_eq!(
+            policy.step_count(),
+            3,
+            "step_count must be 3 after 3 native steps (one per gradient step, not 2x)"
+        );
     }
 }
