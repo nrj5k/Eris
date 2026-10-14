@@ -441,7 +441,7 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     // Check if using Bandit (requires backend)
     if matches!(args.model, ModelType::Bandit) {
         return dispatch_training!(device, args.seed, |B, dev| {
-            run_bandit_training::<B>(args, dev, exploration.clone())
+            run_bandit_coordinator_training::<B>(args, dev, exploration.clone())
         });
     }
 
@@ -1992,53 +1992,92 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
 // BANDIT TRAINING (STANDALONE CONTEXTUAL BANDIT)
 // ============================================================================
 
-/// Train Bandit policy (standalone contextual bandit without DQN).
-fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
+/// Train Bandit policy (standalone contextual bandit without DQN) using VecEnv and GpuTrainingCoordinator.
+fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
     args: &Args,
     device: B::Device,
     exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
     eris::training::set_sampling_seed_for_run(args.seed);
-    use eris::env::Environment;
-    use eris::env::IOBufferEnv;
-    use eris::policies::{
-        Action, BanditPolicy, BanditPolicyConfig, CachePolicy, OnlinePolicy, State,
-    };
-    use eris::space::Space;
-    use std::path::Path;
-
-    println!("=== Training Bandit Policy ===");
+    use burnme_rly::coordinator::GpuTrainingCoordinator;
+    use eris::env::VecEnv;
+    use eris::policies::{BanditPolicy, BanditPolicyConfig};
+    println!("=== Training Bandit Policy with GpuTrainingCoordinator ===");
     println!("Episodes: {}", args.episodes);
+    println!("Max steps: {}", args.max_steps);
+    println!("Batch size: {}", args.batch_size);
     println!("Learning rate: {}", args.learning_rate);
+    println!("Parallel environments: {}", args.num_envs);
     println!("Exploration: {:?}", exploration);
-    println!("[TRAIN-METHOD] light-loop");
+    println!("[TRAIN-METHOD] coordinator");
 
-    // Create environment
+    // Validate num_envs
+    if args.num_envs == 0 {
+        return Err("num_envs must be greater than 0".to_string());
+    }
+
+    // Validate buffer capacity
+    if args.buffer_capacity < args.batch_size * 4 {
+        return Err(format!(
+            "buffer_capacity ({}) must be >= batch_size * 4 ({})",
+            args.buffer_capacity,
+            args.batch_size * 4
+        ));
+    }
+
+    // Create vectorized environment (like DQN)
     let trace_path = &args.trace_file;
     let config_path = &args.config;
-    let mut env = IOBufferEnv::new(
+
+    println!("Creating {} parallel environments...", args.num_envs);
+    let mut vec_env = VecEnv::new(
+        args.num_envs,
         config_path,
         trace_path,
         to_trace_format(&args.trace_format),
         args.max_steps,
-        None,
-        None,
-        Some(args.noise_std),
-        Some(args.cache_fraction),
+        args.seed,
+        args.noise_std,
+        args.cache_fraction,
+        args.live_metrics,
     )
-    .map_err(|e| format!("Failed to create env: {}", e))?;
-    env.seed(args.seed);
+    .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
     // Get dimensions from environment
-    let state_dim = env.observation_space().dim();
-    let action_dim = env.action_space().n;
-
-    // Number of tiers is action_dim / 2 (read/write per tier)
+    let state_dim = vec_env.observation_dim();
+    let action_dim = vec_env.action_space().n;
     let num_tiers = action_dim / 2;
 
     println!("State dim: {}", state_dim);
     println!("Action dim: {}", action_dim);
     println!("Num tiers: {}", num_tiers);
+
+    // ADJUST BUFFER CAPACITY FOR LARGE STATE DIMENSIONS
+    // For large state dimensions, we need a bigger buffer for training,
+    // but we cap it to avoid OOM. The minimum ensures enough samples for batching.
+    let effective_buffer_capacity = if state_dim > 20 {
+        // Use at least 1000 samples for training, but cap at the user's setting
+        // to avoid GPU memory issues.
+        let minimum = 1000;
+        let adjusted = args.buffer_capacity.max(minimum);
+        if adjusted > args.buffer_capacity {
+            println!(
+                "[STAGE:WARMUP] Increasing buffer capacity for state_dim={}: {} → {} (minimum for training)",
+                state_dim, args.buffer_capacity, adjusted
+            );
+        }
+        adjusted
+    } else {
+        args.buffer_capacity
+    };
+
+    // HybridRingBuffer stores on CPU; GPU allocs only during sample_batch
+    let batch_mem_mb = (args.batch_size * state_dim * 4 * 5) / (1024 * 1024); // per batch
+    let buffer_mem_mb = (effective_buffer_capacity * state_dim * 4 * 2) / (1024 * 1024); // CPU storage
+    println!(
+        "[STAGE:STATS] Estimated memory: CPU ~{} MB (buffer), GPU ~{} MB (per batch) (capacity={}, state_dim={})",
+        buffer_mem_mb, batch_mem_mb, effective_buffer_capacity, state_dim
+    );
 
     // Create bandit config
     let bandit_config = eris::config::BanditConfig::builder()
@@ -2054,109 +2093,79 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         exploration,
         args.learning_rate as f64,
         num_tiers,
-    );
+    )
+    .with_buffer_capacity(effective_buffer_capacity)
+    .with_batch_size(args.batch_size)
+    .with_warmup_batch_size(args.warmup_batch_size);
 
     // Create bandit policy
     let mut policy = BanditPolicy::<B>::new(policy_config, &device);
 
     println!("Bandit policy initialized!");
-
-    // Training loop
-    let mut episode_rewards = Vec::with_capacity(args.episodes);
-
-    for episode in 0..args.episodes {
-        let mut state_vec = env.reset();
-        let mut episode_reward = 0.0;
-        let mut done = false;
-        let mut step = 0;
-
-        while !done && step < args.max_steps {
-            // Convert state to State enum
-            let state = State::Raw(state_vec.clone());
-
-            // Select action
-            let action = policy.select_action(&state);
-            let action_idx = match action {
-                Action::Discrete(idx) => idx,
-                _ => 0,
-            };
-
-            // Step environment
-            let (next_state_vec, reward, done_flag) = env.step(action_idx);
-
-            // Create transition
-            let next_state = State::Raw(next_state_vec.clone());
-            let transition = eris::policies::Transition {
-                state: state.clone(),
-                action: Action::Discrete(action_idx),
-                reward: reward as f32,
-                next_state,
-                done: done_flag,
-            };
-
-            // Update policy (online learning)
-            let _loss = policy.update(&transition);
-
-            state_vec = next_state_vec;
-            episode_reward += reward;
-            done = done_flag;
-            step += 1;
-        }
-
-        episode_rewards.push(episode_reward);
-
-        // Decay learning rate
-        if episode % 100 == 0 {
-            let new_lr = OnlinePolicy::learning_rate(&policy) * 0.95;
-            policy.set_learning_rate(new_lr);
-        }
-
-        // Print progress
-        if (episode + 1) % 10 == 0 {
-            let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len() as f64;
-            println!(
-                "Episode {}/{}: reward={:.2}, steps={}, avg={:.2}, lr={:.4}",
-                episode + 1,
-                args.episodes,
-                episode_reward,
-                step,
-                avg_reward,
-                OnlinePolicy::learning_rate(&policy)
-            );
-        }
-
-        // Save checkpoint every 10 episodes
-        if (episode + 1) % 10 == 0 || episode == args.episodes - 1 {
-            let checkpoint_path = format!("checkpoints/bandit_episode_{}", episode + 1);
-            if let Err(e) = policy.save(Path::new(&checkpoint_path)) {
-                eprintln!("Failed to save checkpoint: {}", e);
-            } else {
-                println!("Checkpoint saved: {}", checkpoint_path);
-            }
-        }
-    }
-
-    // Final save
-    let final_path = "checkpoints/bandit_final";
-    if let Err(e) = policy.save(Path::new(final_path)) {
-        eprintln!("Failed to save final checkpoint: {}", e);
-    } else {
-        println!("Final checkpoint saved: {}", final_path);
-    }
-
-    // Print summary
-    let avg_reward = episode_rewards.iter().sum::<f64>() / episode_rewards.len().max(1) as f64;
-    println!("\nTraining complete!");
-    println!("Model: Bandit");
-    println!("Total episodes: {}", args.episodes);
-    println!("Average reward: {:.2}", avg_reward);
     println!(
-        "Final learning rate: {:.4}",
-        OnlinePolicy::learning_rate(&policy)
+        "GPU-native training: batch_size={}, warmup_batch_size={}, device={:?}",
+        args.batch_size,
+        burnme_rly::traits::GpuTrainable::warmup_batch_size(&policy),
+        device
     );
 
-    // Paper-correct cache metrics + usage for the baseline (single env)
-    let metrics_cache = env.cache_metrics();
+    // Log backend information using utility function
+    log_backend_info::<B>("run_bandit_coordinator_training", &device);
+
+    // Create training coordinator with configuration
+    let training_config = burnme_rly::coordinator::TrainingConfig::new(
+        args.episodes,
+        args.max_steps * args.num_envs * args.episodes,
+        args.batch_size,
+    )
+    .with_warmup_batch_size(args.warmup_batch_size)
+    .with_train_frequency(4)
+    .with_checkpoint_interval(50_000)
+    .with_progress_interval(args.progress_interval)
+    .with_seed(Some(args.seed));
+
+    let coordinator = GpuTrainingCoordinator::new(training_config);
+
+    println!("\nStarting training with GpuTrainingCoordinator...");
+    println!(
+        "Warmup: {} samples → {} samples",
+        coordinator.config.warmup_batch_size, coordinator.config.batch_size
+    );
+    println!(
+        "Train frequency: every {} steps after warmup",
+        coordinator.config.train_frequency
+    );
+
+    // Run training using coordinator (like DQN)
+    let start_time = std::time::Instant::now();
+    let metrics = coordinator
+        .run_training::<BanditPolicy<B>, VecEnv, B, _>(
+            &mut policy,
+            &mut vec_env,
+            &device,
+            "checkpoints/bandit",
+        )
+        .map_err(|e| format!("Training failed: {}", e))?;
+    let elapsed = start_time.elapsed();
+
+    // Final checkpoint (unconditional): mid-run step-keyed saves exist, but
+    // CleanRL-style final save guarantees a model artifact for every run
+    match policy.save_checkpoint("checkpoints/bandit_final") {
+        Ok(_) => println!("[CHECKPOINT] Final model saved to checkpoints/bandit_final"),
+        Err(e) => eprintln!("[WARN] Final checkpoint save failed: {}", e),
+    }
+
+    // Paper-correct cache hit/miss metrics (R1 experiment)
+    // HIT = read from T0/T1/T2 (cache); MISS = read from T3/T4 (backend) or not found
+    let metrics_cache = vec_env.cache_metrics();
+    let cache_info = vec_env.cache_capacity_info();
+    println!(
+        "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), cache_fraction={:.2}",
+        cache_info.dataset_size_bytes,
+        cache_info.cache_capacity_bytes,
+        cache_info.working_set_fraction * 100.0,
+        cache_info.cache_fraction
+    );
     println!("[TIER-STATS] total_reads: {}", metrics_cache.total_reads);
     println!(
         "[TIER-STATS] cache_hit_rate (T0-T2): {:.4}",
@@ -2174,16 +2183,8 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         metrics_cache.not_found_reads
     );
 
-    let cache_info = env.cache_capacity_info().clone();
-    println!(
-        "[CACHE-CONFIG] dataset_size={:.0} bytes, cache_capacity={:.0} bytes ({:.1}% working set), cache_fraction={:.2}",
-        cache_info.dataset_size_bytes,
-        cache_info.cache_capacity_bytes,
-        cache_info.working_set_fraction * 100.0,
-        cache_info.cache_fraction
-    );
-
-    let tier_write_counts = env.tier_write_counts_total();
+    // Per-tier usage logging: cumulative writes only (post-reset util/items are misleading)
+    let tier_write_counts = vec_env.aggregate_tier_write_counts();
     for tier_idx in 0..tier_write_counts.len() {
         println!(
             "[TIER-USAGE] Tier {}: writes={} (cumulative)",
@@ -2191,14 +2192,33 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         );
     }
 
-    // Write JSON results (same schema as the other policies)
-    let trace_name = trace_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("trace");
+    // Print final metrics
+    println!("\n{}", "=".repeat(60));
+    tracing::info!("[STAGE:DONE] Training Complete!");
+    println!("{}", "=".repeat(60));
+    println!("Total episodes: {}", metrics.total_episodes);
+    println!(
+        "Total steps: {} ({:.0} per env)",
+        metrics.total_steps,
+        metrics.total_steps as f64 / args.num_envs as f64
+    );
+    println!("Average reward: {:.2}", metrics.avg_reward);
+    println!("Final loss: {:.4}", metrics.final_loss);
+    println!(
+        "Final epsilon: {:.3}",
+        burnme_rly::traits::GpuTrainable::epsilon(&policy)
+    );
+    println!("Elapsed time: {:.2}s", elapsed.as_secs_f64());
+    println!(
+        "Throughput: {:.0} steps/sec",
+        metrics.total_steps as f64 / elapsed.as_secs_f64()
+    );
+    println!("\nCheckpoints saved to: checkpoints/bandit_episode_*.mpk");
+
+    // Write structured JSON results for experiment analysis
     let results_json = serde_json::json!({
         "policy": "bandit",
-        "training_method": "light-loop",
+        "training_method": "coordinator",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2207,8 +2227,13 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         "working_set_fraction": cache_info.working_set_fraction,
         "cache_fraction": cache_info.cache_fraction,
         "tier_capacities": cache_info.tier_capacities,
-        "episodes": args.episodes,
-        "avg_reward": avg_reward,
+        "episodes": metrics.total_episodes,
+        "total_steps": metrics.total_steps,
+        "avg_reward": metrics.avg_reward,
+        "final_loss": metrics.final_loss,
+        "best_reward": metrics.best_reward,
+        "elapsed_secs": metrics.training_time_secs.unwrap_or(elapsed.as_secs_f64()),
+        "steps_per_second": metrics.steps_per_second.or(Some(metrics.total_steps as f64 / elapsed.as_secs_f64().max(0.001))),
         "total_reads": metrics_cache.total_reads,
         "cache_hit_rate": metrics_cache.cache_hit_rate,
         "per_tier_hit_shares": metrics_cache.per_tier_hit_shares,
@@ -2220,6 +2245,10 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
         "config": {
             "episodes": args.episodes,
             "max_steps": args.max_steps,
+            "batch_size": args.batch_size,
+            "warmup_batch_size": args.warmup_batch_size,
+            "num_envs": args.num_envs,
+            "buffer_capacity": args.buffer_capacity,
             "learning_rate": args.learning_rate,
             "backend": args.backend,
         }
@@ -2228,6 +2257,10 @@ fn run_bandit_training<B: burn::tensor::backend::AutodiffBackend>(
     let results_dir = std::path::Path::new("results/experiments");
     std::fs::create_dir_all(results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
+    let trace_name = trace_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("trace");
     let frac_suffix = if args.cache_fraction != 1.0 {
         format!("_frac{:.2}", args.cache_fraction)
     } else {
