@@ -1528,4 +1528,80 @@ mod tests {
             m.not_found_reads
         );
     }
+
+    /// Recorder for the golden default-path rollout. Ignored by default because
+    /// it prints the literals that `test_env_golden_rollout` pins. Run with:
+    ///   cargo test --lib -- --ignored record_env_golden --nocapture
+    /// then paste the printed literals into `test_env_golden_rollout`.
+    #[test]
+    #[ignore]
+    fn record_env_golden_rollout() {
+        let Some(mut env) = create_test_env() else {
+            eprintln!("trace or config missing; skipped");
+            return;
+        };
+        env.seed(42);
+        env.reset();
+        let mut rewards = Vec::with_capacity(200);
+        let mut done = false;
+        let mut step = 0;
+        while !done && step < 200 {
+            let action = step % 10; // deterministic action script: cycle the full action space
+            let (_obs, reward, done_flag) = env.step(action);
+            rewards.push(reward);
+            done = done_flag;
+            step += 1;
+        }
+        println!("GOLDEN_REWARDS={:?}", rewards);
+        let m = env.cache_metrics();
+        println!("GOLDEN_TOTAL_READS={}", m.total_reads);
+        println!("GOLDEN_CACHE_HIT_RATE={:?}", m.cache_hit_rate);
+        println!(
+            "GOLDEN_TIER_WRITE_COUNTS={:?}",
+            env.tier_write_counts_total()
+        );
+    }
+
+    /// Golden default-path fixture: pins the EXACT default behavior of the env
+    /// (rewards + cache metrics) on a 200-step seeded rollout with the
+    /// deterministic action script `action = step % 10`. The D0b opt-in hooks
+    /// (evict_below_score / current_blob_id) MUST keep this bit-identical —
+    /// this test is the additive-guarantee proof.
+    #[test]
+    fn test_env_golden_rollout() {
+        let Some(mut env) = create_test_env() else {
+            eprintln!("trace or config missing; golden test skipped-leniency");
+            return;
+        };
+        env.seed(42);
+        env.reset();
+        let mut rewards = Vec::with_capacity(200);
+        let mut done = false;
+        let mut step = 0;
+        while !done && step < 200 {
+            let action = step % 10;
+            let (_obs, reward, done_flag) = env.step(action);
+            rewards.push(reward);
+            done = done_flag;
+            step += 1;
+        }
+        // Captured from `record_env_golden_rollout` on the default build:
+        let golden_rewards: Vec<f64> = vec![
+            -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5,
+            -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5,
+            -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5,
+            -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5,
+            -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, -0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, -0.5, 0.0, 0.0, 0.0, -0.5, -0.5, -0.5, -0.5, 0.0, -0.5,
+        ];
+        assert_eq!(rewards, golden_rewards);
+        let golden_total_reads: u64 = 72;
+        let golden_hit_rate: f64 = 0.0;
+        let golden_writes: Vec<u64> = vec![5, 6, 4, 6, 7];
+        let m = env.cache_metrics();
+        assert_eq!(m.total_reads, golden_total_reads);
+        assert_eq!(m.cache_hit_rate, golden_hit_rate);
+        assert_eq!(env.tier_write_counts_total(), golden_writes);
+    }
 }
