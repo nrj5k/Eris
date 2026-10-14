@@ -41,6 +41,8 @@ enum ModelType {
     Bandit,
     /// Tiered-LRU: zero-parameter recency heuristic baseline
     Lru,
+    /// Rlcm: tabular Q-learning light-loop baseline
+    Rlcm,
 }
 
 /// Exploration strategy for action selection
@@ -407,6 +409,11 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     // Check if using Tiered-LRU (deterministic heuristic, no backend needed)
     if matches!(args.model, ModelType::Lru) {
         return run_lru_training(args);
+    }
+
+    // Check if using RLCM (tabular Q light-loop, no backend needed)
+    if matches!(args.model, ModelType::Rlcm) {
+        return run_rlcm_training(args);
     }
 
     // Check if using MetisV2 (fused model via burnme-rly)
@@ -2523,6 +2530,17 @@ fn run_lru_training(args: &Args) -> Result<(), String> {
     )
 }
 
+/// Train RLCM (tabular Q-learning tier placement) on the light loop.
+///
+/// Non-NN baseline: single env, ε-greedy over the 5 write tiers,
+/// read-reward attribution to the placing decision (α=0.1, γ=0.7 —
+/// the RLCM family's cited hyperparameters; see src/policies/rlcm.rs).
+fn run_rlcm_training(args: &Args) -> Result<(), String> {
+    run_light_loop(args, "RLCM", "rlcm", "rlcm", |action_dim| {
+        Box::new(eris::policies::RlcmPolicy::new(action_dim, args.seed))
+    })
+}
+
 // ============================================================================
 // TESTS
 // ============================================================================
@@ -2598,6 +2616,12 @@ mod tests {
                 .unwrap()
                 .model,
             ModelType::Lru
+        ));
+        assert!(matches!(
+            Args::try_parse_from(&["train_model", "--model", "rlcm"])
+                .unwrap()
+                .model,
+            ModelType::Rlcm
         ));
     }
 
