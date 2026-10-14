@@ -134,6 +134,9 @@ pub struct IOBufferEnv {
     max_frequency: u32,
     /// Standard deviation of Gaussian noise added to latency (0.0 = no noise)
     noise_std: f64,
+    /// Opt-in hotness-score threshold for the write slow-path sweep.
+    /// Default `None` preserves exact legacy behavior.
+    evict_below_score: Option<f32>,
     /// Cumulative per-tier hit counts across ALL episodes (survive resets).
     /// Indexed by tier. Accumulated in reset() before buffer counters clear.
     cumulative_tier_hits: Vec<u64>,
@@ -232,6 +235,7 @@ impl IOBufferEnv {
             max_blob_size,
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
+            evict_below_score: None,
             cumulative_tier_hits: vec![0; tier_configs_len],
             cumulative_tier_writes: vec![0; tier_configs_len],
             not_found_reads: 0,
@@ -297,6 +301,7 @@ impl IOBufferEnv {
             max_blob_size,
             max_frequency,
             noise_std: noise_std.unwrap_or(0.0),
+            evict_below_score: None,
             cumulative_tier_hits: vec![0; tier_configs_len],
             cumulative_tier_writes: vec![0; tier_configs_len],
             not_found_reads: 0,
@@ -358,6 +363,67 @@ impl IOBufferEnv {
         Ok(reward)
     }
 
+    /// Sweep every blob in `tier_idx` whose hotness score is strictly below
+    /// `threshold`, cascading demote them exactly like `handle_write` eviction.
+    /// Restore a blob to the original tier if demotion fails, mirroring the
+    /// existing restore-on-failure semantics.
+    fn evict_below_in_tier(&mut self, tier_idx: usize, threshold: f32) -> Result<()> {
+        // Collect eviction targets first so we never hold a tier reference while
+        // mutating the same tier below.
+        let to_evict: Vec<(String, f64)> = {
+            let tier = self
+                .buffer
+                .get_tier_ref(tier_idx)
+                .ok_or(EnvError::InvalidTierIndex {
+                    provided: tier_idx,
+                    max: self.buffer.num_tiers() - 1,
+                })?;
+            let blob_ids: Vec<String> = tier.storage_keys();
+            blob_ids
+                .iter()
+                .filter_map(|blob_id| {
+                    let recency = self.tracker.get_recency(blob_id, self.current_time_ms);
+                    let frequency = self.tracker.get_frequency(blob_id);
+
+                    // Same hotness formula as `find_eviction_candidate`.
+                    let score = if recency.is_finite() {
+                        (frequency as f32 + 1.0) / (recency + 1.0)
+                    } else {
+                        0.0 // Never accessed = coldest = evict immediately
+                    };
+
+                    if score < threshold {
+                        tier.peek_size(blob_id).map(|size| (blob_id.clone(), size))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+
+        for (blob_id, size) in to_evict {
+            let removed = self
+                .buffer
+                .get_tier(tier_idx)
+                .is_some_and(|t| t.remove(&blob_id));
+
+            if !removed {
+                continue;
+            }
+
+            let demoted = self.cascade_demote(&blob_id, size, tier_idx + 1);
+
+            if !demoted {
+                // Demotion failed - RESTORE to avoid data loss
+                if let Some(tier) = self.buffer.get_tier(tier_idx) {
+                    let _ = tier.write(&blob_id, size);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     /// Handle write operation to a specific tier.
     ///
     /// Successful writes are reward-neutral (0.0). The value of a placement
@@ -386,6 +452,9 @@ impl IOBufferEnv {
         }
 
         // Slow path: evict from TARGET tier with cascading demotion
+        if let Some(t) = self.evict_below_score {
+            self.evict_below_in_tier(tier_idx, t)?;
+        }
         let max_attempts = self.buffer.num_tiers() * 2;
 
         for _ in 0..max_attempts {
@@ -673,6 +742,18 @@ impl IOBufferEnv {
     /// Get cumulative not-found reads (blob not in any tier)
     pub fn not_found_reads(&self) -> u64 {
         self.not_found_reads
+    }
+
+    /// Get the id of the current trace blob, if any.
+    pub fn current_blob_id(&self) -> Option<&str> {
+        self.current_blob.as_ref().map(|b| b.offset_id.as_str())
+    }
+
+    /// Opt-in: default None = exact legacy behavior. Persists across reset() (like noise_std).
+    /// Consulted only on the write slow path (when the target tier must evict).
+    /// Setting None restores legacy behavior.
+    pub fn set_evict_below_score(&mut self, threshold: Option<f32>) {
+        self.evict_below_score = threshold;
     }
 
     /// Get cache capacity info (dataset size, scaled capacities, fraction)
@@ -1603,5 +1684,180 @@ mod tests {
         assert_eq!(m.total_reads, golden_total_reads);
         assert_eq!(m.cache_hit_rate, golden_hit_rate);
         assert_eq!(env.tier_write_counts_total(), golden_writes);
+    }
+
+    #[test]
+    fn test_current_blob_id_tracks_trace() {
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+        env.reset();
+        let initial_id = env.current_blob_id();
+        assert!(
+            initial_id.is_some(),
+            "current_blob_id must be Some after reset"
+        );
+        assert!(
+            !initial_id.unwrap().is_empty(),
+            "current_blob_id must be non-empty"
+        );
+
+        // Inject a synthetic blob so the next step is guaranteed to show a change
+        // once the env advances to the following trace record.
+        env.current_blob = Some(BlobData {
+            offset_id: "injected_current_blob".to_string(),
+            offset_size: 1.0,
+            io_op: "write".into(),
+            ..Default::default()
+        });
+        let first_step_id = env.current_blob_id().unwrap().to_string();
+
+        let mut changed = false;
+        let mut last_id = first_step_id;
+        for step in 0..10 {
+            let action = step % 10;
+            let (_obs, _reward, done) = env.step(action);
+            assert!(!done, "trace should not be exhausted within 10 steps");
+
+            let id = env.current_blob_id();
+            assert!(
+                id.is_some(),
+                "current_blob_id must remain Some after each step"
+            );
+            let id_str = id.unwrap().to_string();
+            if id_str != last_id {
+                changed = true;
+            }
+            last_id = id_str;
+        }
+        assert!(
+            changed,
+            "current_blob_id should change at least once across 10 steps"
+        );
+    }
+
+    #[test]
+    fn test_evict_below_score_sweeps_untracked() {
+        let blob_size = 1_300_000.0;
+        let untracked = vec!["untracked_0", "untracked_1", "untracked_2"];
+
+        // --- Hook enabled: all cold, untracked blobs are swept. ---
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+        env.reset();
+        {
+            let tier0 = env.buffer.get_tier(0).unwrap();
+            for id in &untracked {
+                assert!(tier0.write(*id, blob_size).is_ok());
+            }
+        }
+        assert_eq!(env.buffer.get_tier_ref(0).unwrap().item_count(), 3);
+
+        env.set_evict_below_score(Some(0.5));
+        env.current_blob = Some(BlobData {
+            offset_id: "pressure_blob".to_string(),
+            offset_size: blob_size,
+            io_op: "write".into(),
+            ..Default::default()
+        });
+        let action = crate::models::encode_action(0, 1);
+        let (_obs, reward, _done) = env.step(action);
+        assert_eq!(reward, 0.0, "pressured write with sweep should succeed");
+
+        let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
+        for id in &untracked {
+            assert!(
+                !tier0_ref.contains(*id),
+                "untracked blob {} should be swept from tier 0",
+                id
+            );
+        }
+
+        // --- Control: default None evicts only the single coldest candidate. ---
+        let mut env2 = create_test_env().expect("fixture should exist for control");
+        env2.reset();
+        {
+            let tier0 = env2.buffer.get_tier(0).unwrap();
+            for id in &untracked {
+                assert!(tier0.write(*id, blob_size).is_ok());
+            }
+        }
+        env2.current_blob = Some(BlobData {
+            offset_id: "pressure_blob_ctrl".to_string(),
+            offset_size: blob_size,
+            io_op: "write".into(),
+            ..Default::default()
+        });
+        let action2 = crate::models::encode_action(0, 1);
+        let (_obs, reward2, _done) = env2.step(action2);
+        assert_eq!(reward2, 0.0, "legacy pressured write should succeed");
+
+        let survivors = untracked
+            .iter()
+            .filter(|id| env2.buffer.get_tier_ref(0).unwrap().contains(**id))
+            .count();
+        assert!(
+            survivors >= 2,
+            "legacy eviction should leave at least two untracked blobs, found {}",
+            survivors
+        );
+    }
+
+    #[test]
+    fn test_evict_threshold_persists_across_reset() {
+        let blob_size = 1_300_000.0;
+        let untracked = vec![
+            "untracked_reset_0",
+            "untracked_reset_1",
+            "untracked_reset_2",
+        ];
+
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+        env.reset();
+        env.set_evict_below_score(Some(0.5));
+        env.reset(); // threshold must survive
+
+        {
+            let tier0 = env.buffer.get_tier(0).unwrap();
+            for id in &untracked {
+                assert!(tier0.write(*id, blob_size).is_ok());
+            }
+        }
+        env.current_blob = Some(BlobData {
+            offset_id: "pressure_blob_reset".to_string(),
+            offset_size: blob_size,
+            io_op: "write".into(),
+            ..Default::default()
+        });
+        let action = crate::models::encode_action(0, 1);
+        let (_obs, reward, _done) = env.step(action);
+        assert_eq!(
+            reward, 0.0,
+            "pressured write after reset with preserved threshold should succeed"
+        );
+
+        let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
+        for id in &untracked {
+            assert!(
+                !tier0_ref.contains(*id),
+                "untracked blob {} should be swept after reset",
+                id
+            );
+        }
     }
 }
