@@ -79,6 +79,26 @@ impl CacheusPolicy {
     fn is_write(obs: &[f64]) -> bool {
         obs.get(11).copied().unwrap_or(0.0) >= 0.5
     }
+
+    /// Test support: which expert placed this blob (0 = SR-LRU, 1 = CR-LFU)?
+    pub fn expert_for(&self, id: &str) -> Option<u8> {
+        self.attribution.get(id).copied()
+    }
+
+    /// Test support: the current partition weight.
+    pub fn partition_w(&self) -> f64 {
+        self.partition_w
+    }
+
+    /// Test support: (ema_recency, ema_frequency).
+    pub fn emas(&self) -> (f64, f64) {
+        (self.ema_recency, self.ema_frequency)
+    }
+
+    /// Test support: set the partition weight (for deterministic tests).
+    pub fn set_partition_w(&mut self, w: f64) {
+        self.partition_w = w;
+    }
 }
 
 impl CachePolicy for CacheusPolicy {
@@ -110,30 +130,114 @@ impl CachePolicy for CacheusPolicy {
         self.last_expert.set(expert);
         let tier = self.hotness_to_tier(hotness);
         Action::Discrete(tier * 2 + 1) // write action for the chosen tier
-                                       // attribution recording happens in update() (task D3b) — select_action
-                                       // takes &self and cannot mutate the map; the loop hands the blob id
-                                       // via note_current_blob and update() records the placing expert.
     }
 
-    // NOTE on attribution: recording the placing expert needs &mut self, so
-    // it lives in update() — which reads self.current_blob (set by
-    // note_current_blob) and reconstructs the expert choice from the action.
-    // D3b implements update() with: expert = if last_u < w ... — to make
-    // that possible, store the LAST sampled u and the chosen expert here:
-    // add fields `last_u: f64` and `last_expert: u8` to the struct (private),
-    // set them in select_action before returning, and have D3b's update()
-    // read them. (This is the locked inter-task contract.)
+    fn update(&mut self, transition: &super::policy::Transition) -> f32 {
+        let obs: Vec<f64> = match &transition.state {
+            State::Raw(v) => v.clone(),
+            State::Features(f) => f.iter().map(|&x| x as f64).collect(),
+            State::Empty => return 0.0,
+        };
+        let is_write = Self::is_write(&obs);
 
-    fn update(&mut self, _transition: &super::policy::Transition) -> f32 {
-        0.0 // D3b implements the hill-climb + attribution EMA
+        if is_write {
+            // Record which expert placed this blob (from select_action's
+            // last_u/last_expert — the inter-task contract).
+            if let Some(id) = &self.current_blob {
+                self.attribution.insert(id.clone(), self.last_expert.get());
+            }
+            self.write_steps += 1;
+            if self.write_steps % HILL_EVERY == 0 {
+                // Hill-climb toward the currently-winning expert.
+                if self.ema_recency > self.ema_frequency {
+                    self.partition_w += HILL_DELTA;
+                } else {
+                    self.partition_w -= HILL_DELTA;
+                }
+                // Random restart (escapes local optima, FAST '21 style).
+                let restart = {
+                    let mut rng = self.rng.borrow_mut();
+                    rng.random::<f64>() < RESTART_PROB
+                };
+                if restart {
+                    let w = {
+                        let mut rng = self.rng.borrow_mut();
+                        W_MIN + rng.random::<f64>() * (W_MAX - W_MIN)
+                    };
+                    self.partition_w = w;
+                }
+                self.partition_w = self.partition_w.clamp(W_MIN, W_MAX);
+            }
+            0.0
+        } else {
+            // READ: update the placing expert's reward EMA.
+            if let Some(id) = &self.current_blob {
+                if let Some(&expert) = self.attribution.get(id) {
+                    match expert {
+                        0 => {
+                            self.ema_recency +=
+                                EMA_ALPHA * (transition.reward as f64 - self.ema_recency)
+                        }
+                        _ => {
+                            self.ema_frequency +=
+                                EMA_ALPHA * (transition.reward as f64 - self.ema_frequency)
+                        }
+                    }
+                }
+            }
+            0.0
+        }
     }
 
-    fn save(&self, _path: &Path) -> Result<(), Box<dyn Error>> {
-        Ok(()) // D3b implements custom JSON serialization
+    fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+        let payload = serde_json::json!({
+            "policy": "cacheus-inspired",
+            "num_actions": self.num_actions,
+            "partition_w": self.partition_w,
+            "ema_recency": self.ema_recency,
+            "ema_frequency": self.ema_frequency,
+            "write_steps": self.write_steps,
+            "seed": self.seed,
+            "attribution_len": self.attribution.len(),
+        });
+        std::fs::write(path, serde_json::to_string_pretty(&payload)?)?;
+        Ok(())
     }
 
-    fn load(&mut self, _path: &Path) -> Result<(), Box<dyn Error>> {
-        Ok(()) // D3b implements
+    fn load(&mut self, path: &Path) -> Result<(), Box<dyn Error>> {
+        let text = std::fs::read_to_string(path)?;
+        let payload: serde_json::Value = serde_json::from_str(&text)?;
+        if let Some(v) = payload.get("partition_w").and_then(|x| x.as_f64()) {
+            self.partition_w = v;
+        }
+        if let Some(v) = payload.get("ema_recency").and_then(|x| x.as_f64()) {
+            self.ema_recency = v;
+        }
+        if let Some(v) = payload.get("ema_frequency").and_then(|x| x.as_f64()) {
+            self.ema_frequency = v;
+        }
+        if let Some(v) = payload.get("write_steps").and_then(|x| x.as_u64()) {
+            self.write_steps = v;
+        }
+        if let Some(v) = payload.get("seed").and_then(|x| x.as_u64()) {
+            self.seed = v;
+            self.rng = std::cell::RefCell::new(Pcg64::seed_from_u64(v));
+        }
+        self.attribution.clear(); // placements are per-episode
+        Ok(())
+    }
+
+    fn on_episode_start(&mut self) {
+        // Per-episode: placements die with the episode; w and the expert
+        // EMAs persist across episodes.
+        self.attribution.clear();
+    }
+
+    fn training_diagnostics(&self) -> String {
+        format!(
+            "w={:.3} ema_lru={:.3} ema_lfu={:.3}",
+            self.partition_w, self.ema_recency, self.ema_frequency
+        )
     }
 
     fn policy_type(&self) -> PolicyType {
