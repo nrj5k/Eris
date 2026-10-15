@@ -135,3 +135,137 @@ T0-T3 scaled set, and are VOID. Re-collection is required.
 GTC exclusion (§5) remains valid under the new semantics: at f = 0.25
 the scaled T0 capacity for the 27 KB GTC dataset is ~61 bytes — still
 sub-capacity.
+
+## 10. Light-loop baselines
+
+The light-loop family is the non-NN comparison set: Tiered-LRU
+(deterministic heuristic), RLCM (tabular Q-learning), and CACHEUS-inspired
+(expert competition). All three run under the same forced-op and reward
+semantics as every other policy (§1, §2), on a single env through one
+shared runner, and all three carry the light-loop era marker so their
+rows cannot be confused with coordinator-era collections.
+
+**Runner contract** (`run_light_loop`, src/bin/train_model.rs): a single
+IOBufferEnv — no VecEnv, no Burn backend, no replay buffer — stepped for
+episodes x max_steps; production collection is 100 x 500 = 50k steps
+(scripts/run_experiments.sh passes the same episodes and max-steps to this
+family as to the coordinator policies). The runner prints
+`[TRAIN-METHOD] light-loop` and writes `"training_method": "light-loop"`
+into the results JSON; the parse_logs era-mixing guard matches the
+printed line, and the same marker rides on the JSON row, so the era is
+recoverable from both the log and the row. The results JSON uses the same
+row schema as the coordinator results (identity, tier-capacity,
+cache-metric, and `tier_write_counts` fields identical); the NN-only
+training fields (`final_loss`, `best_reward`) are absent because these
+policies have no training loss. The runner threads four per-step side
+channels through the loop, with no-op defaults on `CachePolicy`
+(src/policies/policy.rs):
+
+| Channel | Purpose | Default |
+|---|---|---|
+| `note_current_blob` | identity of the trace blob about to be processed; enables per-blob read-reward attribution | no-op |
+| `on_episode_start` | per-episode clearing, called at every `env.reset()` | no-op |
+| `eviction_threshold` | opt-in proactive-eviction threshold handed to the env each step | None (legacy eviction only) |
+| `training_diagnostics` | per-policy suffix on the every-10-episodes progress print | empty |
+
+**Env hooks (light-loop feature-audit D0b, commit 021e75c).**
+`IOBufferEnv::current_blob_id()` returns the id of the trace blob about
+to be processed — the runner hands it to `note_current_blob` each step.
+`IOBufferEnv::set_evict_below_score(Option<f32>)` is the opt-in
+proactive-eviction hook. None — the default, and the Tiered-LRU setting —
+is the exact legacy behavior: the pinned golden rollout test
+(`test_env_golden_rollout`, commit 9cef7b2) replays a 200-step seeded
+rollout with a deterministic action script and asserts the reward vector
+and cache metrics bit-identical, proving the hooks are additive. When
+Some(t), the hook is consulted only on the write slow path (after a
+direct placement fails): it sweeps every blob in the target tier whose
+hotness score is strictly below t, using the same score formula and
+cascade-demote (with restore-on-failure) semantics as legacy eviction.
+The threshold persists across `reset()`, like `noise_std`.
+
+**Tiered-LRU** (src/policies/lru_baseline.rs): zero parameters, no RNG —
+deterministic, so its seeds axis is n=1 by construction. Reads request
+tier 0 (the env's all-tier search finds the blob wherever it lives);
+writes map blob hotness — ((1 - age) + frequency) / 2 — onto the ladder
+by the linear rule tier = floor((1 - hotness) x (num_tiers - 1)),
+clamped to num_tiers - 2. The rule excludes only the tape tier (the
+env's overflow fallback): with the 5-tier ladder the usable set is T0-T3,
+so the coldest writes land in the HDD backend, whose reads are misses
+per §2. `update` is a no-op — the LRU character comes entirely from the
+env's recency-based eviction. Since the runner extraction (commit
+73ff232) the policy is a thin wrapper over `run_light_loop` with
+byte-identical observable behavior.
+
+**RLCM** (src/policies/rlcm.rs): tabular Q-learning tier placement — an
+honest representative of the RLCM family (cut-dicl RL Cache Manager,
+SMACC) trained under eris's semantics, NOT the original system. The
+hyperparameters are the family's cited values, α = 0.1 and γ = 0.7.
+State = (T0, T1, T2 utilization buckets x hotness bucket), 3 buckets
+each, 81 context keys in total. Per-tier initial Q encodes the §2 reward
+structure as a prior: cache tiers 0.0, backend tiers -0.5. Actions are
+the 5 write tiers; reads request tier 0. Exploration is ε-greedy over the
+5 write tiers (ε: 1.0 -> 0.01, x0.995 per write step); explore draws are
+uniform over all tiers including the backend (admission control), and
+greedy selection breaks ties first-max — on all-equal unseen rows this
+picks tier 0, the fastest tier. Read rewards are attributed to the blob's
+most recent write placement: each write records (context, tier) in a
+pending map keyed by blob id, and each read of that blob applies the Q
+update Q(s,a) += α * (r + γ * max Q(s') - Q(s,a)), bootstrapped from the
+read-time context s'. This is the honest adaptation of
+write-reward-neutrality (§2): the placement decision's value arrives
+through future read rewards, bootstrapped from the read-time context. The
+pending map is cleared per episode (`on_episode_start`); the Q-table and
+ε persist across episodes. RLCM's "eviction agent" is the D0b hook:
+eviction_threshold = Some(1.0) sweeps untracked/demoted blobs (score 0.0)
+under write pressure before legacy eviction.
+
+**CACHEUS-inspired** (src/policies/cacheus.rs): two experts compete for
+each write — SR-LRU (recency: hotness = 1 - age) and CR-LFU (frequency:
+hotness = frequency) — via a stochastic partition: a draw u per write,
+u < w -> SR-LRU, else CR-LFU; w starts at 0.5. Each write records which
+expert placed the blob; each read of that blob updates the placing
+expert's reward EMA (α = 0.01). Every 100 write steps the partition
+hill-climbs toward the higher-EMA expert (+/-0.05, clamped to
+[0.05, 0.95], with a 1% random restart). The chosen expert's hotness maps
+to a tier by the Tiered-LRU linear rule (tape excluded). w and the
+expert EMAs persist across episodes; the attribution map is per-episode.
+This policy supersedes an internal softmax-bandit stub that was not
+CACHEUS (commit c74dbdd).
+
+**Disclosure:** CACHEUS-inspired is an adaptation of Rodriguez et al.
+(FAST '21) expert competition to eris's tier-placement action space —
+NOT the original CACHEUS, which performs single-tier replacement with
+SR-LRU/CR-LFU cache structures. The experts here are tier-mapping
+heuristics competing via per-blob reward attribution.
+
+**Bandit family note.** The Contextual Bandit is no longer part of this
+family: its training moved to the GpuTrainingCoordinator (commit
+dadd253) — the 32-env lockstep VecEnv of §7, with batched persistent-Adam
+updates — and its runs print `[TRAIN-METHOD] coordinator` and carry
+`"training_method": "coordinator"`. The parse_logs era-mixing guard
+rejects mixed-identity collections: runs that share an identity key
+(policy, trace, seed, noise, cache_fraction) but carry different
+training-method markers (e.g. old-bandit light-loop rows vs new-bandit
+coordinator rows) draw a stderr WARNING and a training_method_mismatches
+entry in the aggregates provenance, so mixed-era rows cannot be
+aggregated silently.
+
+Light-loop commit map (the tags below are the light-loop feature-audit
+series from the commit subjects — a separate numbering from the
+semantics-audit D1-D8 of §1-§9):
+
+| Item | Commit |
+|---|---|
+| Golden default-path rollout fixture (D0a) | 9cef7b2 |
+| Env hooks: opt-in proactive eviction + blob-id query (D0b) | 021e75c |
+| CachePolicy light-loop side channels (D1) | 0629d21 |
+| RLCM tabular Q core / read attribution / tests (D2a-D2c) | e705a0e, 328a0fe, c77f670 |
+| CACHEUS experts / hill-climb / tests (D3a-D3c) | c74dbdd, 266f7d5, 4d511fe |
+| Generic run_light_loop; Tiered-LRU thin wrapper (D4) | 73ff232 |
+| RLCM CLI and dispatch wiring (D5) | c525b64 |
+| CACHEUS routed through the light loop (D6) | 09775ba |
+| VALID_POLICIES registration + family comment (D7) | ab5df08 |
+| parse_logs accepts rlcm and cacheus policies (D8) | 8ade801 |
+| Figure rows for RLCM and CACHEUS-insp (D9) | cf7c0e1 |
+| training_method era markers in log + JSON / parse guard | e68d4d9, b1a0e9b |
+| Bandit migrated to GpuTrainingCoordinator | dadd253 |
