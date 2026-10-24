@@ -1,8 +1,8 @@
-//! Verify a MetisV2 checkpoint artifact.
+//! Verify a checkpoint artifact for MetisV2 or standalone DQN.
 //!
-//! Reads model.mpk, target_model.mpk and metadata.json from the supplied
-//! checkpoint directory, reports architecture/param count and the maximum
-//! absolute difference between the policy and target weights.
+//! Reads model/target weights and metadata.json from the supplied checkpoint
+//! directory, reports architecture/param count and the maximum absolute
+//! difference between the policy and target weights.
 
 use std::path::PathBuf;
 
@@ -11,17 +11,30 @@ use burn::module::{Module, ModuleVisitor, Param};
 use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
 use burn::tensor::Tensor;
 use burnme_rly::models::metis_v2_model::MetisV2Model;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
+
+use eris::config::DQNConfig;
+use eris::models::QNetwork;
 
 type Backend = NdArray;
 
 #[derive(Parser)]
 #[command(name = "verify_checkpoint")]
-#[command(about = "Verify a MetisV2 checkpoint artifact")]
+#[command(about = "Verify a MetisV2 or DQN checkpoint artifact")]
 struct Args {
-    /// Checkpoint directory containing model.mpk, target_model.mpk, metadata.json
+    /// Checkpoint directory containing model/target weights and metadata.json
     #[arg(short, long)]
     path: PathBuf,
+
+    /// Policy type of the checkpoint artifact
+    #[arg(long, value_enum, default_value_t = Policy::MetisV2)]
+    policy: Policy,
+}
+
+#[derive(Clone, Debug, ValueEnum)]
+enum Policy {
+    MetisV2,
+    Dqn,
 }
 
 struct ShapeVisitor {
@@ -54,34 +67,19 @@ impl ModuleVisitor<Backend> for ParamCollector {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
-
-    let model_path = args.path.join("model.mpk");
-    let target_path = args.path.join("target_model.mpk");
-    let meta_path = args.path.join("metadata.json");
-
-    for path in [&model_path, &target_path, &meta_path] {
-        if !path.exists() {
-            eprintln!("ERROR: missing checkpoint file: {}", path.display());
-            std::process::exit(1);
-        }
-    }
-
+fn print_metadata(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     println!("=== metadata.json ===");
-    println!("{}", std::fs::read_to_string(&meta_path)?);
+    println!("{}", std::fs::read_to_string(path)?);
+    Ok(())
+}
 
-    let device = burn::backend::ndarray::NdArrayDevice::Cpu;
-    let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-
-    let model = MetisV2Model::<Backend>::new(32, 20, 10, &device);
-    let model = model.clone().load_file(&model_path, &recorder, &device)?;
-
-    let target = MetisV2Model::<Backend>::new(32, 20, 10, &device);
-    let target = target.clone().load_file(&target_path, &recorder, &device)?;
-
+fn print_model_report<M: Module<Backend>>(
+    model: &M,
+    target: &M,
+    model_name: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let num_params = model.num_params();
-    println!("MODEL=MetisV2 PARAMS={}", num_params);
+    println!("MODEL={} PARAMS={}", model_name, num_params);
 
     let mut shape_visitor = ShapeVisitor { lines: Vec::new() };
     model.visit(&mut shape_visitor);
@@ -127,4 +125,88 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+fn verify_metis_v2(
+    path: &std::path::Path,
+    device: &burn::backend::ndarray::NdArrayDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let model_path = path.join("model.mpk");
+    let target_path = path.join("target_model.mpk");
+    let meta_path = path.join("metadata.json");
+
+    for p in [&model_path, &target_path, &meta_path] {
+        if !p.exists() {
+            eprintln!("ERROR: missing checkpoint file: {}", p.display());
+            std::process::exit(1);
+        }
+    }
+
+    print_metadata(&meta_path)?;
+
+    let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+
+    let model = MetisV2Model::<Backend>::new(32, 20, 10, device);
+    let model = model.clone().load_file(&model_path, &recorder, device)?;
+
+    let target = MetisV2Model::<Backend>::new(32, 20, 10, device);
+    let target = target.clone().load_file(&target_path, &recorder, device)?;
+
+    print_model_report(&model, &target, "MetisV2")
+}
+
+fn verify_dqn(
+    path: &std::path::Path,
+    device: &burn::backend::ndarray::NdArrayDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let model_path = path.join("q_network.mpk");
+    let target_path = path.join("target_network.mpk");
+    let meta_path = path.join("metadata.json");
+
+    for p in [&model_path, &target_path, &meta_path] {
+        if !p.exists() {
+            eprintln!("ERROR: missing checkpoint file: {}", p.display());
+            std::process::exit(1);
+        }
+    }
+
+    print_metadata(&meta_path)?;
+
+    let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+
+    let dqn_config = DQNConfig::builder()
+        .input_dim(32)
+        .hidden_layers(vec![128, 128])
+        .action_dim(10)
+        .dueling(true)
+        .build()?;
+
+    let model: QNetwork<Backend> = dqn_config.init(device);
+    let model = model.clone().load_file(&model_path, &recorder, device);
+
+    let target: QNetwork<Backend> = dqn_config.init(device);
+    let target = target.clone().load_file(&target_path, &recorder, device);
+
+    match (model, target) {
+        (Ok(model), Ok(target)) => print_model_report(&model, &target, "DQN"),
+        (Err(err), _) => {
+            eprintln!("ERROR: failed to load q_network.mpk into current QNetwork");
+            Err(format!("{err}").into())
+        }
+        (_, Err(err)) => {
+            eprintln!("ERROR: failed to load target_network.mpk into current QNetwork");
+            Err(format!("{err}").into())
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+
+    let device = burn::backend::ndarray::NdArrayDevice::Cpu;
+
+    match args.policy {
+        Policy::MetisV2 => verify_metis_v2(&args.path, &device),
+        Policy::Dqn => verify_dqn(&args.path, &device),
+    }
 }
