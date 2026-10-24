@@ -31,6 +31,8 @@ pub struct TrainingConfig {
     pub warmup_strategy: crate::warmup::WarmupStrategy,
     /// Optional deterministic seed for random warmup generation.
     pub seed: Option<u64>,
+    /// Frozen evaluation mode: when true, the coordinator performs NO training, NO buffer pushes, NO ε decay, NO target updates, and NO checkpoint saves — the loop only steps environments with the (loaded) policy and collects metrics. Serves frozen-weights evaluations (deployed policy with all online updates disabled).
+    pub frozen: bool,
 }
 
 impl TrainingConfig {
@@ -47,6 +49,7 @@ impl TrainingConfig {
             use_parallel: false,
             warmup_strategy: crate::warmup::WarmupStrategy::PureRandom,
             seed: None,
+            frozen: false,
         }
     }
 
@@ -89,6 +92,12 @@ impl TrainingConfig {
     /// Set deterministic seed for warmup generation and buffer filling.
     pub fn with_seed(mut self, seed: Option<u64>) -> Self {
         self.seed = seed;
+        self
+    }
+
+    /// Set frozen evaluation mode.
+    pub fn with_frozen(mut self, frozen: bool) -> Self {
+        self.frozen = frozen;
         self
     }
 
@@ -312,7 +321,9 @@ impl GpuTrainingCoordinator {
                     done: result.done,
                 });
             }
-            agent.buffer_mut().push_batch(transitions);
+            if !self.config.frozen {
+                agent.buffer_mut().push_batch(transitions);
+            }
 
             // Update observations for next step - get fresh observations after resets
             observations = env.get_current_observations(&step_results, &reset_obs)?;
@@ -330,7 +341,7 @@ impl GpuTrainingCoordinator {
                 self.config.train_frequency,
             );
 
-            if should_train {
+            if !self.config.frozen && should_train {
                 // Use warmup-aware training function to properly handle warmup completion
                 // This ensures is_warmup_complete is set to true when buffer has enough samples
                 if let Some(loss) =
@@ -370,7 +381,7 @@ impl GpuTrainingCoordinator {
             // only moves in multiples of num_envs). Use a threshold accumulator so
             // checkpoints fire as close as possible to the configured interval even
             // when total_steps advances in num_envs-sized jumps.
-            if total_steps >= next_checkpoint_step {
+            if !self.config.frozen && total_steps >= next_checkpoint_step {
                 let checkpoint_path = format!("{}_step_{}", checkpoint_prefix, total_steps);
                 match agent.save_checkpoint(&checkpoint_path) {
                     Ok(_) => log::info!("Saved checkpoint: {}", checkpoint_path),
@@ -589,6 +600,21 @@ mod tests {
         assert_eq!(coordinator.config.episodes, config.episodes);
         assert_eq!(coordinator.config.max_steps, config.max_steps);
         assert_eq!(coordinator.config.batch_size, config.batch_size);
+    }
+
+    #[test]
+    fn test_training_config_frozen_default_false() {
+        let config = TrainingConfig::new(100, 500, 256);
+        assert!(!config.frozen);
+    }
+
+    #[test]
+    fn test_training_config_with_frozen_builder() {
+        let config = TrainingConfig::new(100, 500, 256).with_frozen(true);
+        assert!(config.frozen);
+
+        let config = config.with_frozen(false);
+        assert!(!config.frozen);
     }
 }
 
@@ -1151,6 +1177,77 @@ mod integration_tests {
         assert!(
             agent.save_calls.get() >= 2,
             "threshold checkpoint gate should fire at least twice with num_envs=4, interval=6; old is_multiple_of gate would fire 0 times"
+        );
+    }
+
+    #[test]
+    fn test_frozen_run_no_training_no_checkpoints() {
+        // Frozen evaluation mode must disable all online updates: no training,
+        // no target updates, no checkpoint saves, and no epsilon decay.
+        let config = TrainingConfig::new(5, 40, 32)
+            .with_train_frequency(1)
+            .with_warmup_batch_size(32)
+            .with_checkpoint_interval(6)
+            .with_frozen(true);
+        let coordinator = GpuTrainingCoordinator::new(config);
+        let mut agent = TargetTrackingAgent::new(true);
+        let mut env = ToyEnv::new(4);
+        let device = Default::default();
+
+        let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_frozen");
+
+        assert!(result.is_ok(), "Frozen run should complete without errors");
+        let metrics = result.unwrap();
+        assert!(
+            metrics.total_episodes > 0,
+            "Frozen run should still step environments and complete episodes"
+        );
+        assert_eq!(
+            agent.train_calls(),
+            0,
+            "Frozen run must not perform any training steps"
+        );
+        assert_eq!(
+            agent.update_calls(),
+            0,
+            "Frozen run must not update target network"
+        );
+        assert_eq!(
+            agent.save_calls.get(),
+            0,
+            "Frozen run must not save checkpoints"
+        );
+        let initial_epsilon = 1.0f32;
+        assert!(
+            (agent.epsilon() - initial_epsilon).abs() < 1e-6,
+            "Frozen run must not decay epsilon"
+        );
+    }
+
+    #[test]
+    fn test_non_frozen_run_trains() {
+        // Mirror of test_frozen_run_no_training_no_checkpoints: a non-frozen
+        // run with identical hyperparameters must actually perform training.
+        let config = TrainingConfig::new(5, 40, 32)
+            .with_train_frequency(1)
+            .with_warmup_batch_size(32)
+            .with_checkpoint_interval(100)
+            .with_frozen(false);
+        let coordinator = GpuTrainingCoordinator::new(config);
+        let mut agent = TargetTrackingAgent::new(true);
+        let mut env = ToyEnv::new(4);
+        let device = Default::default();
+
+        let result =
+            coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_non_frozen");
+
+        assert!(
+            result.is_ok(),
+            "Non-frozen run should complete without errors"
+        );
+        assert!(
+            agent.train_calls() > 0,
+            "Non-frozen run must perform training steps"
         );
     }
 }
