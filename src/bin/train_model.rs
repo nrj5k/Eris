@@ -238,6 +238,14 @@ struct Args {
     /// Logging verbosity level
     #[arg(long, value_enum, default_value = "info")]
     log_level: LogLevel,
+
+    /// Path to a checkpoint directory to load for frozen evaluation
+    #[arg(long, value_parser)]
+    load_checkpoint: Option<PathBuf>,
+
+    /// Frozen evaluation mode: disable all online updates and evaluate a loaded pretrained model
+    #[arg(long, default_value = "false")]
+    frozen: bool,
 }
 
 /// Convert CLI TraceFormat to library TraceFormat
@@ -247,6 +255,29 @@ fn to_trace_format(format: &TraceFormat) -> eris::TraceFormat {
         TraceFormat::Recorder => eris::TraceFormat::Recorder,
         TraceFormat::Dftracer => eris::TraceFormat::Dftracer,
     }
+}
+
+/// Validate frozen-evaluation flag combinations.
+fn validate_frozen_flags(args: &Args) -> Result<(), String> {
+    if args.frozen && args.load_checkpoint.is_none() {
+        return Err(
+            "ERROR: --frozen requires --load-checkpoint (a frozen run evaluates a loaded pretrained model)"
+                .to_string(),
+        );
+    }
+    if args.load_checkpoint.is_some() && !args.frozen {
+        return Err(
+            "ERROR: --load-checkpoint currently requires --frozen (resume-training without frozen is not supported yet)"
+                .to_string(),
+        );
+    }
+    if (args.frozen || args.load_checkpoint.is_some()) && !matches!(args.model, ModelType::MetisV2)
+    {
+        return Err(
+            "ERROR: frozen evaluation is currently supported for --model metis-v2 only".to_string(),
+        );
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -312,6 +343,12 @@ fn main() {
             "Error: Config path is not a file: {}",
             args.config.display()
         );
+        std::process::exit(1);
+    }
+
+    // Validate frozen-evaluation flag combinations before dispatch
+    if let Err(e) = validate_frozen_flags(&args) {
+        eprintln!("{}", e);
         std::process::exit(1);
     }
 
@@ -778,7 +815,25 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
 
     println!("MetisV2 policy initialized!");
 
-    // Create coordinator using burnme_rly GpuTrainingCoordinator
+    if let Some(ref path) = args.load_checkpoint {
+        let path_str = path.to_str().unwrap_or("checkpoints/metis_v2_final");
+        burnme_rly::traits::GpuTrainable::load_checkpoint(&mut policy, path_str)
+            .map_err(|e| format!("Failed to load checkpoint: {}", e))?;
+    }
+
+    if args.frozen {
+        policy.epsilon = 0.0;
+        let path = args
+            .load_checkpoint
+            .as_ref()
+            .expect("frozen requires --load-checkpoint");
+        println!(
+            "[FROZEN-EVAL] loaded checkpoint {}, epsilon forced to 0.0, ALL online updates disabled (no training, no buffer pushes, no target updates, no checkpoint saves)",
+            path.display()
+        );
+    }
+
+    // Create coordinator using burnme-rly GpuTrainingCoordinator
     // Note: VecEnv implements burnme_rly::VecEnvironment via re-export
     let training_config = burnme_rly::coordinator::TrainingConfig::new(
         args.episodes,
@@ -789,7 +844,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     .with_checkpoint_interval(50_000)
     .with_train_frequency(4)
     .with_progress_interval(args.progress_interval)
-    .with_seed(Some(args.seed));
+    .with_seed(Some(args.seed))
+    .with_frozen(args.frozen);
 
     let coordinator = burnme_rly::coordinator::GpuTrainingCoordinator::new(training_config);
 
@@ -802,9 +858,13 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
 
     // Final checkpoint (unconditional): mid-run step-keyed saves exist, but
     // CleanRL-style final save guarantees a model artifact for every run
-    match policy.save_checkpoint("checkpoints/metis_v2_final") {
-        Ok(_) => println!("[CHECKPOINT] Final model saved to checkpoints/metis_v2_final"),
-        Err(e) => eprintln!("[WARN] Final checkpoint save failed: {}", e),
+    if args.frozen {
+        println!("[FROZEN-EVAL] final checkpoint save skipped (frozen run)");
+    } else {
+        match policy.save_checkpoint("checkpoints/metis_v2_final") {
+            Ok(_) => println!("[CHECKPOINT] Final model saved to checkpoints/metis_v2_final"),
+            Err(e) => eprintln!("[WARN] Final checkpoint save failed: {}", e),
+        }
     }
 
     // Paper-correct cache hit/miss metrics (R1 experiment)
@@ -850,7 +910,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     );
 
     // Write structured JSON results for experiment analysis
-    let results_json = serde_json::json!({
+    let mut results_json = serde_json::json!({
         "policy": "metis-v2",
         "training_method": "coordinator",
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
@@ -887,6 +947,13 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
             "backend": args.backend,
         }
     });
+    if args.frozen {
+        results_json["frozen"] = serde_json::json!(args.frozen);
+        if let Some(ref path) = args.load_checkpoint {
+            results_json["loaded_checkpoint"] =
+                serde_json::json!(path.to_str().unwrap_or("unknown"));
+        }
+    }
 
     let results_dir = std::path::Path::new("results/experiments");
     std::fs::create_dir_all(results_dir)
@@ -895,14 +962,15 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("trace");
+    let frozen_suffix = if args.frozen { "_frozen" } else { "" };
     let frac_suffix = if args.cache_fraction != 1.0 {
         format!("_frac{:.2}", args.cache_fraction)
     } else {
         String::new()
     };
     let results_path = results_dir.join(format!(
-        "{}_{}_seed{}_noise{:.2}{}.json",
-        "metis-v2", trace_name, args.seed, args.noise_std, frac_suffix
+        "{}_{}_seed{}_noise{:.2}{}{}.json",
+        "metis-v2", trace_name, args.seed, args.noise_std, frozen_suffix, frac_suffix
     ));
     std::fs::write(
         &results_path,
@@ -2640,6 +2708,38 @@ mod tests {
         .unwrap();
         assert_eq!(args.warmup_batch_size, 4096);
         assert_eq!(args.warmup_steps, 500);
+    }
+
+    #[test]
+    fn test_frozen_flags_parse() {
+        let args =
+            Args::try_parse_from(&["train_model", "--frozen", "--load-checkpoint", "foo"]).unwrap();
+        assert!(args.frozen);
+        assert_eq!(args.load_checkpoint, Some(std::path::PathBuf::from("foo")));
+    }
+
+    #[test]
+    fn test_frozen_requires_checkpoint() {
+        let args = Args::try_parse_from(&["train_model", "--frozen"]).unwrap();
+        assert_eq!(
+            validate_frozen_flags(&args),
+            Err(
+                "ERROR: --frozen requires --load-checkpoint (a frozen run evaluates a loaded pretrained model)"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn test_load_requires_frozen() {
+        let args = Args::try_parse_from(&["train_model", "--load-checkpoint", "foo"]).unwrap();
+        assert_eq!(
+            validate_frozen_flags(&args),
+            Err(
+                "ERROR: --load-checkpoint currently requires --frozen (resume-training without frozen is not supported yet)"
+                    .to_string()
+            )
+        );
     }
 
     #[test]
