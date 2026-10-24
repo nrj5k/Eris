@@ -466,13 +466,16 @@ where
     }
 
     fn checkpoint_metadata(&self) -> crate::CheckpointMetadata {
-        crate::CheckpointMetadata::new_with_dims(
+        let mut metadata = crate::CheckpointMetadata::new_with_dims(
             self.checkpoint_name().to_string(),
             self.step_count,
             self.model.state_dim,
-            0, // action_dim - not applicable for MetisV2
-            0, // feature_dim - not applicable
-        )
+            self.model.action_dim,
+            self.model.feature_dim,
+        );
+        metadata.step_count = self.step_count;
+        metadata.epsilon = self.epsilon;
+        metadata
     }
 
     fn model(&self) -> &impl burn::module::Module<B> {
@@ -794,6 +797,55 @@ mod tests {
             fresh_policy.epsilon,
             saved_epsilon
         );
+    }
+
+    #[test]
+    fn test_save_checkpoint_populates_metadata() {
+        let device: NdArrayDevice = Default::default();
+        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let config = MetisV2Config::default();
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+
+        let checkpoint_path = std::env::temp_dir().join("metis_v2_policy_metadata_test");
+        let path_str = checkpoint_path.to_str().unwrap();
+        let _ = std::fs::remove_dir_all(&checkpoint_path);
+
+        policy.step_count = 1234;
+        policy.epsilon = 0.05;
+
+        policy
+            .save_checkpoint(path_str)
+            .expect("save_checkpoint should succeed");
+
+        let meta_path = checkpoint_path.join("metadata.json");
+        let metadata: crate::CheckpointMetadata =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+
+        assert_eq!(
+            metadata.step_count, 1234,
+            "metadata should persist step_count"
+        );
+        assert!(
+            (metadata.epsilon - 0.05).abs() < 1e-6,
+            "metadata should persist epsilon"
+        );
+        assert_eq!(
+            metadata.state_dim,
+            Some(8),
+            "metadata should persist state_dim"
+        );
+        assert_eq!(
+            metadata.action_dim,
+            Some(3),
+            "metadata should persist action_dim"
+        );
+        assert_eq!(
+            metadata.feature_dim,
+            Some(4),
+            "metadata should persist feature_dim"
+        );
+
+        let _ = std::fs::remove_dir_all(&checkpoint_path);
     }
 
     #[test]
