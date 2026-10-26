@@ -103,8 +103,15 @@ log "======================================== BUILD"
 log "Building CUDA release binary (this may take ~10 minutes the first time)..."
 cargo build --release --features cuda
 log "Frozen-tooling sanity check..."
-if ! ./target/release/train_model --frozen 2>&1 | grep -q "requires --load-checkpoint"; then
-  log "ERROR: frozen tooling not present — wrong commit?"; exit 1
+# NOTE: train_model --frozen intentionally exits 1 (the validation error).
+# Under `set -o pipefail` a direct pipe would inherit that exit and false-negative,
+# so capture the output first (neutralizing the intended exit) and grep the string.
+sanity_output="$(./target/release/train_model --frozen 2>&1 || true)"
+if ! grep -q "requires --load-checkpoint" <<< "$sanity_output"; then
+  log "ERROR: frozen tooling not present — wrong commit?"
+  log "Sanity output was:"
+  echo "$sanity_output" | sed 's/^/    /'
+  exit 1
 fi
 log "[OK] frozen tooling sanity check passed"
 
