@@ -101,7 +101,9 @@ fi
 # ============================ BUILD =========================================
 log "======================================== BUILD"
 log "Building CUDA release binary (this may take ~10 minutes the first time)..."
-cargo build --release --features cuda
+cargo build -r -F cuda
+log "Binary in use: $(ls -la --time-style=full-iso target/release/train_model | awk '{print $6, $7, $NF}')"
+log "Feature set: defaults (wgpu, parallel, spirv) + cuda (additive via -F)"
 log "Frozen-tooling sanity check..."
 # NOTE: train_model --frozen intentionally exits 1 (the validation error).
 # Under `set -o pipefail` a direct pipe would inherit that exit and false-negative,
