@@ -76,7 +76,21 @@ for entry in "${WORKLOADS[@]}"; do
   name="${entry%%|*}"; file="${entry#*|}"
   if [[ -f "$file" ]]; then
     size=$(stat -c%s "$file" 2>/dev/null || stat -f%z "$file" 2>/dev/null || echo "?")
-    log "  [OK]   $name -> $file (${size} bytes)"; WORKLOADS_OK+=("$entry")
+    log "  [OK]   $name -> $file (${size} bytes)"
+    # Read-structure pre-check (the LAMMPS lesson): a hit-rate metric is
+    # only meaningful if the eval window actually contains reads.
+    if [[ "$file" == *.csv ]]; then
+      reads_total=$(grep -c ",read" "$file" || true)
+      reads_window=$(head -501 "$file" | tail -500 | grep -c ",read" || true)
+      if [[ "$reads_window" -eq 0 ]]; then
+        log "  [WARN] $name: ZERO reads in the first 500 ops (trace total: ${reads_total} reads) — the hit-rate metric will be UNDEFINED at the standard window; a longer --max-steps eval window is required for meaningful hit rates (disclose any deviation from family-A)"
+      else
+        log "  [INFO] $name: ${reads_window}/500 reads in the eval window (trace total: ${reads_total})"
+      fi
+    else
+      log "  [INFO] $name: read-structure check skipped (non-CSV trace)"
+    fi
+    WORKLOADS_OK+=("$entry")
   else
     log "  [MISS] $name -> $file"; MISSING=1
   fi
