@@ -94,7 +94,6 @@
 //! - [`TrainingConfig`] - Training configuration
 //!
 //! ## Model
-//! - [`Model`] - Trait for neural network models
 //! - [`ErisDefaults`] - Default model configurations
 //! - [`Activation`] - Neural network activation functions
 
@@ -132,7 +131,7 @@ pub use error::{EnvError, Result};
 pub use features::{hotness_score, AccessRecord, AccessTracker, BlobFeatures, HotnessConfig};
 
 // Model
-pub use model::{Activation, ErisDefaults, Model};
+pub use model::{Activation, ErisDefaults};
 pub use models::{
     decode_action, encode_action, CombinedModel, CombinedModelConfig, ContextualBandit,
     ContextualBanditConfig, MetisModel, MetisModelExt, QNetwork, QNetworkConfig,
