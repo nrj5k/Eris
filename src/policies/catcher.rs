@@ -371,10 +371,19 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let actor_config = ActorConfig::new().with_state_dim(state_dim);
         let critic_config = CriticConfig::new().with_state_dim(state_dim);
 
+        // DDPG init (Lillicrap et al., Alg. 1): targets start as clones of
+        // the online networks — NOT independent random inits (review
+        // WP-2.1/R3). Burn 0.21 initializes params lazily, so the networks
+        // are materialized with zeros-input forwards BEFORE cloning — a
+        // clone of un-materialized params would materialize independently
+        // and silently reintroduce target != online.
         let actor = actor_config.init(&device);
         let critic = critic_config.init(&device);
-        let target_actor = actor_config.init(&device);
-        let target_critic = critic_config.init(&device);
+        let warm_state = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let warm_action = actor.forward(warm_state.clone());
+        let _ = critic.forward(warm_state, warm_action);
+        let target_actor = actor.clone();
+        let target_critic = critic.clone();
 
         // Catcher-specific defaults: batch sizes for training
         let batch_size = 64;
@@ -421,10 +430,19 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let actor_config = ActorConfig::new().with_state_dim(state_dim);
         let critic_config = CriticConfig::new().with_state_dim(state_dim);
 
+        // DDPG init (Lillicrap et al., Alg. 1): targets start as clones of
+        // the online networks — NOT independent random inits (review
+        // WP-2.1/R3). Burn 0.21 initializes params lazily, so the networks
+        // are materialized with zeros-input forwards BEFORE cloning — a
+        // clone of un-materialized params would materialize independently
+        // and silently reintroduce target != online.
         let actor = actor_config.init(&device);
         let critic = critic_config.init(&device);
-        let target_actor = actor_config.init(&device);
-        let target_critic = critic_config.init(&device);
+        let warm_state = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let warm_action = actor.forward(warm_state.clone());
+        let _ = critic.forward(warm_state, warm_action);
+        let target_actor = actor.clone();
+        let target_critic = critic.clone();
 
         // Persistent Adam optimizers with canonical DDPG betas (Lillicrap 2016)
         let actor_optimizer = AdamConfig::new().with_beta_1(0.9).with_beta_2(0.999).init();
@@ -1576,13 +1594,36 @@ mod tests {
             .as_slice::<f32>()
             .unwrap()[0];
 
-        // Sanity: online and target are independently initialized, so they differ.
+        // Sanity (review WP-2.1/R3): targets are initialized as CLONES of
+        // the online networks (standard DDPG), so they must start equal.
+        // The pre-review version of this assertion encoded the bug it was
+        // supposed to catch ("should start with different weights").
         assert!(
-            (target_before - online_before).abs() > f32::EPSILON,
-            "target and online should start with different weights"
+            (target_before - online_before).abs() <= f32::EPSILON,
+            "target and online must start identical (target := online at init)"
         );
 
-        // Perform one Polyak soft update.
+        // Simulate one gradient step on the online actor: bump a weight.
+        let old_w = policy.actor.layer_1.weight.val();
+        let id = policy.actor.layer_1.weight.id;
+        policy.actor.layer_1.weight = burn::module::Param::initialized(id, old_w + 1.0);
+        let online_after: f32 = policy
+            .actor
+            .layer_1
+            .weight
+            .val()
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .as_slice::<f32>()
+            .unwrap()[0];
+        assert!(
+            (online_after - online_before - 1.0).abs() < 1e-5,
+            "online weight must have moved by the simulated step"
+        );
+
+        // Perform one Polyak soft update: target' = tau*online + (1-tau)*target.
+        let tau = policy.tau;
         policy.soft_update_targets();
 
         let target_after: f32 = policy
@@ -1596,21 +1637,20 @@ mod tests {
             .as_slice::<f32>()
             .unwrap()[0];
 
-        // The target should move toward the online weight, but not all the way.
-        let diff_before = (target_before - online_before).abs();
-        let diff_after = (target_after - online_before).abs();
-
+        // Exact Polyak arithmetic: from equal starts the target must move
+        // by exactly tau * delta toward the new online weight.
+        let moved = (target_after - target_before).abs();
         assert!(
-            diff_after < diff_before,
-            "target weight should move toward online weight after soft update"
+            (moved - tau).abs() < 1e-5,
+            "target must move by exactly tau*delta: moved={moved}, tau={tau}"
         );
         assert!(
-            (target_after - target_before).abs() > f32::EPSILON,
-            "target weight should change after soft update"
+            (target_after - online_after).abs() < (target_before - online_after).abs(),
+            "target must move toward the online weight"
         );
         assert!(
-            (target_after - online_before).abs() > f32::EPSILON,
-            "target weight should not equal online weight after one soft update"
+            (target_after - online_after).abs() > f32::EPSILON,
+            "one soft update must not close the gap entirely"
         );
     }
 

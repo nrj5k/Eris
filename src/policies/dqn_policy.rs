@@ -327,9 +327,23 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
     pub fn new(config: DQNExplorerConfig, device: B::Device) -> Self {
         log_backend_info::<B>("DQNPolicy::new", &device);
 
-        // Initialize Q-network
+        // Initialize Q-network. The target network starts as a CLONE of the
+        // online network (standard DQN init; Lillicrap/Mnih both define
+        // target := online at t=0). The pre-review code ran two independent
+        // random inits, so with target_update_freq=1000 the first ~half of
+        // a production run bootstrapped from an unrelated random target
+        // (review WP-2.1/R3).
         let q_network = config.dqn_config.init(&device);
-        let target_network = config.dqn_config.init(&device);
+
+        // Materialize params BEFORE cloning. Burn 0.21 initializes params
+        // lazily; cloning an un-materialized module propagates the lazy
+        // initializer and both copies materialize INDEPENDENTLY (drawing
+        // separate random values) — a plain clone right after init leaves
+        // target != online. A zeros-input forward forces materialization
+        // without consuming RNG.
+        let warm = Tensor::<B, 2>::zeros([1, config.dqn_config.input_dim], &device);
+        let _ = q_network.forward(warm);
+        let target_network = q_network.clone();
 
         // GPU DIAGNOSTIC: Benchmark network initialization with a forward pass
         {

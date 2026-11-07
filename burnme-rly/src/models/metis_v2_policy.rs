@@ -167,6 +167,15 @@ where
     ) -> Result<Self, String> {
         config.validate()?;
 
+        // Materialize params BEFORE cloning the target (burn 0.21 lazy
+        // init): the model arrives freshly constructed from the runner,
+        // and a clone of un-materialized params materializes the two
+        // copies independently — target would silently differ from online
+        // until the first hard update (review WP-2.1/R3; the same latent
+        // bug was found in DQN/Catcher where the target was an independent
+        // random init outright).
+        let warm = Tensor::<B, 2>::zeros([1, model.state_dim], &device);
+        let _ = model.valid().forward(warm.inner());
         let target_model = model.clone();
         let optimizer = AdamConfig::new()
             .with_beta_1(0.9)
