@@ -248,6 +248,34 @@ struct Args {
     frozen: bool,
 }
 
+/// Validate exploration-strategy compatibility (review R2/WP-2.3).
+///
+/// The coordinator paths (metis-v2, dqn, bandit, catcher) select actions via
+/// `select_actions_batched(..., agent.epsilon())` — a uniform epsilon-greedy
+/// mask. A UCB explorer's `epsilon()` returns its exploration constant
+/// (default 2.0), which made `rand < 2.0` ALWAYS true (100% random actions,
+/// never below 50% after c-decay); Thompson's returned its posterior std,
+/// silently turning it into epsilon-greedy with a different schedule. The
+/// strategies were accepted silently and produced different algorithms than
+/// requested. Per ruling R2 they are now refused loudly on coordinator
+/// paths; wiring them in is out of scope for the remediation.
+fn validate_exploration_flags(args: &Args) -> Result<(), String> {
+    let coordinator_policy = matches!(
+        args.model,
+        ModelType::MetisV2 | ModelType::Dqn | ModelType::Bandit | ModelType::Catcher
+    );
+    if coordinator_policy && !matches!(args.exploration, ExplorationStrategy::EpsilonGreedy) {
+        return Err(format!(
+            "ERROR: --exploration {:?} is not supported for --model {:?}: coordinator-path \
+             action selection is epsilon-greedy only (thompson/ucb strategies would silently \
+             degrade to a different algorithm). Use epsilon-greedy (default), or see \
+             docs/REVIEW_REMEDIATION_PLAN.md ruling R2.",
+            args.exploration, args.model
+        ));
+    }
+    Ok(())
+}
+
 /// Convert CLI TraceFormat to library TraceFormat
 fn to_trace_format(format: &TraceFormat) -> eris::TraceFormat {
     match format {
@@ -342,6 +370,12 @@ fn main() {
 
     // Validate frozen-evaluation flag combinations before dispatch
     if let Err(e) = validate_frozen_flags(&args) {
+        eprintln!("{}", e);
+        std::process::exit(1);
+    }
+
+    // Validate exploration-strategy compatibility before the build+run
+    if let Err(e) = validate_exploration_flags(&args) {
         eprintln!("{}", e);
         std::process::exit(1);
     }
@@ -2761,6 +2795,74 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn test_exploration_refused_on_coordinator_paths() {
+        // DQN + thompson: refused (coordinator path)
+        let args = Args::try_parse_from(&[
+            "train_model",
+            "--model",
+            "dqn",
+            "--exploration",
+            "thompson-sampling",
+        ])
+        .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // MetisV2 + ucb: refused
+        let args = Args::try_parse_from(&[
+            "train_model",
+            "--model",
+            "metis-v2",
+            "--exploration",
+            "ucb",
+        ])
+        .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // Bandit + ucb: refused
+        let args = Args::try_parse_from(&[
+            "train_model",
+            "--model",
+            "bandit",
+            "--exploration",
+            "ucb",
+        ])
+        .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // Catcher + thompson: refused
+        let args = Args::try_parse_from(&[
+            "train_model",
+            "--model",
+            "catcher",
+            "--exploration",
+            "thompson-sampling",
+        ])
+        .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // Epsilon-greedy on every coordinator policy: accepted
+        for model in ["metis-v2", "dqn", "bandit", "catcher"] {
+            let args = Args::try_parse_from(&["train_model", "--model", model]).unwrap();
+            assert_eq!(
+                validate_exploration_flags(&args),
+                Ok(()),
+                "epsilon-greedy must remain accepted for {model}"
+            );
+        }
+
+        // Non-coordinator policies keep full strategy freedom
+        let args = Args::try_parse_from(&[
+            "train_model",
+            "--model",
+            "metis",
+            "--exploration",
+            "ucb",
+        ])
+        .unwrap();
+        assert_eq!(validate_exploration_flags(&args), Ok(()));
     }
 
     #[test]
