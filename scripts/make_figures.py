@@ -207,10 +207,17 @@ def plot_tier(fig: matplotlib.figure.Figure, ax: matplotlib.axes.Axes, block: Di
     miss_color = cfg["miss_color"]
     bar_cfg = cfg["bar"]
 
-    missing = [s["policy"] for s in series if s.get("shares") is None]
+    # A policy with no data carries shares=None OR a list of Nones (the
+    # old era's figures_data used [None]*len(tiers) for RLCM/CACHEUS; a
+    # None ELEMENT breaks the stacked-bar arithmetic just the same).
+    def _has_tier_data(s: Dict[str, Any]) -> bool:
+        shares = s.get("shares")
+        return shares is not None and len(shares) > 0 and all(v is not None for v in shares)
+
+    missing = [s["policy"] for s in series if not _has_tier_data(s)]
     if missing:
         print(f"WARNING: skipping policies with no data in per_tier_hits: {missing}")
-    series = [s for s in series if s.get("shares") is not None]
+    series = [s for s in series if _has_tier_data(s)]
     if not series:
         print("WARNING: per_tier_hits has no data at all — figure will be empty")
 
