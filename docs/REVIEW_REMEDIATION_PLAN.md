@@ -161,6 +161,9 @@ fact-check greps quoted in the closing commit.
 | P4 | c42c354 | --label threading (WP-4.1), frozen-eval era isolation + fatal tar (WP-4.2), figure hygiene (WP-4.3), bench honesty (WP-4.4) |
 | **G4** | — | live mini-sweep verified: labeled JSONs in results/experiments/mini/ with label key; 4/4 logs parsed 0-skips; make_figures_data completes with honest missing-data reporting |
 | P5 | dfcf4f6 | README truth pass (658 tests, Burn 0.21, real tree, R6 resolution); ARCHITECTURE/API feature formulas per R5; E-A6 disclosure; mask_where comment; 'Final noise_std' label; tracker window comment; BURN_INTEGRATION.md removed; skill tracked |
+| **Phase C pre-flight** | 3d98147 | plot_tier treats all-None share lists as missing (found rendering the old era's data); CUDA 12.6 toolchain pinned (cudarc 0.19.4 rejects the default 13.4 nvcc) |
+| **Phase C collection** | (untracked artifacts) | 65 runs, 19 min, zero errors: logs-v5/experiments, results-cuda-v5/{seed,noise}, results/from-logs-v5 (aggregates + figures_data + rendered figures); EVALUATION_PROTOCOL §5 Phase C record is the authoritative summary |
+| **Phase C close-out** | (this commit) | R3 re-collects LANDED (Catcher 0.2325±0.0053, variance collapsed 17×; DQN stable-mean); first rlcm/cacheus/coordinator-bandit rows; LRU bit-identical across eras (tie-break fix validated on data); metis-v2 seed-1024 divergence recorded as collected |
 
 ## 6. Execution notes (updated as phases complete)
 
@@ -177,6 +180,8 @@ fact-check greps quoted in the closing commit.
   the same latent target-init bug as DQN's explicit double-init.
 - **Pending after P2**: P3 deletions (R6), P4 pipeline, P5 docs; the
   Phase C CUDA re-collection must include DQN/Catcher rows per R3.
+  [DONE 2026-11-07 — see the Phase C rows in the commit map and
+  EVALUATION_PROTOCOL §5.]
 - **G4 note**: the mini-sweep ran via direct binary invocations (the
   runner hardcodes production budgets); it verified the label contract,
   the parse contract, and the missing-data path end to end.
@@ -186,5 +191,16 @@ fact-check greps quoted in the closing commit.
 - **Remaining known items (not in scope, recorded for the future)**:
   burn-itransformer/ is an un-referenced side-project crate (kept, open
   item); feature renormalization by episode horizon (R5 option B) is a
-  full re-collection project; DQN/Catcher re-collects ride Phase C (R3);
-  the paper's feature description must cite the E-A6 formulas.
+  full re-collection project; the paper's feature description must cite
+  the E-A6 formulas. R3's re-collect obligation is DISCHARGED (Phase C,
+  2026-11-07).
+- **Phase C outcome notes** (details in EVALUATION_PROTOCOL §5): the LRU
+  row is bit-identical across eras — the deterministic-eviction fix
+  (WP-1.2) validated on real data; Catcher's seed-variance collapsed
+  17x with a higher mean (the R3 prediction, confirmed), while DQN's
+  persisted (its instability is not target-init-driven — a clean
+  differential result); the old MetisV2 five-seed cluster at 0.2321 was
+  an artifact of the broken target init, which the fixed init exposes as
+  4-of-5 seeds at ~0.232 plus one divergent seed (0.1364), reported as
+  collected; noise placement-invariance persists for the coordinator
+  policies; the noise figure is now complete for all seven policies.

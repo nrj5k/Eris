@@ -426,6 +426,60 @@ figures_data.json correspondingly shows MetisV2/DQN/Catcher (DDPG)/Bandit
 at n=5, Tiered-LRU at n=1, and RLCM/CACHEUS-insp at n=0 with
 missing-seeds warnings.
 
+**Phase C collection record (2026-11-07; SUPERSEDES the 2026-10-16 state as
+the paper's data source).** The pending CUDA re-collection referenced above
+has landed, on the remediated tree (branch `review-remediation`, through the
+figure-fix commit 3d98147; rulings R3/E-A3 closed by it). Artifacts:
+`logs-v5/experiments` (66 files), raw JSONs `results-cuda-v5/{seed,noise}/`,
+parsed era `results/from-logs-v5/` (aggregates + figures_data + rendered
+figures). Build: CUDA **12.6** toolkit (`CUDA_HOME=/opt/cuda-12.6` —
+cudarc 0.19.4 rejects the system-default 13.4 nvcc), RTX 3060, driver
+595.84. 65 runs, 19 minutes wall, zero errors/panics;
+`provenance.training_method_mismatches = []` and every row now CARRIES the
+marker (coordinator / light-loop — the first fully marker-covered era).
+
+Scope (all NWChem-64_combined, `cache_fraction=0.25`, production budgets
+§1.3): seeds group {metis-v2, dqn, catcher, bandit, rlcm, cacheus, lru} ×
+seeds 42/123/456/789/1024; noise group {metis-v2, dqn, catcher, bandit,
+rlcm, cacheus} × σ ∈ {0.0, 0.05, 0.10, 0.20, 0.50} at seed 42. The noise
+group's σ=0.0 rows dedupe against the seeds-group seed-42 rows (66 files →
+59 unique runs; the one unparseable file is the runner's bookkeeping
+`experiments.log`).
+
+Observed (main figure, mean ± sample std over 5 seeds):
+
+| Policy | old era (logs-v4) | Phase C (logs-v5) | note |
+|---|---|---|---|
+| MetisV2 | 0.2317 ± 0.0008 | 0.2132 ± 0.0429 | 4 seeds ≈ 0.232 (matching the old cluster); seed 1024 = 0.1364 |
+| DQN | 0.1429 ± 0.0604 | 0.1389 ± 0.0586 | mean stable; variance persists |
+| Catcher (DDPG) | 0.1751 ± 0.0928 | **0.2325 ± 0.0053** | R3 confirmed: the random-target bootstrap was destroying runs; variance collapsed 17× |
+| Bandit | 0.1388 ± 0.0034 (VOID era) | **0.2335 ± 0.0016** | first coordinator-era Bandit row |
+| Tiered-LRU | 0.0727 (n=1) | 0.0727 (n=5, all identical) | **bit-identical across eras** — the on-data confirmation of the deterministic-eviction fix |
+| RLCM | none | **0.2373 ± 0.0003** | first collection |
+| CACHEUS-insp | none | **0.0659 ± 0.0009** | first collection |
+
+Interpretation notes for the paper:
+
+- **R3 differential result.** Catcher's seed-variance collapsed while
+  DQN's did not: DQN's residual instability is not target-init-driven.
+  Catcher's mean rose to what the old era could only reach on its luckiest
+  seeds (old range 0.0149–0.2397; new range 0.2277–0.2400).
+- **MetisV2 seed sensitivity.** The old era's five seeds all landed at
+  0.2321±0.0008 under the broken (independently-materialized) target; the
+  fixed init exposes genuine seed sensitivity (one divergent seed of
+  five). Reported as collected — no seed exclusion.
+- **Noise invariance persists** (placement bit-identical across σ for
+  MetisV2/Bandit/RLCM/CACHEUS); Catcher is flat post-fix (the old era
+  varied); DQN still varies with σ.
+- The logs-v4 metis-v2/dqn/catcher rows now join the void sediment
+  (pre-remediation era per E-A3/R3 — superseded by logs-v5), alongside
+  the already-void bandit rows. Paper rows come from logs-v5 only; the
+  retained logs-v3 Tiered-LRU row is validated by the identical logs-v5
+  re-collection.
+- Figure pipeline: `plot_tier`'s missing-data guard now treats all-None
+  share lists as absent (commit 3d98147) — the old data shape crashed it
+  the moment main_results' guard let rendering proceed.
+
 **Era-mixing rules.** Never aggregate mixed-regime rows for the same
 identity — a row's regime is part of its identity (TRAINING_REGIMES §6).
 The guard catches marker-carrying violations (§2.5); `--frac 0.25`
