@@ -328,9 +328,15 @@ impl GpuTrainingCoordinator {
             // Update observations for next step - get fresh observations after resets
             observations = env.get_current_observations(&step_results, &reset_obs)?;
 
-            // Accumulate per-environment rewards
+            // Accumulate per-environment rewards for METRICS. These feed
+            // TrainingMetrics.avg_reward/best_reward, so they must measure
+            // the same signal the agent is trained on: the transition loop
+            // above clamps to [-1, 1] before the buffer push (binding only
+            // on the env's -10000 total-write-failure reward), and one raw
+            // -10000 here would otherwise poison an entire episode's
+            // reported reward (review WP-1.4).
             for (i, result) in step_results.iter().enumerate() {
-                env_cumulative_rewards[i] += result.reward;
+                env_cumulative_rewards[i] += result.reward.clamp(-1.0, 1.0);
                 env_steps[i] += 1;
             }
 

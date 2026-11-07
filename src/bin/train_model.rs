@@ -2334,7 +2334,12 @@ fn run_light_loop(
             let _ = policy.update(&transition);
 
             state_vec = next_state_vec;
-            episode_reward += reward;
+            // Metrics parity with the coordinator paths: clamp to [-1, 1]
+            // so a -10000 total-write-failure reward cannot poison the
+            // episode's reported sum (review WP-1.4). Note the policy's
+            // own update() below still sees the raw reward — that is the
+            // light-loop algorithms' documented contract.
+            episode_reward += reward.clamp(-1.0, 1.0);
             done = done_flag;
             step += 1;
         }
