@@ -198,12 +198,16 @@ impl<B: Backend> Checkpointable<B> for CombinedModel<B> {
         let bandit_metadata = self.bandit.checkpoint_metadata();
         let qnetwork_metadata = self.qnetwork.checkpoint_metadata();
 
-        // Merge dimensions - use the larger of the two for state/action
-        let state_dim = bandit_metadata.state_dim.max(qnetwork_metadata.state_dim);
-        let action_dim = bandit_metadata.action_dim.max(qnetwork_metadata.action_dim);
-        let feature_dim = bandit_metadata
-            .feature_dim
-            .max(qnetwork_metadata.feature_dim);
+        // Correct slots (review WP-1.6): state_dim and feature_dim describe
+        // the bandit trunk (obs dim in, feature dim out); action_dim is the
+        // Q-network's action space (the bandit's metadata records 1 — its
+        // importance-score output — not the action space). The pre-review
+        // max() merge recorded (20, 10, 128) for the canonical 15/10/20
+        // model, so every check_dimensions validation against a real
+        // CombinedBanditDQNConfig failed (or false-passed with wrong dims).
+        let state_dim = bandit_metadata.state_dim;
+        let action_dim = qnetwork_metadata.action_dim;
+        let feature_dim = bandit_metadata.feature_dim;
 
         let mut metadata = CheckpointMetadata::new_with_dims(
             "CombinedModel".to_string(),

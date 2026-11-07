@@ -390,6 +390,12 @@ where
     fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
 
+        // NOTE (burn 0.21 semantics): params initialize lazily on first
+        // val(). Every production save happens after training (params long
+        // materialized), so the file holds the trained weights; but saving
+        // a never-forwarded model would materialize the clone's params at
+        // the save-time RNG position — see the forward-equivalence
+        // round-trip test for the pinned details.
         let checkpoint_dir = std::path::Path::new(path);
         std::fs::create_dir_all(checkpoint_dir)?;
 
@@ -752,6 +758,90 @@ mod tests {
                 t
             );
         }
+    }
+
+    /// Review T1/WP-1.6: the Aneris frozen-weights experiment depends on
+    /// load_checkpoint restoring WEIGHTS bit-compatibly — the existing
+    /// test_checkpoint_roundtrip pins schedule state (epsilon/step_count)
+    /// but never asserts outputs. This pins forward equivalence: a fresh
+    /// policy must produce different Q-values before the load (independent
+    /// random init) and IDENTICAL Q-values after it, for a fixed input.
+    #[test]
+    fn test_checkpoint_roundtrip_forward_equivalence() {
+        let device: NdArrayDevice = Default::default();
+        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let config = MetisV2Config::default();
+        let policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+
+        // Materialize params BEFORE saving. Burn 0.21 initializes params
+        // lazily (first val()): saving a never-forwarded model materializes
+        // the CLONE's params at the save-time RNG position, which then
+        // differ from the weights the original materializes on its first
+        // real forward. Production saves always happen after training
+        // (params long materialized), so this is a test-order concern only
+        // — pinned here so nobody reintroduces it silently.
+        let warm = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+        let _ = policy.model.valid().forward(warm.inner());
+
+        let checkpoint_path = std::env::temp_dir().join("metis_v2_policy_roundtrip_fwd");
+        let path_str = checkpoint_path.to_str().unwrap();
+        let _ = std::fs::remove_dir_all(&checkpoint_path);
+
+        policy
+            .save_checkpoint(path_str)
+            .expect("save_checkpoint should succeed");
+
+        // Fixed input; Q-values of the ORIGINAL policy.
+        let x = Tensor::<TestBackend, 2>::from_floats(
+            [[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]],
+            &device,
+        );
+        let q_original = policy
+            .model
+            .valid()
+            .forward(x.clone().inner())
+            .2
+            .into_data()
+            .convert::<f32>()
+            .to_vec::<f32>()
+            .unwrap();
+
+        // A fresh policy is an independent random init: outputs differ.
+        let fresh_model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let mut fresh_policy =
+            MetisV2Policy::<TestBackend>::new(fresh_model, MetisV2Config::default(), device)
+                .unwrap();
+        let q_fresh_pre = fresh_policy
+            .model
+            .valid()
+            .forward(x.clone().inner())
+            .2
+            .into_data()
+            .convert::<f32>()
+            .to_vec::<f32>()
+            .unwrap();
+        assert_ne!(
+            q_original, q_fresh_pre,
+            "sanity: an independent random init must produce different Q-values"
+        );
+
+        fresh_policy
+            .load_checkpoint(path_str)
+            .expect("load_checkpoint should succeed");
+
+        let q_loaded = fresh_policy
+            .model
+            .valid()
+            .forward(x.inner())
+            .2
+            .into_data()
+            .convert::<f32>()
+            .to_vec::<f32>()
+            .unwrap();
+        assert_eq!(
+            q_original, q_loaded,
+            "loaded weights must reproduce the original policy's Q-values exactly"
+        );
     }
 
     #[test]

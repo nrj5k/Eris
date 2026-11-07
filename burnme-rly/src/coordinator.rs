@@ -266,9 +266,12 @@ impl GpuTrainingCoordinator {
         // is 0 — nothing is pushed and the buffer starts empty; warmup then
         // proceeds from real experience (TRAINING_REGIMES §3, review C2).
         // The log reports the ACTUAL delta so it can never claim a fill
-        // that did not happen.
+        // that did not happen. Frozen runs never pre-fill (review §3.9/C6:
+        // "no buffer pushes" is part of the frozen contract, and a
+        // non-PureRandom strategy would otherwise push synthetic
+        // transitions into a frozen run's buffer).
         let buffer_len = agent.buffer().len();
-        if buffer_len < self.config.warmup_batch_size {
+        if !self.config.frozen && buffer_len < self.config.warmup_batch_size {
             let action_dim = env.action_space().n;
             let state_dim = env.observation_dim();
 
@@ -297,9 +300,17 @@ impl GpuTrainingCoordinator {
         while episode_count < self.config.episodes && total_steps < self.config.max_steps {
             let action_dim = env.action_space().n();
 
-            // Batched action selection (single forward pass)
+            // Batched action selection (single forward pass). Frozen-eval
+            // contract (review §3.9/C5): a frozen run evaluates — selection
+            // is forced greedy HERE, structurally, rather than relying on
+            // every runner to remember to zero the policy's epsilon.
+            let selection_epsilon = if self.config.frozen {
+                0.0
+            } else {
+                agent.epsilon()
+            };
             let actions =
-                agent.select_actions_batched(&observations, device, action_dim, agent.epsilon());
+                agent.select_actions_batched(&observations, device, action_dim, selection_epsilon);
 
             // Environment stepping
             let step_results = if self.config.use_parallel {

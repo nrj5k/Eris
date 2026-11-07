@@ -85,3 +85,50 @@ fn test_checkpoint_saves_both_models() {
         target_json
     );
 }
+
+/// Review T1/WP-1.6: the pre-review save wrote dimension metadata (0, 0, 0)
+/// with a TODO, so load_checkpoint's check_dimensions ALWAYS failed against
+/// the same config that produced the checkpoint — a CombinedAgent checkpoint
+/// could never be loaded back. This pins the fixed contract: same-config
+/// save->load succeeds and restores the schedule state.
+#[test]
+fn test_checkpoint_save_load_roundtrip() {
+    type Backend = Autodiff<NdArray>;
+    let device = burn::backend::ndarray::NdArrayDevice::Cpu;
+    let training_config = TrainingConfig::default();
+    let model_config = ErisDefaults::storage_tier_model(10, 3);
+
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let checkpoint_path = temp_dir.path().join("model");
+
+    let mut agent =
+        CombinedAgent::<Backend>::new(training_config.clone(), model_config.clone(), device.clone());
+    // Distinct schedule state so the restore is observable.
+    agent.epsilon = 0.42;
+    agent.step_count = 7;
+
+    // NOTE: load_checkpoint reads the epoch-0 file by convention
+    // ("single checkpoint", trainer.rs) — save with episode 0 so the
+    // round-trip exercises that documented contract.
+    agent
+        .save_checkpoint(&checkpoint_path, 0, 0.5)
+        .expect("save_checkpoint should succeed");
+
+    let loaded = CombinedAgent::<Backend>::load_checkpoint(
+        &checkpoint_path,
+        training_config,
+        model_config,
+        device,
+    )
+    .expect(
+        "load_checkpoint must succeed against the same config that saved it \
+         (pre-review: dimension metadata was (0,0,0) so this ALWAYS failed)",
+    );
+
+    assert_eq!(loaded.step_count, 7, "step_count must be restored from metadata");
+    assert!(
+        (loaded.epsilon - 0.42).abs() < 1e-6,
+        "epsilon must be restored from metadata, got {}",
+        loaded.epsilon
+    );
+}

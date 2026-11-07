@@ -37,6 +37,7 @@ use tracy_client::span;
 use crate::config::CombinedBanditDQNConfig;
 use crate::models::CombinedModel;
 use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt};
+use burnme_rly::checkpoint::Checkpointable as _;
 use crate::training::replay_buffer::TransitionBatch;
 use crate::training::HybridRingBuffer;
 use crate::training::TensorTransitionBatch;
@@ -753,16 +754,16 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             .and_then(|s| s.to_str())
             .unwrap_or("model");
 
-        // Save policy network using Burn's recorder with dimension info
-        // Note: dimensions stored for checkpoint compatibility checking
-        let metadata = CheckpointMetadata::new_with_dims(
-            "combined_policy".to_string(),
-            episode,
-            0, // state_dim - not directly accessible from model, will be added to config
-            0, // action_dim - not directly accessible from model
-            0, // feature_dim - not directly accessible from model
-        )
-        .with_training_state(self.step_count, episode, self.epsilon, avg_reward);
+        // Save policy network using Burn's recorder with dimension info.
+        // Dimensions come from the model's own checkpoint_metadata (review
+        // WP-1.6): the pre-review code stored (0, 0, 0) with a TODO, and
+        // load_checkpoint's check_dimensions then ALWAYS failed against a
+        // real config (Some(0) != expected 15/10/20) — a checkpoint saved
+        // by this code could never be loaded by this code.
+        let metadata = self
+            .model
+            .checkpoint_metadata()
+            .with_training_state(self.step_count, episode, self.epsilon, avg_reward);
 
         crate::training::checkpoint::save_checkpoint::<B, _>(
             &self.model,
