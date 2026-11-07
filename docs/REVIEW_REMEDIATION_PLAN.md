@@ -134,4 +134,40 @@ fact-check greps quoted in the closing commit.
 
 | WP | Commit | Notes |
 |---|---|---|
-| (this doc) | pending | initial plan |
+| Plan doc | b335cdd | initial plan; self-review corrections in §2 |
+| WP-0.1 | 588f778 | resume mode + missing-metadata warning |
+| WP-0.2 | 6238e6a | gitignore test_*.rs removal + artifact patterns |
+| WP-0.3 | 1025bb9 | UCB1 + rewritten count-based test (G0) |
+| WP-0.4 | 4d9cfd8 | 25 doctests repaired; 5 pending-removal ignored |
+| WP-0.5 | c1b4ce4 | CI: blocking tests, advisory clippy/fmt |
+| **G0** | — | suite green: 25 binaries, 0 failures (was 1 + 28 red) |
+| WP-1.1 | 5f72939 | Tier::write validate-before-mutate + invariant test |
+| WP-1.2 | 50a7fc5 | deterministic eviction tie-break (golden unchanged) |
+| WP-1.3 | 11cd26e | VecEnv transmute -> by-value mirror field |
+| WP-1.4 | 6da34f9 | metrics clamp (coordinator + light loop) |
+| WP-1.5 | c83beb8 | progress-log threshold + honest warmup/cadence prints |
+| WP-1.6 | a57f44c | checkpoint dims (4 producers) + round-trip tests + frozen hardening; burn 0.21 lazy-init documented |
+| **G1** | — | suite green; golden pinned; CPU smokes clean (train + frozen round-trip) |
+| WP-2.1 | 8290dd0 | materialize-then-clone targets (DQN, Catcher x2, MetisV2, 2 burnme trainers); Polyak test rewritten |
+| WP-2.2 | e72b3af | sweep-retry before legacy eviction + discriminating test |
+| WP-2.3 | 9f3dc25 | refuse thompson/ucb on coordinator paths |
+| **G2** | — | ENV_SEMANTICS §11 + TRAINING_REGIMES §7 addenda; R3 disclosure recorded |
+| P3 | pending | dead-module deletion |
+| P4 | pending | pipeline fixes |
+| P5 | pending | docs truth pass |
+
+## 6. Execution notes (updated as phases complete)
+
+- **G0**: `cargo test --workspace` fully green for the first time since
+  2026-04-10 (the UCB test had never passed). CI added; clippy/fmt stay
+  advisory until P3 lands.
+- **WP-1.6 discovery**: burn 0.21 initializes params lazily — a
+  `Module::clone()` of a never-forwarded model materializes the copies
+  INDEPENDENTLY. Bisection proved: inner-module and post-forward saves
+  round-trip bit-exactly; never-forwarded saves materialize at the
+  save-time RNG position. Production saves all occur post-training, so
+  existing checkpoints and the Aneris frozen evals are UNAFFECTED. This
+  also surfaced the true shape of WP-2.1: MetisV2's `model.clone()` had
+  the same latent target-init bug as DQN's explicit double-init.
+- **Pending after P2**: P3 deletions (R6), P4 pipeline, P5 docs; the
+  Phase C CUDA re-collection must include DQN/Catcher rows per R3.

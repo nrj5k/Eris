@@ -269,3 +269,18 @@ semantics-audit D1-D8 of §1-§9):
 | Figure rows for RLCM and CACHEUS-insp (D9) | cf7c0e1 |
 | training_method era markers in log + JSON / parse guard | e68d4d9, b1a0e9b |
 | Bandit migrated to GpuTrainingCoordinator | dadd253 |
+
+
+## 11. Remediation addendum (2026-11-07, review branch `review-remediation`)
+
+Semantics-affecting fixes from the code review
+(docs/REVIEW_REMEDIATION_PLAN.md). The line pins in §§1-10 refer to the
+pre-remediation HEAD; this section is dated instead.
+
+| Item | Change | Semantics impact |
+|---|---|---|
+| E-A1 | Eviction tie-break is now deterministic: both eviction sites sort candidates by blob_id before scanning (WP-1.2) | §7's "CPU same-seed runs ARE bit-identical" claim is now backed structurally; previously exact hotness-score ties resolved in HashMap iteration order (per-process random). The golden rollout fixture passes unchanged (no ties on the recorded path). |
+| E-A2 | The proactive-eviction sweep (§10, D0b hook) is followed by a direct-write RETRY before any legacy eviction (WP-2.2) | RLCM and CACHEUS-inspired runs now match the documented intent: the sweep alone sufficing no longer also costs one legacy eviction. MUST be in place before the first RLCM/CACHEUS collection (EVALUATION_PROTOCOL §5 pending). |
+| E-A3 | All coordinator policies' target networks now start as MATERIALIZED CLONES of the online networks (WP-2.1) | Standard DQN/DDPG init semantics. Every DQN/Catcher row collected before this commit — and MetisV2 rows, whose `model.clone()` was propagated over burn 0.21 lazy-init — bootstrapped from an independently-initialized random target until the first target update. Fold re-collects into Phase C per plan ruling R3. |
+| E-A4 | Reported episode metrics (avg/best reward) accumulate the [-1,1]-clamped reward, matching the training signal (WP-1.4) | A -10000 total-write-failure can no longer poison a reported episode sum. Learning inputs unchanged. |
+| E-A5 | `Tier::write` validates before mutating (WP-1.1) | Failed rewrites no longer corrupt `current_size == sum(storage)` (phantom capacity). Unreachable with constant-size recorder-CSV blobs; required for dftracer traces (per-op sizes). |
