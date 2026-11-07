@@ -239,7 +239,7 @@ struct Args {
     #[arg(long, value_enum, default_value = "info")]
     log_level: LogLevel,
 
-    /// Path to a checkpoint directory to load for frozen evaluation
+    /// Path to a checkpoint directory to load (with --frozen: frozen evaluation; without: resume/online-adapt from the loaded weights)
     #[arg(long, value_parser)]
     load_checkpoint: Option<PathBuf>,
 
@@ -262,12 +262,6 @@ fn validate_frozen_flags(args: &Args) -> Result<(), String> {
     if args.frozen && args.load_checkpoint.is_none() {
         return Err(
             "ERROR: --frozen requires --load-checkpoint (a frozen run evaluates a loaded pretrained model)"
-                .to_string(),
-        );
-    }
-    if args.load_checkpoint.is_some() && !args.frozen {
-        return Err(
-            "ERROR: --load-checkpoint currently requires --frozen (resume-training without frozen is not supported yet)"
                 .to_string(),
         );
     }
@@ -831,6 +825,15 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
             "[FROZEN-EVAL] loaded checkpoint {}, epsilon forced to 0.0, ALL online updates disabled (no training, no buffer pushes, no target updates, no checkpoint saves)",
             path.display()
         );
+    } else if args.load_checkpoint.is_some() {
+        let path = args
+            .load_checkpoint
+            .as_ref()
+            .expect("load_checkpoint checked above");
+        println!(
+            "[RESUME] loaded checkpoint {} — continuing ONLINE training from loaded weights (optimizer state re-initialized; epsilon restored from checkpoint metadata)",
+            path.display()
+        );
     }
 
     // Create coordinator using burnme-rly GpuTrainingCoordinator
@@ -952,6 +955,10 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         if let Some(ref path) = args.load_checkpoint {
             results_json["loaded_checkpoint"] =
                 serde_json::json!(path.to_str().unwrap_or("unknown"));
+        }
+    } else if args.load_checkpoint.is_some() {
+        if let Some(ref path) = args.load_checkpoint {
+            results_json["resumed_from"] = serde_json::json!(path.to_str().unwrap_or("unknown"));
         }
     }
 
@@ -2731,15 +2738,18 @@ mod tests {
     }
 
     #[test]
-    fn test_load_requires_frozen() {
-        let args = Args::try_parse_from(&["train_model", "--load-checkpoint", "foo"]).unwrap();
-        assert_eq!(
-            validate_frozen_flags(&args),
-            Err(
-                "ERROR: --load-checkpoint currently requires --frozen (resume-training without frozen is not supported yet)"
-                    .to_string()
-            )
-        );
+    fn test_load_without_frozen_validates() {
+        let args = Args::try_parse_from(&[
+            "train_model",
+            "--model",
+            "metis-v2",
+            "--load-checkpoint",
+            "foo",
+        ])
+        .unwrap();
+        assert_eq!(validate_frozen_flags(&args), Ok(()));
+        assert!(!args.frozen);
+        assert_eq!(args.load_checkpoint, Some(std::path::PathBuf::from("foo")));
     }
 
     #[test]

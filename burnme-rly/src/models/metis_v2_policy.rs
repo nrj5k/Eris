@@ -442,6 +442,16 @@ where
                 serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?;
             self.step_count = metadata.step_count;
             self.epsilon = metadata.epsilon;
+        } else {
+            // Legacy checkpoint dir without metadata.json: schedule state
+            // (epsilon, step_count) is NOT restored and keeps its init
+            // values (epsilon = epsilon_start, step_count = 0). Resume runs
+            // must not silently believe the runner's "epsilon restored
+            // from checkpoint metadata" message.
+            log::warn!(
+                "MetisV2Policy load_checkpoint: no metadata.json in {} — epsilon/step_count NOT restored (epsilon stays at its init value, step_count at 0)",
+                checkpoint_dir.display()
+            );
         }
 
         log::warn!(
