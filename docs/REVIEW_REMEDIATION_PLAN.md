@@ -1,0 +1,137 @@
+# SPEC: Review Remediation Plan — v2.0-rc
+
+**Status: EXECUTING.** Rulings R1-R6 ADOPTED (user ruling, 2026-11-05).
+**Prepared:** 2026-11-07, from the full-codebase review (2026-11-02 session;
+skill: `.opencode/skills/rust-rl-code-review`). Companion docs: ENV_SEMANTICS.md,
+TRAINING_REGIMES.md, EVALUATION_PROTOCOL.md, SPEC_DUAL_TIMESCALE.md.
+
+Work lands on branch `review-remediation`, one commit per work package (WP),
+each gated. This document is the living commit map for the remediation.
+
+## 1. Decision register (all ADOPTED)
+
+| ID | Ruling | Consequence |
+|---|---|---|
+| R1 | UCB explorer: implement the documented `Q(a) + c·√(ln N/n(a))` (unvisited → +∞, random tie-break, no c-decay); drop the `avg_reward` double-count and the +1 offsets | None (UCB unused in production) |
+| R2 | Refuse `--exploration thompson-sampling/ucb` on coordinator paths (metis-v2, dqn, bandit, catcher) with a clear error; wire-in is out of scope | CLI honesty fix; no data impact (production passes no such flag) |
+| R3 | DQN + Catcher: target networks initialized as clones of the online networks (standard DQN/DDPG); fix the test that asserts the wrong behavior; DEV register entry disclosing that all pre-fix rows used independent random targets; re-collects fold into the pending Phase C CUDA sweep | Behavior change; DQN/Catcher rows re-collect in Phase C |
+| R4 | DEV-3 closed as ACCEPTED DESIGN: every-lockstep-step training cadence at num_envs=32 stands; fix the false runner print ("every 4 steps") and the progress-log lcm gate; paper text states the true cadence | No data invalidated |
+| R5 | Feature pipeline: docs-first. ARCHITECTURE/API describe the ACTUAL features (step clock, linear size/2e6 normalization, 1000-record window, CSV overwrite_amount); new DEV entry records that 4-5/10 features are near-constant under the step clock | No data invalidated |
+| R6 | Delete the dead module trees (list in P3); do NOT delete live-legacy `models/combined.rs`/`training/trainer.rs` (reachable via the `--model metis` CLI default) and do NOT touch `burn-itransformer/` (side-project crate, kept as an open item) | Latent-footgun removal |
+
+## 2. Self-review corrections to the original plan (recorded for audit)
+
+1. **WP-0.3 correction**: fixing the UCB formula alone does NOT make
+   `test_ucb_count_based` pass — verified by hand-simulation: with the test's
+   seeded reward means (5, 10, 1, 1) and Q-gaps (5..20), neither textbook
+   UCB1 nor `Q+bonus` can visit all four arms within 50 pulls (the log-bonus
+   needs N > e^15…e^100). The test is rewritten to equal-seedings, where
+   equal means make the bonus term drive uniform coverage (all counts > 0 in
+   ≤ 8 pulls). The old test encoded an unreachable property.
+2. **Deletion guardrails**: `policies/metis.rs` is dead (no CLI path), but
+   `models/combined.rs` + `training/trainer.rs` are LIVE (CLI default
+   `--model metis` routes through them) and stay.
+3. **Doctest scoping**: doctests of modules deleted in P3 (eris
+   `gpu_coordinator`) are removed with the module, not repaired.
+4. **Smoke builds** use `--no-default-features --features cpu` (the `cpu`
+   backend is not in default features).
+
+## 3. Phase DAG
+
+```
+P0 Safety net ──► G0 ──► P1 Safe fixes ──► G1 ──► P2 Behavior fixes ──► G2
+                                  │                      │
+                                  └── P3 Debt removal ───┴─► P4 Pipeline ──► P5 Docs ──► G5
+```
+
+P2.2 (sweep-retry) MUST land before any RLCM/CACHEUS collection (Phase C).
+
+## 4. Work packages
+
+### P0 — Safety net (no behavior changes)
+- **WP-0.1** Commit the pending resume-mode WIP (train_model.rs) plus a
+  warning when the loaded checkpoint lacks metadata.json (the [RESUME]
+  message's "epsilon restored" claim is silently false in that case).
+- **WP-0.2** Remove the `test_*.rs` line from .gitignore (ignores all future
+  tests/ files); verify with `git check-ignore`.
+- **WP-0.3** UCB explorer per R1; rewrite `test_ucb_count_based` to
+  equal-seedings; add unvisited-first test; fix the "no hyperparameters to
+  decay" doc contradiction.
+- **WP-0.4** Repair the failing doctests of SURVIVING modules: lib.rs,
+  env/trait.rs, space/*, burn_metrics.rs, mock_env.rs, macros.rs, model.rs
+  (ErisDefaults). Deferred: modules slated for deletion in P3.
+- **WP-0.5** CI (.github/workflows/ci.yml): blocking `cargo test --workspace`
+  (incl. doctests); clippy + fmt non-blocking initially.
+
+**G0**: suite + doctests green locally and in CI.
+
+### P1 — Deterministic & safe correctness fixes (no impact on collected rows)
+- **WP-1.1** `Tier::write` validate-before-mutate + invariant test.
+- **WP-1.2** Deterministic eviction tie-break (sort candidates; (score, id));
+  golden fixture either unchanged or consciously re-pinned.
+- **WP-1.3** Replace the VecEnv DiscreteSpace transmute with by-value
+  construction.
+- **WP-1.4** Clamp rewards for METRICS in burnme-rly coordinator + light
+  loop episode sums (reporting only; learning untouched).
+- **WP-1.5** Progress-log threshold accumulator (lcm fix) in burnme-rly
+  coordinator; fix the false "every 4 steps" print (R4).
+- **WP-1.6** Checkpoint integrity: real dims in CombinedAgent save; correct
+  dim slots in QNetwork/CombinedModel metadata (no max()); warn on missing
+  metadata in load; add save→load→forward round-trip test + frozen-mode
+  invariant test.
+
+**G1**: full suite green; golden rollout pinned; CPU smoke (metis-v2, 2
+episodes) clean.
+
+### P2 — Behavior-changing fixes (gated on R1-R3, landed before Phase C)
+- **WP-2.1** Target-net clone-at-init for DQN + Catcher; fix
+  `test_soft_update_moves_target`; DEV entry disclosing pre-fix rows.
+- **WP-2.2** Retry the direct write after the proactive-eviction sweep;
+  tests + ENV_SEMANTICS §10 update. MUST precede RLCM/CACHEUS collection.
+- **WP-2.3** Refuse non-epsilon-greedy exploration on coordinator paths
+  (clear error message).
+
+**G2**: protocol docs updated same-commit (ENV_SEMANTICS commit map, DEV
+register, EVALUATION_PROTOCOL output-contract changes).
+
+### P3 — Debt removal (R6)
+Delete (caller-grep in each commit message): eris `training/gpu_coordinator.rs`,
+`training/tensor_buffer.rs`, `training/ring_buffer.rs` + `training/replay_buffer.rs`
+(with their tautological tests), `training/burn_trainer.rs` TrainStep
+placeholder, `training/coordinator.rs` train_agent family,
+`policies/metis.rs`, `policies/checkpoint.rs`, `training/prefetch.rs`,
+`training/burn_dataloader.rs`, dead `Model` trait + `ConfigError` in
+model.rs, `src/main.rs`, `burn.toml`. KEEP: combined.rs/trainer.rs (live
+legacy), burn-itransformer (open item). Then: lib.rs re-export audit,
+clippy --fix batch, `cargo fmt`.
+
+**G3**: clippy warnings < ~50; pub API surface audited.
+
+### P4 — Experiment pipeline fixes
+- **WP-4.1** Thread experiment labels into train_model (`--label`), into
+  JSON filenames; `run_experiments.sh` moves JSONs into phase dirs.
+- **WP-4.2** `run_frozen_evals.sh`: isolate frozen JSONs per run
+  (archive subdir); tar failure fatal.
+- **WP-4.3** `make_figures.py`: clean only regenerated figures; graceful
+  missing-data skip.
+- **WP-4.4** Bench fixes: batch_size_bench retitled CPU staging bench +
+  Throughput::Elements(batch_size).
+
+**G4**: end-to-end CPU mini-sweep (2 policies × 2 seeds, short) produces
+labeled JSONs + parseable logs with zero manual fixes.
+
+### P5 — Docs truth pass
+README (test count, Burn 0.21, real structure/bins), ARCHITECTURE/API
+feature formulas per R5, the inverted mask_where comment, UCB/Thompson
+docs, tracker window comment, "Final noise_std" label, burn.toml removal
+note, all protocol docs' commit maps + DEV entries.
+
+**G5**: suite + doctests + clippy + fmt green in CI; CPU smokes (train,
+frozen round-trip, light loop); golden pinned; param_counts green; docs
+fact-check greps quoted in the closing commit.
+
+## 5. Living commit map
+
+| WP | Commit | Notes |
+|---|---|---|
+| (this doc) | pending | initial plan |
