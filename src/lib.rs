@@ -26,8 +26,6 @@
 //! - Dynamic dimensions replace hardcoded constants
 //!
 //! ## Training
-//! - [`train_agent`] function executes training loop
-//! - [`TrainingResult`] contains training metrics
 //! - [`CombinedAgent`] combines model and replay buffer
 //!
 //! # Example
@@ -88,8 +86,6 @@
 //! - [`Info`] - Additional environment metrics
 //!
 //! ## Training
-//! - [`train_agent`] - Main training function
-//! - [`TrainingResult`] - Training metrics container
 //! - [`CombinedAgent`] - Agent with model and replay buffer
 //! - [`CheckpointMetadata`] - Training checkpoint info
 //! - [`ReplayBuffer`] - Experience replay storage
@@ -160,8 +156,8 @@ pub use trace::{
 // Training
 #[allow(deprecated)]
 pub use training::{
-    train_agent, CheckpointMetadata, CombinedAgent, MockEnv, ReplayBuffer, TrainingConfig,
-    TrainingResult, Transition, TransitionBatch,
+    CheckpointMetadata, CombinedAgent, MockEnv, ReplayBuffer, TrainingConfig, Transition,
+    TransitionBatch,
 };
 
 // RL integration

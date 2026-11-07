@@ -220,7 +220,8 @@ use super::policy::{Action, CachePolicy, OnlinePolicy, PolicyType, State, Transi
 use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
-use crate::training::{BatchedActionSelector, HybridRingBuffer, TensorTransitionBatch};
+use crate::training::{HybridRingBuffer, TensorTransitionBatch};
+use burnme_rly::traits::BatchedActionSelector;
 use burn::module::{AutodiffModule, Module};
 use burn::optim::adaptor::OptimizerAdaptor;
 use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
@@ -897,7 +898,7 @@ mod tests {
     use super::*;
     use crate::model::Activation;
     use crate::policies::policy::OnlinePolicy;
-    use crate::training::BatchedActionSelector;
+    use burnme_rly::traits::BatchedActionSelector;
     use burn::backend::ndarray::NdArrayDevice;
     use burn::backend::{Autodiff, NdArray};
     use burn::tensor::backend::Backend;

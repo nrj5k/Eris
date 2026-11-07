@@ -1,23 +1,14 @@
 //! Manual DQN Training Implementation (Legacy)
 //!
 //! **[STAGE:WARN] DEPRECATION NOTICE:**
-//! The `train_step()` method in this module is deprecated. Use the Burn `TrainStep`
-//! implementation in `burn_trainer.rs` with Burn's training pipeline instead.
+//! The `train_step()` method in this module is deprecated. Use the
+//! coordinator-regime policies (burnme-rly) for production training.
 //!
-//! **Current status:**
-//! - Manual `train_step()` remains for backward compatibility
-//! - Burn `TrainStep` implementation exists in `burn_trainer.rs`
-//! - See migration guide below
-//!
-//! **Migration Guide:**
-//! ```rust,ignore
-//! // OLD (deprecated):
-//! let loss = agent.train_step(batch);
-//!
-//! // NEW (recommended):
-//! // Use Burn's LearnerBuilder with TrainStep trait:
-//! // See src/training/burn_trainer.rs for complete implementation
-//! ```
+//! NOTE (review P3/R6): the former `burn_trainer.rs` Burn-`TrainStep`
+//! implementation was REMOVED — its loss was a placeholder that regressed
+//! Q toward the immediate reward (no gamma, no bootstrap, no target net),
+//! i.e. a silently-wrong learner. This module's manual `train_step()`
+//! implements the real TD update and remains the legacy path.
 //!
 //! **Why both exist:**
 //! - Manual version: Complete DQN with target network, replay buffer

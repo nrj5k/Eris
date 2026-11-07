@@ -1182,7 +1182,7 @@ impl<B: AutodiffBackend> Checkpointable<B> for CatcherPolicy<B> {
 // BatchedActionSelector Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for CatcherPolicy<B> {
+impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for CatcherPolicy<B> {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
@@ -1422,7 +1422,7 @@ fn batch_to_tensors<B: Backend>(batch: &[Transition], device: &B::Device) -> Ten
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::training::BatchedActionSelector;
+    use burnme_rly::traits::BatchedActionSelector;
     use burn::backend::{Autodiff, NdArray};
 
     // Test backend with autodiff for policy tests

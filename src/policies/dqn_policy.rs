@@ -6,7 +6,7 @@
 //!
 //! ## Architecture
 //!
-//! Unlike [`MetisPolicy`](super::metis_policy::MetisPolicy) which combines bandit
+//! Unlike [`MetisPolicy`](the legacy Metis policy (removed in review P3)) which combines bandit
 //! feature extraction with DQN, this policy:
 //! - Takes raw state features as input
 //! - Passes them through a Q-network with dueling architecture
@@ -979,7 +979,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 // BatchedActionSelector Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for DQNPolicy<B> {
+impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for DQNPolicy<B> {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
