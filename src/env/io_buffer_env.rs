@@ -460,6 +460,24 @@ impl IOBufferEnv {
         // Slow path: evict from TARGET tier with cascading demotion
         if let Some(t) = self.evict_below_score {
             self.evict_below_in_tier(tier_idx, t)?;
+
+            // The sweep may have freed enough space on its own — retry the
+            // direct write BEFORE any legacy eviction. ENV_SEMANTICS §10
+            // defines the hook as sweeping untracked/demoted blobs "before
+            // legacy eviction"; the pre-review code entered the legacy loop
+            // unconditionally, so every hook-enabled pressured write ALSO
+            // evicted the coldest surviving blob even when the sweep alone
+            // sufficed — changing RLCM/CACHEUS cache-state evolution vs
+            // the documented intent (review WP-2.2; must land before
+            // RLCM/CACHEUS collection).
+            let ok = self
+                .buffer
+                .get_tier(tier_idx)
+                .is_some_and(|t| t.write(blob_id, size).is_ok());
+            if ok {
+                self.remove_from_other_tiers(blob_id, tier_idx);
+                return Ok(0.0);
+            }
         }
         let max_attempts = self.buffer.num_tiers() * 2;
 
@@ -1752,6 +1770,58 @@ mod tests {
         assert!(
             changed,
             "current_blob_id should change at least once across 10 steps"
+        );
+    }
+
+    /// Review WP-2.2: when the proactive sweep alone frees enough space,
+    /// the pressured write must land in the TARGET TIER and legacy
+    /// eviction must NOT fire. The pre-review code skipped this retry and
+    /// entered the legacy loop unconditionally; when the sweep had emptied
+    /// the tier the loop found no candidate and the blob silently fell to
+    /// the tape fallback — still reward 0.0, which is why the existing
+    /// sweep test (which asserts only reward and swept-ness) never caught
+    /// it. The discriminator is WHERE the blob lands.
+    #[test]
+    fn test_evict_below_score_sweep_sufficient_lands_in_target_tier() {
+        let blob_size = 1_300_000.0;
+        let untracked = vec!["untracked_0", "untracked_1", "untracked_2"];
+
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+        env.reset();
+        {
+            let tier0 = env.buffer.get_tier(0).unwrap();
+            for id in &untracked {
+                assert!(tier0.write(*id, blob_size).is_ok());
+            }
+        }
+        assert_eq!(env.buffer.get_tier_ref(0).unwrap().item_count(), 3);
+
+        env.set_evict_below_score(Some(0.5));
+        env.current_blob = Some(BlobData {
+            offset_id: "pressure_blob".to_string(),
+            offset_size: blob_size,
+            io_op: "write".into(),
+            ..Default::default()
+        });
+        let action = crate::models::encode_action(0, 1);
+        let (_obs, reward, _done) = env.step(action);
+        assert_eq!(reward, 0.0, "pressured write with sweep should succeed");
+
+        let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
+        assert!(
+            tier0_ref.contains("pressure_blob"),
+            "the sweep freed enough space — the write must land in the target              tier, not the tape fallback"
+        );
+        assert_eq!(
+            tier0_ref.item_count(),
+            1,
+            "only the pressured blob remains: sweep removed the untracked              blobs and legacy eviction must not have fired"
         );
     }
 
