@@ -160,7 +160,7 @@ impl BatchTuner {
     /// # Returns
     /// Ok(()) if valid, Err with message if invalid
     pub fn validate(batch_size: usize) -> Result<(), String> {
-        if batch_size % 32 != 0 {
+        if !batch_size.is_multiple_of(32) {
             return Err(format!(
                 "Batch size must be multiple of 32 (got {})",
                 batch_size

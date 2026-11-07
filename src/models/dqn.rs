@@ -144,9 +144,8 @@ impl<B: Backend> QNetwork<B> {
         // Combine: Q(s, a) = V(s) + A(s, a) - mean(A(s, a'))
         // Broadcasting: value [batch, 1] + advantage [batch, action_dim] - mean_advantage [batch, 1]
         let mean_advantage = advantage.clone().mean_dim(1);
-        let q_values = value + (advantage - mean_advantage);
 
-        q_values
+        value + (advantage - mean_advantage)
     }
 }
 

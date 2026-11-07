@@ -55,7 +55,6 @@ fn sample_old(buffer: &[f32], batch_size: usize) -> Vec<f32> {
     // .sample() returns IndexedSamples, we need to handle nested references
     let sampled: Vec<f32> = items
         .sample(&mut rng, batch_size)
-        .into_iter()
         .map(|&&f| f) // Dereference twice (&&f32 -> f32)
         .collect();
 

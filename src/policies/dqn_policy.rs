@@ -629,7 +629,7 @@ impl<B: AutodiffBackend> CachePolicy for DQNPolicy<B> {
         self.gpu_buffer.push(
             state,
             action_idx,
-            transition.reward as f32,
+            transition.reward,
             next_state,
             transition.done,
         );
@@ -682,7 +682,10 @@ impl<B: AutodiffBackend> ReplayPolicy for DQNPolicy<B> {
 
         // Update target network periodically
         self.step_count += 1;
-        if self.step_count % self.config.target_update_freq == 0 {
+        if self
+            .step_count
+            .is_multiple_of(self.config.target_update_freq)
+        {
             self.update_target_network();
         }
 
@@ -796,7 +799,7 @@ impl<B: AutodiffBackend> crate::training::GpuTrainable<B> for DQNPolicy<B> {
     }
 
     fn maybe_update_target(&mut self, step_count: usize) {
-        if step_count % self.config.target_update_freq == 0 {
+        if step_count.is_multiple_of(self.config.target_update_freq) {
             self.update_target_network();
         }
     }
@@ -1006,7 +1009,6 @@ mod tests {
     use super::*;
     use crate::policies::tensor_utils::states_to_tensor;
     use burn::backend::{Autodiff, NdArray};
-    use burn::prelude::Backend;
 
     type TestBackend = Autodiff<NdArray>;
 
@@ -1267,7 +1269,7 @@ mod tests {
         let exploration = super::super::exploration::ExplorationConfig::UCB { c: 2.0 };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Initialize UCB explorer with some history to avoid infinite scores
         // UCB gives infinite scores to unvisited actions, which can cause issues
@@ -1310,7 +1312,7 @@ mod tests {
             .with_target_update_freq(4)
             .with_buffer_capacity(16);
 
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Fill the buffer with 4 diverse transitions so sampling works.
         for i in 0..4 {
@@ -1451,7 +1453,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Push a sample and take a training step so step_count > 0
         let batch: Vec<Transition> = (0..4)

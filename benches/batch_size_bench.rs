@@ -9,7 +9,6 @@
 //! ```
 
 use burn::backend::NdArray;
-use burn::tensor::backend::Backend;
 use burnme_rly::buffer::{TensorTransitionBatch, Transition};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use std::hint::black_box;
@@ -40,9 +39,7 @@ fn bench_batch_sizes(c: &mut Criterion) {
     // Test common batch sizes
     // Note: All sizes are multiples of 32 for GPU warp alignment
     for batch_size in [256, 512, 1024, 2048, 4096].iter() {
-        let transitions: Vec<Transition> = (0..*batch_size)
-            .map(|i| create_dummy_transition(i))
-            .collect();
+        let transitions: Vec<Transition> = (0..*batch_size).map(create_dummy_transition).collect();
 
         group.bench_with_input(BenchmarkId::new("batch", batch_size), batch_size, |b, _| {
             b.iter(|| {
@@ -64,9 +61,7 @@ fn bench_memory_throughput(c: &mut Criterion) {
     group.measurement_time(std::time::Duration::from_secs(30));
 
     for batch_size in [512, 1024, 2048, 4096].iter() {
-        let transitions: Vec<Transition> = (0..*batch_size)
-            .map(|i| create_dummy_transition(i))
-            .collect();
+        let transitions: Vec<Transition> = (0..*batch_size).map(create_dummy_transition).collect();
 
         group.bench_with_input(
             BenchmarkId::new("throughput", batch_size),
@@ -93,9 +88,7 @@ fn bench_batch_efficiency(c: &mut Criterion) {
     group.throughput(criterion::Throughput::Elements(1));
 
     for batch_size in [256, 512, 1024, 2048].iter() {
-        let transitions: Vec<Transition> = (0..*batch_size)
-            .map(|i| create_dummy_transition(i))
-            .collect();
+        let transitions: Vec<Transition> = (0..*batch_size).map(create_dummy_transition).collect();
 
         group.bench_with_input(
             BenchmarkId::new("efficiency", batch_size),

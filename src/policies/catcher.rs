@@ -282,18 +282,18 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         // Save online networks
         self.actor
             .clone()
-            .save_file(&checkpoint_dir.join("actor.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("actor.mpk"), &recorder)?;
         self.critic
             .clone()
-            .save_file(&checkpoint_dir.join("critic.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("critic.mpk"), &recorder)?;
 
         // Save target networks
         self.target_actor
             .clone()
-            .save_file(&checkpoint_dir.join("target_actor.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("target_actor.mpk"), &recorder)?;
         self.target_critic
             .clone()
-            .save_file(&checkpoint_dir.join("target_critic.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("target_critic.mpk"), &recorder)?;
 
         // Save metadata with hyperparameters and scalar training state.
         // Optimizer internal state is NOT serialized; on load the persistent
@@ -322,24 +322,24 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
 
         // Load online networks
         self.actor = self.actor.clone().load_file(
-            &checkpoint_dir.join("actor.mpk"),
+            checkpoint_dir.join("actor.mpk"),
             &recorder,
             &self.device,
         )?;
         self.critic = self.critic.clone().load_file(
-            &checkpoint_dir.join("critic.mpk"),
+            checkpoint_dir.join("critic.mpk"),
             &recorder,
             &self.device,
         )?;
 
         // Load target networks
         self.target_actor = self.target_actor.clone().load_file(
-            &checkpoint_dir.join("target_actor.mpk"),
+            checkpoint_dir.join("target_actor.mpk"),
             &recorder,
             &self.device,
         )?;
         self.target_critic = self.target_critic.clone().load_file(
-            &checkpoint_dir.join("target_critic.mpk"),
+            checkpoint_dir.join("target_critic.mpk"),
             &recorder,
             &self.device,
         )?;
@@ -1422,8 +1422,8 @@ fn batch_to_tensors<B: Backend>(batch: &[Transition], device: &B::Device) -> Ten
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burnme_rly::traits::BatchedActionSelector;
     use burn::backend::{Autodiff, NdArray};
+    use burnme_rly::traits::BatchedActionSelector;
 
     // Test backend with autodiff for policy tests
     type TestBackend = Autodiff<NdArray>;
@@ -1446,7 +1446,7 @@ mod tests {
             .convert::<f32>()
             .as_slice::<f32>()
             .unwrap()[0];
-        assert!(val >= -1.0 && val <= 1.0, "Action {} not in [-1, 1]", val);
+        assert!((-1.0..=1.0).contains(&val), "Action {} not in [-1, 1]", val);
     }
 
     #[test]
@@ -1659,7 +1659,7 @@ mod tests {
         use burn::backend::ndarray::NdArrayDevice;
 
         let device: NdArrayDevice = Default::default();
-        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 32);
+        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 32);
 
         // Take one training step so step_count and weights differ from a fresh init.
         let states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
@@ -1718,7 +1718,7 @@ mod tests {
     #[test]
     fn test_batched_select_sigma_zero_deterministic() {
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
         let action_dim = 10usize;
 
@@ -1755,7 +1755,7 @@ mod tests {
         use std::collections::HashSet;
 
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
         let action_dim = 10usize;
 
@@ -1786,7 +1786,7 @@ mod tests {
     #[test]
     fn test_batched_select_bounds() {
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 64];
         let action_dim = 10usize;
 
@@ -1818,7 +1818,7 @@ mod tests {
         use burnme_rly::buffer::Transition;
 
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
 
         // Build a small batch of padded/zero transitions with state_dim 128.
         let transitions: Vec<Transition> = (0..4)

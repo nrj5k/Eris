@@ -51,7 +51,6 @@ fn test_replay_buffer() {
 /// src/training/hybrid_buffer.rs's exact-value wrap tests, which test
 /// the LIVE buffer.
 
-
 #[test]
 fn test_replay_buffer_sample() {
     let mut buffer = ReplayBuffer::new(20);

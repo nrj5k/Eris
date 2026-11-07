@@ -297,7 +297,6 @@ pub fn batch_to_tensors<B: Backend>(
 mod tests {
     use super::*;
     use burn::backend::NdArray;
-    use burn::prelude::Backend;
 
     type TestBackend = NdArray;
 
@@ -472,7 +471,7 @@ mod tests {
             done: false,
         }];
 
-        let (states, actions, rewards, next_states, dones) =
+        let (states, actions, _rewards, _next_states, _dones) =
             batch_to_tensors::<TestBackend>(&batch, 1, &device);
 
         assert_eq!(states.dims(), [1, 1]);

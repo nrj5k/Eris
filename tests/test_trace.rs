@@ -10,7 +10,7 @@ fn test_csv_parsing() {
     }
 
     let reader = TraceReader::from_csv(trace_path).unwrap();
-    assert!(reader.len() > 0);
+    assert!(!reader.is_empty());
 }
 
 #[test]

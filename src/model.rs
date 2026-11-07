@@ -54,10 +54,8 @@
 //! - Dueling: Value(128→1) + Advantage(128→10)
 //! - Purpose: Estimate action values for storage optimization
 
-use crate::error::Result;
 use burn::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 /// Activation function variants for neural networks
 ///
@@ -76,18 +74,13 @@ use std::path::Path;
 /// let sigmoid = Activation::Sigmoid;
 /// let leaky_relu = Activation::LeakyReLU(0.01);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub enum Activation {
+    #[default]
     ReLU,
     Sigmoid,
     Tanh,
     LeakyReLU(f32),
-}
-
-impl Default for Activation {
-    fn default() -> Self {
-        Activation::ReLU
-    }
 }
 
 impl std::fmt::Display for Activation {

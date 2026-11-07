@@ -3,7 +3,6 @@
 //! Tests cover creation, action selection, online learning, and trait implementations
 
 use burn::backend::{Autodiff, NdArray};
-use burn::prelude::Backend;
 use burn::tensor::Tensor;
 use eris::config::BanditConfig;
 use eris::model::Activation;
@@ -343,7 +342,7 @@ fn test_get_importance() {
 
     // Importance should be in range [0, 1] due to Sigmoid activation
     assert!(
-        importance >= 0.0 && importance <= 1.0,
+        (0.0..=1.0).contains(&importance),
         "Importance should be in [0, 1], got {}",
         importance
     );

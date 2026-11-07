@@ -3,7 +3,6 @@
 //! Tests cover multiple tier counts, exploration strategy swapping, and end-to-end training
 
 use burn::backend::{Autodiff, NdArray};
-use burn::prelude::Backend;
 use eris::config::{BanditConfig, DQNConfig};
 use eris::model::Activation;
 use eris::policies::{
@@ -40,7 +39,7 @@ fn test_dqn_different_tier_counts() {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Verify policy creation
         assert_eq!(
@@ -146,7 +145,7 @@ fn test_action_dimensions_match_tiers() {
                     epsilon_decay: 0.99,
                 },
             ),
-            device.clone(),
+            device,
         );
 
         assert_eq!(
@@ -222,7 +221,7 @@ fn test_dqn_different_exploration_strategies() {
 
     for (name, exploration) in explorations {
         let config = DQNExplorerConfig::new(dqn_config.clone(), exploration).with_batch_size(4);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Run short training
         for episode in 0..5 {
@@ -452,7 +451,7 @@ fn test_policy_type_distinction() {
                 epsilon_decay: 0.99,
             },
         ),
-        device.clone(),
+        device,
     );
 
     // Create Bandit

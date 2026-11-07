@@ -84,9 +84,7 @@ impl VecEnv {
 
         // Get spaces from first env
         let action_space = envs[0].action_space().clone();
-        let burnme_action_space = burnme_rly::space::DiscreteSpace {
-            n: action_space.n,
-        };
+        let burnme_action_space = burnme_rly::space::DiscreteSpace { n: action_space.n };
         let observation_dim = envs[0].observation_space().dim();
 
         Ok(Self {
@@ -150,7 +148,7 @@ impl VecEnv {
         let mut results = Vec::with_capacity(self.num_envs);
 
         // Step each environment sequentially (can parallelize later with rayon)
-        for (i, (env, action)) in self.envs.iter_mut().zip(actions.into_iter()).enumerate() {
+        for (i, (env, action)) in self.envs.iter_mut().zip(actions).enumerate() {
             // Create info for this env
             let mut info = Info::new();
             info.metrics.insert("env_id".to_string(), i as f64);

@@ -27,11 +27,11 @@ use tracy_client::span;
 
 use crate::config::CombinedBanditDQNConfig;
 use crate::models::CombinedModel;
-use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt};
-use burnme_rly::checkpoint::Checkpointable as _;
+use crate::training::checkpoint::CheckpointMetadataExt;
 use crate::training::replay_buffer::TransitionBatch;
 use crate::training::HybridRingBuffer;
 use crate::training::TensorTransitionBatch;
+use burnme_rly::checkpoint::Checkpointable as _;
 
 /// Training configuration
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -242,7 +242,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
         // Soft update target network
         self.step_count += 1;
-        if self.step_count % self.config.target_update_freq == 0 {
+        if self
+            .step_count
+            .is_multiple_of(self.config.target_update_freq)
+        {
             self.hard_update_target();
         }
 
@@ -337,7 +340,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
             // Update target network and epsilon
             self.step_count += 1;
-            if self.step_count % self.config.target_update_freq == 0 {
+            if self
+                .step_count
+                .is_multiple_of(self.config.target_update_freq)
+            {
                 self.hard_update_target();
             }
 
@@ -358,7 +364,11 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         self.accumulated_loss_count += 1;
 
         // Only sync to CPU periodically
-        if self.loss_sync_freq == 0 || self.accumulated_loss_count % self.loss_sync_freq == 0 {
+        if self.loss_sync_freq == 0
+            || self
+                .accumulated_loss_count
+                .is_multiple_of(self.loss_sync_freq)
+        {
             let avg_loss = self.accumulated_loss.clone() / self.accumulated_loss_count as f32;
             let loss_value = avg_loss.into_data().convert::<f32>().as_slice().unwrap()[0];
 
@@ -506,7 +516,9 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         // Soft update target network periodically
         self.step_count += 1;
         if self.config.target_update_freq > 0
-            && self.step_count % self.config.target_update_freq == 0
+            && self
+                .step_count
+                .is_multiple_of(self.config.target_update_freq)
         {
             self.hard_update_target();
         }
@@ -677,7 +689,9 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         // Update target network and epsilon (like regular train_step)
         self.step_count += 1;
         if self.config.target_update_freq > 0
-            && self.step_count % self.config.target_update_freq == 0
+            && self
+                .step_count
+                .is_multiple_of(self.config.target_update_freq)
         {
             self.hard_update_target();
         }
@@ -751,10 +765,12 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         // load_checkpoint's check_dimensions then ALWAYS failed against a
         // real config (Some(0) != expected 15/10/20) — a checkpoint saved
         // by this code could never be loaded by this code.
-        let metadata = self
-            .model
-            .checkpoint_metadata()
-            .with_training_state(self.step_count, episode, self.epsilon, avg_reward);
+        let metadata = self.model.checkpoint_metadata().with_training_state(
+            self.step_count,
+            episode,
+            self.epsilon,
+            avg_reward,
+        );
 
         crate::training::checkpoint::save_checkpoint::<B, _>(
             &self.model,

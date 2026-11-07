@@ -297,9 +297,8 @@ impl<B: Backend> ExplorationStrategy<B> for EpsilonGreedy {
 
         // Use mask_where: where explore_int == 0, use greedy_actions, else random_actions
         // Both tensors are [batch_size, 1]
-        let selected = random_actions.mask_where(explore_int.equal_elem(0), greedy_actions);
 
-        selected
+        random_actions.mask_where(explore_int.equal_elem(0), greedy_actions)
     }
 
     fn update(&mut self, _action: usize, _reward: f32) {
@@ -659,7 +658,7 @@ mod tests {
         assert_eq!(action_vec.len(), 2);
         // All actions should be in valid range
         for action in action_vec {
-            assert!(action >= 0 && action < 4);
+            assert!((0..4).contains(&action));
         }
     }
 
@@ -772,7 +771,7 @@ mod tests {
         assert_eq!(action_vec.len(), 2);
         // All actions in valid range
         for action in &action_vec {
-            assert!(action >= &0 && action < &3);
+            assert!((&0..&3).contains(&action));
         }
         // Unvisited arms are tried first in ascending index order
         // (deterministic tie-break; documented on the struct).
@@ -808,7 +807,11 @@ mod tests {
             .convert::<i32>()
             .to_vec::<i32>()
             .unwrap_or_default();
-        assert_eq!(action_vec, vec![0], "least-visited action must win the argmax");
+        assert_eq!(
+            action_vec,
+            vec![0],
+            "least-visited action must win the argmax"
+        );
     }
 
     #[test]
@@ -904,7 +907,7 @@ mod tests {
         // Should produce valid actions for batch
         assert_eq!(action_vec.len(), 2);
         for action in action_vec {
-            assert!(action >= 0 && action < 4);
+            assert!((0..4).contains(&action));
         }
     }
 
@@ -931,7 +934,7 @@ mod tests {
         // Should produce valid actions for batch
         assert_eq!(action_vec.len(), 2);
         for action in action_vec {
-            assert!(action >= 0 && action < 4);
+            assert!((0..4).contains(&action));
         }
     }
 }

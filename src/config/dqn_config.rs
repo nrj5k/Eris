@@ -107,7 +107,7 @@ impl DQNConfig {
         );
 
         // Use old config for compatibility
-        let hidden_dim = self.hidden_layers.get(0).copied().unwrap_or(128);
+        let hidden_dim = self.hidden_layers.first().copied().unwrap_or(128);
 
         let old_config =
             crate::models::QNetworkConfig::new(self.input_dim, hidden_dim, self.action_dim)
@@ -196,8 +196,7 @@ impl DQNConfigBuilder {
         if hidden_layers.is_empty() {
             return Err(crate::error::EnvError::ConfigError {
                 message: "hidden_layers must have at least one layer".to_string(),
-            }
-            .into());
+            });
         }
 
         let action_dim = self

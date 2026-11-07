@@ -335,7 +335,7 @@ mod tests {
             let action = policy.select_action(&state);
             if let Action::Discrete(a) = action {
                 assert!(a % 2 == 1, "expected odd write action, got {}", a);
-                assert!(a >= 1 && a <= 9, "action {} out of write range", a);
+                assert!((1..=9).contains(&a), "action {} out of write range", a);
                 values.insert(a);
             } else {
                 panic!("expected Discrete action");

@@ -80,7 +80,7 @@ enum TraceFormat {
 /// Validate batch size is a multiple of 32 and within reasonable bounds
 fn validate_batch_size(s: &str) -> Result<usize, String> {
     let size: usize = s.parse().map_err(|_| "Invalid number")?;
-    if size % 32 != 0 {
+    if !size.is_multiple_of(32) {
         return Err(format!(
             "Batch size must be multiple of 32 for GPU warp alignment (got {})",
             size
@@ -521,12 +521,12 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     if args.num_envs > 1 {
         println!("Using parallel environments: {}", args.num_envs);
         // Dispatch to VecEnv training with appropriate backend
-        return dispatch_training!(device, args.seed, |B, dev| run_training_vecenv::<B>(
+        dispatch_training!(device, args.seed, |B, dev| run_training_vecenv::<B>(
             args, dev
-        ));
+        ))
     } else {
         // Use original single-env training
-        return dispatch_training!(device, args.seed, |B, dev| run_training::<B>(args, dev));
+        dispatch_training!(device, args.seed, |B, dev| run_training::<B>(args, dev))
     }
 }
 
@@ -630,7 +630,7 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
             let next_obs = reset_obs[i].as_ref().unwrap_or(&result.observation);
 
             // Accumulate rewards for this environment
-            env_cumulative_rewards[i] += result.reward as f64;
+            env_cumulative_rewards[i] += result.reward;
             env_steps[i] += 1;
 
             // Clip reward to prevent extreme values (standard DQN: ±1.0)
@@ -1040,8 +1040,8 @@ fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
     epsilon: f32,
 ) -> Vec<usize> {
     use burn::tensor::Tensor;
-    use rand::rngs::StdRng;
-    use rand::{RngExt, SeedableRng};
+
+    use rand::RngExt;
 
     let batch_size = observations.len();
     if batch_size == 0 {
@@ -1324,8 +1324,8 @@ fn select_action<B: burn::tensor::backend::AutodiffBackend>(
     use eris::config_old::Config;
     use eris::env::Environment;
     use eris::tier::{Tier, TierSelector};
-    use rand::rngs::StdRng;
-    use rand::{RngExt, SeedableRng};
+
+    use rand::RngExt;
 
     // Epsilon-greedy: random action with probability epsilon. Draw from the
     // shared advancing sequence so repeated calls within the same run differ.
@@ -2093,15 +2093,11 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
         .map_err(|e| format!("Bandit config failed: {}", e))?;
 
     // Create bandit policy config
-    let policy_config = BanditPolicyConfig::new(
-        bandit_config,
-        exploration,
-        args.learning_rate as f64,
-        num_tiers,
-    )
-    .with_buffer_capacity(effective_buffer_capacity)
-    .with_batch_size(args.batch_size)
-    .with_warmup_batch_size(args.warmup_batch_size);
+    let policy_config =
+        BanditPolicyConfig::new(bandit_config, exploration, args.learning_rate, num_tiers)
+            .with_buffer_capacity(effective_buffer_capacity)
+            .with_batch_size(args.batch_size)
+            .with_warmup_batch_size(args.warmup_batch_size);
 
     // Create bandit policy
     let mut policy = BanditPolicy::<B>::new(policy_config, &device);
@@ -2581,7 +2577,7 @@ mod tests {
 
     #[test]
     fn test_args_parsing() {
-        let args = Args::try_parse_from(&["train_model", "--model", "metis", "--episodes", "50"]);
+        let args = Args::try_parse_from(["train_model", "--model", "metis", "--episodes", "50"]);
         assert!(args.is_ok());
         let args = args.unwrap();
         assert!(matches!(args.model, ModelType::Metis));
@@ -2590,7 +2586,7 @@ mod tests {
 
     #[test]
     fn test_args_defaults() {
-        let args = Args::try_parse_from(&["train_model"]);
+        let args = Args::try_parse_from(["train_model"]);
         assert!(args.is_ok());
         let args = args.unwrap();
         assert!(matches!(args.model, ModelType::Metis));
@@ -2612,43 +2608,43 @@ mod tests {
     fn test_model_types() {
         // Test all model types compile and parse correctly
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "metis"])
+            Args::try_parse_from(["train_model", "--model", "metis"])
                 .unwrap()
                 .model,
             ModelType::Metis
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "cacheus"])
+            Args::try_parse_from(["train_model", "--model", "cacheus"])
                 .unwrap()
                 .model,
             ModelType::Cacheus
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "catcher"])
+            Args::try_parse_from(["train_model", "--model", "catcher"])
                 .unwrap()
                 .model,
             ModelType::Catcher
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "dqn"])
+            Args::try_parse_from(["train_model", "--model", "dqn"])
                 .unwrap()
                 .model,
             ModelType::Dqn
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "bandit"])
+            Args::try_parse_from(["train_model", "--model", "bandit"])
                 .unwrap()
                 .model,
             ModelType::Bandit
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "lru"])
+            Args::try_parse_from(["train_model", "--model", "lru"])
                 .unwrap()
                 .model,
             ModelType::Lru
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "rlcm"])
+            Args::try_parse_from(["train_model", "--model", "rlcm"])
                 .unwrap()
                 .model,
             ModelType::Rlcm
@@ -2658,7 +2654,7 @@ mod tests {
     #[test]
     fn test_exploration_strategies() {
         // Test epsilon-greedy
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--exploration",
             "epsilon-greedy",
@@ -2680,14 +2676,14 @@ mod tests {
 
         // Test Thompson sampling
         let args =
-            Args::try_parse_from(&["train_model", "--exploration", "thompson-sampling"]).unwrap();
+            Args::try_parse_from(["train_model", "--exploration", "thompson-sampling"]).unwrap();
         assert!(matches!(
             args.exploration,
             ExplorationStrategy::ThompsonSampling
         ));
 
         // Test UCB
-        let args = Args::try_parse_from(&["train_model", "--exploration", "ucb", "--ucb-c", "1.5"])
+        let args = Args::try_parse_from(["train_model", "--exploration", "ucb", "--ucb-c", "1.5"])
             .unwrap();
         assert!(matches!(args.exploration, ExplorationStrategy::Ucb));
         assert_eq!(args.ucb_c, 1.5);
@@ -2696,7 +2692,7 @@ mod tests {
     #[test]
     fn test_create_exploration_config() {
         // Test epsilon-greedy conversion
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--exploration",
             "epsilon-greedy",
@@ -2723,7 +2719,7 @@ mod tests {
         }
 
         // Test Thompson sampling conversion
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--exploration",
             "thompson-sampling",
@@ -2746,7 +2742,7 @@ mod tests {
         }
 
         // Test UCB conversion
-        let args = Args::try_parse_from(&["train_model", "--exploration", "ucb", "--ucb-c", "2.5"])
+        let args = Args::try_parse_from(["train_model", "--exploration", "ucb", "--ucb-c", "2.5"])
             .unwrap();
         let config = create_exploration_config(&args);
         match config {
@@ -2760,12 +2756,12 @@ mod tests {
     #[test]
     fn test_warmup_args() {
         // Test warmup args default values
-        let args = Args::try_parse_from(&["train_model"]).unwrap();
+        let args = Args::try_parse_from(["train_model"]).unwrap();
         assert_eq!(args.warmup_batch_size, 256);
         assert_eq!(args.warmup_steps, 1000);
 
         // Test warmup args with custom values
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--warmup-batch-size",
             "4096",
@@ -2780,14 +2776,14 @@ mod tests {
     #[test]
     fn test_frozen_flags_parse() {
         let args =
-            Args::try_parse_from(&["train_model", "--frozen", "--load-checkpoint", "foo"]).unwrap();
+            Args::try_parse_from(["train_model", "--frozen", "--load-checkpoint", "foo"]).unwrap();
         assert!(args.frozen);
         assert_eq!(args.load_checkpoint, Some(std::path::PathBuf::from("foo")));
     }
 
     #[test]
     fn test_frozen_requires_checkpoint() {
-        let args = Args::try_parse_from(&["train_model", "--frozen"]).unwrap();
+        let args = Args::try_parse_from(["train_model", "--frozen"]).unwrap();
         assert_eq!(
             validate_frozen_flags(&args),
             Err(
@@ -2800,7 +2796,7 @@ mod tests {
     #[test]
     fn test_exploration_refused_on_coordinator_paths() {
         // DQN + thompson: refused (coordinator path)
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--model",
             "dqn",
@@ -2811,29 +2807,19 @@ mod tests {
         assert!(validate_exploration_flags(&args).is_err());
 
         // MetisV2 + ucb: refused
-        let args = Args::try_parse_from(&[
-            "train_model",
-            "--model",
-            "metis-v2",
-            "--exploration",
-            "ucb",
-        ])
-        .unwrap();
+        let args =
+            Args::try_parse_from(["train_model", "--model", "metis-v2", "--exploration", "ucb"])
+                .unwrap();
         assert!(validate_exploration_flags(&args).is_err());
 
         // Bandit + ucb: refused
-        let args = Args::try_parse_from(&[
-            "train_model",
-            "--model",
-            "bandit",
-            "--exploration",
-            "ucb",
-        ])
-        .unwrap();
+        let args =
+            Args::try_parse_from(["train_model", "--model", "bandit", "--exploration", "ucb"])
+                .unwrap();
         assert!(validate_exploration_flags(&args).is_err());
 
         // Catcher + thompson: refused
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--model",
             "catcher",
@@ -2845,7 +2831,7 @@ mod tests {
 
         // Epsilon-greedy on every coordinator policy: accepted
         for model in ["metis-v2", "dqn", "bandit", "catcher"] {
-            let args = Args::try_parse_from(&["train_model", "--model", model]).unwrap();
+            let args = Args::try_parse_from(["train_model", "--model", model]).unwrap();
             assert_eq!(
                 validate_exploration_flags(&args),
                 Ok(()),
@@ -2854,20 +2840,15 @@ mod tests {
         }
 
         // Non-coordinator policies keep full strategy freedom
-        let args = Args::try_parse_from(&[
-            "train_model",
-            "--model",
-            "metis",
-            "--exploration",
-            "ucb",
-        ])
-        .unwrap();
+        let args =
+            Args::try_parse_from(["train_model", "--model", "metis", "--exploration", "ucb"])
+                .unwrap();
         assert_eq!(validate_exploration_flags(&args), Ok(()));
     }
 
     #[test]
     fn test_load_without_frozen_validates() {
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--model",
             "metis-v2",

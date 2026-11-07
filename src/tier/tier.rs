@@ -269,7 +269,10 @@ mod tests {
         assert_size_invariant(&tier);
 
         let err = tier.write("blob1", 800.0).unwrap_err();
-        assert!(matches!(err, crate::error::EnvError::CapacityExceeded { .. }));
+        assert!(matches!(
+            err,
+            crate::error::EnvError::CapacityExceeded { .. }
+        ));
         // The failure must not have silently "freed" blob1's old 400 bytes:
         // pre-review, current_size was 500 here (900 - 400) while storage
         // still held 400 + 500, granting 400 bytes of phantom capacity.

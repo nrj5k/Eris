@@ -21,7 +21,7 @@ fn test_epsilon_greedy_exploration() {
 
     let q_values = Tensor::<TestBackend, 2>::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
 
-    let mut action_counts = vec![0; 4];
+    let mut action_counts = [0; 4];
     for _ in 0..100 {
         let actions = ExplorationStrategy::<TestBackend>::select_action(&strategy, &q_values, 4);
         let action_idx: Vec<i32> = actions
@@ -162,7 +162,7 @@ fn test_thompson_sampling_action_selection() {
 
     let q_values = Tensor::<TestBackend, 2>::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
 
-    let mut action_counts = vec![0i32; 4];
+    let mut action_counts = [0i32; 4];
     for _ in 0..100 {
         let actions = ExplorationStrategy::<TestBackend>::select_action(&strategy, &q_values, 4);
         let action_slice: Vec<i32> = actions
@@ -266,7 +266,10 @@ fn test_ucb_count_based() {
     }
 
     // Equal means: the bonus term must force coverage of every arm...
-    assert!(action_counts.iter().all(|&c| c > 0), "counts: {action_counts:?}");
+    assert!(
+        action_counts.iter().all(|&c| c > 0),
+        "counts: {action_counts:?}"
+    );
     // ...and keep them near-uniform (the argmax cycles deterministically
     // through the least-visited arms).
     let maxc = *action_counts.iter().max().unwrap();

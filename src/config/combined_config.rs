@@ -172,8 +172,7 @@ impl CombinedBanditDQNConfigBuilder {
                      The DQN input dimension must match the bandit feature dimension.",
                     bandit.feature_dim, dqn.input_dim
                 ),
-            }
-            .into());
+            });
         }
 
         Ok(CombinedBanditDQNConfig { bandit, dqn })

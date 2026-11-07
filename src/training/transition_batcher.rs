@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn test_transition_batcher_batch() {
         let device = get_test_device();
-        let batcher = TransitionBatcher::default();
+        let batcher = TransitionBatcher;
 
         let transitions = create_test_transitions();
 
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn test_transition_batcher_values() {
         let device = get_test_device();
-        let batcher = TransitionBatcher::default();
+        let batcher = TransitionBatcher;
 
         let transitions = vec![
             Transition {
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn test_transition_batcher_single_transition() {
         let device = get_test_device();
-        let batcher = TransitionBatcher::default();
+        let batcher = TransitionBatcher;
 
         let transitions = vec![Transition {
             state: vec![1.0, 2.0, 3.0, 4.0, 5.0],
@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn test_transition_batcher_large_batch() {
         let device = get_test_device();
-        let batcher = TransitionBatcher::default();
+        let batcher = TransitionBatcher;
 
         let batch_size = 32;
         let state_dim = 32;
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn test_transition_batcher_done_conversion() {
         let device = get_test_device();
-        let batcher = TransitionBatcher::default();
+        let batcher = TransitionBatcher;
 
         let transitions = vec![
             Transition {
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn test_transition_batcher_empty_batch() {
         let device = get_test_device();
-        let batcher = TransitionBatcher::default();
+        let batcher = TransitionBatcher;
 
         let transitions: Vec<Transition> = vec![];
 
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn test_transition_batcher_varying_state_dims() {
         let device = get_test_device();
-        let batcher = TransitionBatcher::default();
+        let batcher = TransitionBatcher;
 
         // Test with different state dimensions
         for state_dim in [5, 10, 15, 20].iter() {

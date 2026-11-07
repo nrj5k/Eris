@@ -1,7 +1,6 @@
 //! Test checkpoint saving for both policy and target models
 
 use burn::backend::{Autodiff, NdArray};
-use eris::config::CombinedBanditDQNConfig;
 use eris::model::ErisDefaults;
 use eris::training::{CombinedAgent, TrainingConfig};
 use tempfile::TempDir;
@@ -102,7 +101,7 @@ fn test_checkpoint_save_load_roundtrip() {
     let checkpoint_path = temp_dir.path().join("model");
 
     let mut agent =
-        CombinedAgent::<Backend>::new(training_config.clone(), model_config.clone(), device.clone());
+        CombinedAgent::<Backend>::new(training_config.clone(), model_config.clone(), device);
     // Distinct schedule state so the restore is observable.
     agent.epsilon = 0.42;
     agent.step_count = 7;
@@ -125,7 +124,10 @@ fn test_checkpoint_save_load_roundtrip() {
          (pre-review: dimension metadata was (0,0,0) so this ALWAYS failed)",
     );
 
-    assert_eq!(loaded.step_count, 7, "step_count must be restored from metadata");
+    assert_eq!(
+        loaded.step_count, 7,
+        "step_count must be restored from metadata"
+    );
     assert!(
         (loaded.epsilon - 0.42).abs() < 1e-6,
         "epsilon must be restored from metadata, got {}",

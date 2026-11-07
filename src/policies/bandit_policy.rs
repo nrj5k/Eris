@@ -221,13 +221,13 @@ use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
 use crate::training::{HybridRingBuffer, TensorTransitionBatch};
-use burnme_rly::traits::BatchedActionSelector;
 use burn::module::{AutodiffModule, Module};
 use burn::optim::adaptor::OptimizerAdaptor;
 use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
 use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
 use burn::tensor::backend::AutodiffBackend;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
+use burnme_rly::traits::BatchedActionSelector;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fs;
@@ -734,7 +734,7 @@ impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
         // High reward → high importance (important data)
         // Low reward → low importance (unimportant data)
         let target_importance = (transition.reward + 1.0) / 2.0;
-        let target_data = TensorData::new(vec![target_importance as f32], [1, 1]);
+        let target_data = TensorData::new(vec![target_importance], [1, 1]);
         let target = Tensor::<B, 2>::from_data(target_data.convert::<f32>(), &self.device);
 
         // Compute MSE loss: (predicted - target)^2
@@ -750,7 +750,7 @@ impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
         let grads_params = GradientsParams::from_grads(grads, &self.bandit);
 
         // Update bandit weights using optimizer
-        let learning_rate = self.learning_rate as f64;
+        let learning_rate = self.learning_rate;
         let mut optimizer = self.optimizer_config.init();
         self.bandit = optimizer.step(learning_rate, self.bandit.clone(), grads_params);
 
@@ -898,10 +898,10 @@ mod tests {
     use super::*;
     use crate::model::Activation;
     use crate::policies::policy::OnlinePolicy;
-    use burnme_rly::traits::BatchedActionSelector;
     use burn::backend::ndarray::NdArrayDevice;
     use burn::backend::{Autodiff, NdArray};
-    use burn::tensor::backend::Backend;
+    use burnme_rly::traits::BatchedActionSelector;
+
     use burnme_rly::buffer::Transition as BurnmeTransition;
     use burnme_rly::traits::GpuTrainable;
 

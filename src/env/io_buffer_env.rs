@@ -491,7 +491,7 @@ impl IOBufferEnv {
                     let removed = self
                         .buffer
                         .get_tier(tier_idx)
-                        .map_or(false, |t| t.remove(&evict_id));
+                        .is_some_and(|t| t.remove(&evict_id));
 
                     if !removed {
                         break;
@@ -847,10 +847,7 @@ impl IOBufferEnv {
     /// (observation, reward, done)
     pub fn step(&mut self, action: usize) -> (Vec<f64>, f64, bool) {
         // Process action
-        let reward = match self.process_action(action) {
-            Ok(r) => r,
-            Err(_) => -10000.0, // Error penalty
-        };
+        let reward = self.process_action(action).unwrap_or(-10000.0);
 
         // Advance to next blob
         let done = self.advance_trace().is_err();
@@ -996,7 +993,7 @@ mod tests {
                 use rand::rng;
                 let mut rng = rng();
                 let action: usize = rng.random_range(0..10); // Random action
-                let (obs, reward, done) = env.step(action);
+                let (_obs, reward, done) = env.step(action);
 
                 total_reward += reward;
                 steps += 1;
@@ -1797,7 +1794,7 @@ mod tests {
         {
             let tier0 = env.buffer.get_tier(0).unwrap();
             for id in &untracked {
-                assert!(tier0.write(*id, blob_size).is_ok());
+                assert!(tier0.write(id, blob_size).is_ok());
             }
         }
         assert_eq!(env.buffer.get_tier_ref(0).unwrap().item_count(), 3);
@@ -1842,7 +1839,7 @@ mod tests {
         {
             let tier0 = env.buffer.get_tier(0).unwrap();
             for id in &untracked {
-                assert!(tier0.write(*id, blob_size).is_ok());
+                assert!(tier0.write(id, blob_size).is_ok());
             }
         }
         assert_eq!(env.buffer.get_tier_ref(0).unwrap().item_count(), 3);
@@ -1861,7 +1858,7 @@ mod tests {
         let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
         for id in &untracked {
             assert!(
-                !tier0_ref.contains(*id),
+                !tier0_ref.contains(id),
                 "untracked blob {} should be swept from tier 0",
                 id
             );
@@ -1873,7 +1870,7 @@ mod tests {
         {
             let tier0 = env2.buffer.get_tier(0).unwrap();
             for id in &untracked {
-                assert!(tier0.write(*id, blob_size).is_ok());
+                assert!(tier0.write(id, blob_size).is_ok());
             }
         }
         env2.current_blob = Some(BlobData {
@@ -1888,7 +1885,7 @@ mod tests {
 
         let survivors = untracked
             .iter()
-            .filter(|id| env2.buffer.get_tier_ref(0).unwrap().contains(**id))
+            .filter(|id| env2.buffer.get_tier_ref(0).unwrap().contains(id))
             .count();
         assert!(
             survivors >= 2,
@@ -1920,7 +1917,7 @@ mod tests {
         {
             let tier0 = env.buffer.get_tier(0).unwrap();
             for id in &untracked {
-                assert!(tier0.write(*id, blob_size).is_ok());
+                assert!(tier0.write(id, blob_size).is_ok());
             }
         }
         env.current_blob = Some(BlobData {
@@ -1939,7 +1936,7 @@ mod tests {
         let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
         for id in &untracked {
             assert!(
-                !tier0_ref.contains(*id),
+                !tier0_ref.contains(id),
                 "untracked blob {} should be swept after reset",
                 id
             );
