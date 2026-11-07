@@ -137,6 +137,9 @@ impl TrainingConfig {
         if self.train_frequency == 0 {
             return Err("train_frequency must be > 0".to_string());
         }
+        if self.progress_interval == 0 {
+            return Err("progress_interval must be > 0".to_string());
+        }
         Ok(())
     }
 }
@@ -246,13 +249,24 @@ impl GpuTrainingCoordinator {
         // multiples of num_envs, so a plain `is_multiple_of(interval)` gate
         // can fire at lcm(num_envs, interval) instead of at interval.
         let mut next_checkpoint_step = self.config.checkpoint_interval;
+        // Same failure mode applies to the progress log: at num_envs=32
+        // and interval=1000 the old gate fired every lcm(32,1000)=4000
+        // steps, not 1000 (review WP-1.5 — the checkpoint gate had already
+        // been fixed with exactly this threshold pattern; the progress log
+        // had not).
+        let mut next_progress_step = self.config.progress_interval;
 
         // Reset all environments
         let mut observations = env.reset_all()?;
 
         log::info!("Starting training: {} episodes", self.config.episodes);
 
-        // Pre-fill buffer using configured warmup strategy
+        // Pre-fill buffer using the configured warmup strategy. NOTE: the
+        // pinned production strategy is PureRandom, whose num_transitions()
+        // is 0 — nothing is pushed and the buffer starts empty; warmup then
+        // proceeds from real experience (TRAINING_REGIMES §3, review C2).
+        // The log reports the ACTUAL delta so it can never claim a fill
+        // that did not happen.
         let buffer_len = agent.buffer().len();
         if buffer_len < self.config.warmup_batch_size {
             let action_dim = env.action_space().n;
@@ -261,24 +275,21 @@ impl GpuTrainingCoordinator {
             // Create warmup config from training config
             let warmup_config = self.config.warmup_config(action_dim, state_dim);
 
-            match &self.config.warmup_strategy {
-                crate::warmup::WarmupStrategy::PureRandom => {
-                    // Use existing fill_random for PureRandom
-                    let needed = self.config.warmup_batch_size - buffer_len;
-                    agent.buffer_mut().fill_with_strategy(&warmup_config);
-                    log::info!(
-                        "[STAGE:WARMUP] Pre-filled buffer with {} random transitions",
-                        needed
-                    );
-                }
-                _ => {
-                    // Use stratified warmup for better coverage
-                    agent.buffer_mut().fill_with_strategy(&warmup_config);
-                    log::info!(
-                        "[STAGE:WARMUP] Pre-filled buffer with {:?} transitions",
-                        self.config.warmup_strategy
-                    );
-                }
+            agent.buffer_mut().fill_with_strategy(&warmup_config);
+            let added = agent.buffer().len().saturating_sub(buffer_len);
+            if added > 0 {
+                log::info!(
+                    "[STAGE:WARMUP] Strategy {:?} pre-filled {} transitions (buffer {} -> {})",
+                    self.config.warmup_strategy,
+                    added,
+                    buffer_len,
+                    agent.buffer().len()
+                );
+            } else {
+                log::info!(
+                    "[STAGE:WARMUP] Strategy {:?} contributes no synthetic transitions — buffer starts empty, warmup proceeds from real experience",
+                    self.config.warmup_strategy
+                );
             }
         }
 
@@ -396,8 +407,8 @@ impl GpuTrainingCoordinator {
                 next_checkpoint_step += self.config.checkpoint_interval;
             }
 
-            // Progress logging
-            if total_steps > 0 && total_steps.is_multiple_of(self.config.progress_interval) {
+            // Progress logging (threshold accumulator — see note above)
+            if total_steps > 0 && total_steps >= next_progress_step {
                 // Live cache metrics when the environment exposes them (default off)
                 let cache_part = match env.live_cache_metrics() {
                     Some((reads, hit_rate, backend_frac, not_found)) => format!(
@@ -415,6 +426,7 @@ impl GpuTrainingCoordinator {
                     agent.epsilon(),
                     cache_part
                 );
+                next_progress_step += self.config.progress_interval;
             }
         }
 

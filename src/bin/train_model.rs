@@ -1511,8 +1511,15 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         "Warmup: {} samples → {} samples",
         coordinator.config.warmup_batch_size, coordinator.config.batch_size
     );
+    // R4 (accepted design, review): the coordinator advances
+    // steps_since_last_train by num_envs per lockstep step, so with
+    // num_envs >= train_frequency the gate is true on EVERY lockstep
+    // step — the effective cadence is one gradient step per lockstep
+    // iteration, not every train_frequency env steps. Print the truth.
     println!(
-        "Train frequency: every {} steps after warmup",
+        "Train cadence: one gradient step per lockstep step while the buffer can sample (train_frequency={}, num_envs={}; the {}-step gate is always true at this num_envs)",
+        coordinator.config.train_frequency,
+        args.num_envs,
         coordinator.config.train_frequency
     );
 
@@ -1799,8 +1806,15 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         "Warmup: {} samples → {} samples",
         coordinator.config.warmup_batch_size, coordinator.config.batch_size
     );
+    // R4 (accepted design, review): the coordinator advances
+    // steps_since_last_train by num_envs per lockstep step, so with
+    // num_envs >= train_frequency the gate is true on EVERY lockstep
+    // step — the effective cadence is one gradient step per lockstep
+    // iteration, not every train_frequency env steps. Print the truth.
     println!(
-        "Train frequency: every {} steps after warmup",
+        "Train cadence: one gradient step per lockstep step while the buffer can sample (train_frequency={}, num_envs={}; the {}-step gate is always true at this num_envs)",
+        coordinator.config.train_frequency,
+        args.num_envs,
         coordinator.config.train_frequency
     );
 
@@ -2088,8 +2102,15 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
         "Warmup: {} samples → {} samples",
         coordinator.config.warmup_batch_size, coordinator.config.batch_size
     );
+    // R4 (accepted design, review): the coordinator advances
+    // steps_since_last_train by num_envs per lockstep step, so with
+    // num_envs >= train_frequency the gate is true on EVERY lockstep
+    // step — the effective cadence is one gradient step per lockstep
+    // iteration, not every train_frequency env steps. Print the truth.
     println!(
-        "Train frequency: every {} steps after warmup",
+        "Train cadence: one gradient step per lockstep step while the buffer can sample (train_frequency={}, num_envs={}; the {}-step gate is always true at this num_envs)",
+        coordinator.config.train_frequency,
+        args.num_envs,
         coordinator.config.train_frequency
     );
 
