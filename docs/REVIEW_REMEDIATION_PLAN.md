@@ -1,6 +1,8 @@
 # SPEC: Review Remediation Plan — v2.0-rc
 
-**Status: EXECUTING.** Rulings R1-R6 ADOPTED (user ruling, 2026-11-05).
+**Status: COMPLETE (all phases landed, all gates passed).** Rulings R1-R6
+ADOPTED (user ruling, 2026-11-05); executed 2026-11-07 on branch
+`review-remediation` (P0-P5, 18 commits).
 **Prepared:** 2026-11-07, from the full-codebase review (2026-11-02 session;
 skill: `.opencode/skills/rust-rl-code-review`). Companion docs: ENV_SEMANTICS.md,
 TRAINING_REGIMES.md, EVALUATION_PROTOCOL.md, SPEC_DUAL_TIMESCALE.md.
@@ -158,7 +160,7 @@ fact-check greps quoted in the closing commit.
 | **G3** | — | 53 clippy warnings (< ~50 target); pub API surface audited and pruned |
 | P4 | c42c354 | --label threading (WP-4.1), frozen-eval era isolation + fatal tar (WP-4.2), figure hygiene (WP-4.3), bench honesty (WP-4.4) |
 | **G4** | — | live mini-sweep verified: labeled JSONs in results/experiments/mini/ with label key; 4/4 logs parsed 0-skips; make_figures_data completes with honest missing-data reporting |
-| P5 | (this commit) | README truth pass (658 tests, Burn 0.21, real tree, R6 resolution); ARCHITECTURE/API feature formulas per R5; E-A6 disclosure; mask_where comment; 'Final noise_std' label; tracker window comment; BURN_INTEGRATION.md removed; skill tracked |
+| P5 | dfcf4f6 | README truth pass (658 tests, Burn 0.21, real tree, R6 resolution); ARCHITECTURE/API feature formulas per R5; E-A6 disclosure; mask_where comment; 'Final noise_std' label; tracker window comment; BURN_INTEGRATION.md removed; skill tracked |
 
 ## 6. Execution notes (updated as phases complete)
 
