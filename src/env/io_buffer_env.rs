@@ -378,7 +378,13 @@ impl IOBufferEnv {
                     provided: tier_idx,
                     max: self.buffer.num_tiers() - 1,
                 })?;
-            let blob_ids: Vec<String> = tier.storage_keys();
+            // Same canonical order as `find_eviction_candidate`: the sweep
+            // evicts/cascades every blob below the threshold, and HashMap
+            // order decides which lower tier fills first when demotion
+            // capacity is contended — sort for same-seed reproducibility
+            // (review WP-1.2).
+            let mut blob_ids: Vec<String> = tier.storage_keys();
+            blob_ids.sort();
             blob_ids
                 .iter()
                 .filter_map(|blob_id| {
@@ -604,8 +610,17 @@ impl IOBufferEnv {
         let mut lowest_score = f32::INFINITY;
         let mut evict_candidate: Option<(String, f64)> = None;
 
-        // Get all blob IDs in this tier (need to clone to avoid borrow issues)
-        let blob_ids: Vec<String> = tier.storage_keys();
+        // Get all blob IDs in this tier (need to clone to avoid borrow issues).
+        // Deterministic candidate order: HashMap iteration order varies per
+        // process (RandomState), exact hotness-score ties are common
+        // ((freq+1)/(recency+1) collides easily, e.g. 2/2 == 4/4), and the
+        // strict `<` below keeps the FIRST-encountered minimum — so without
+        // a canonical order, which tied blob gets evicted is nondeterministic
+        // across same-seed runs, undermining the "CPU same-seed runs are
+        // bit-identical" disclosure and the golden-rollout fixture
+        // (review WP-1.2). Sorting by blob_id pins the tie-break.
+        let mut blob_ids: Vec<String> = tier.storage_keys();
+        blob_ids.sort();
 
         for blob_id in &blob_ids {
             // Calculate hotness score
