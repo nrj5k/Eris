@@ -28,7 +28,7 @@ fn main() {
         .with_batch_size(2048)
         .with_warmup_batch_size(256);
 
-    let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
+    let mut policy = MetisV2Policy::new(model, config, device).unwrap();
 
     let batch_size = 2048usize;
 

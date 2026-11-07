@@ -103,10 +103,7 @@ fn benchmark_batch_size(batch_size: usize) -> f64 {
         .with_loss_sync_freq(1); // Sync every step for accurate timing
 
     let mut trainer = DQNTrainer::<TestBackend, BenchmarkQNetwork<TestBackend>>::new(
-        q_network,
-        state_dim,
-        config,
-        device.clone(),
+        q_network, state_dim, config, *device,
     )
     .expect("Failed to create trainer");
 

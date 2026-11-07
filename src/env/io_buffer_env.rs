@@ -227,7 +227,12 @@ impl IOBufferEnv {
             buffer,
             trace,
             current_step: 0,
-            tracker: AccessTracker::new(1000), // Reduced from 10_000 to avoid stack overflow
+            // 1000-record window. NOTE (review P5): the historical comment
+            // said "reduced from 10_000 to avoid stack overflow" — the tracker
+            // is entirely heap/Box-allocated, so stack size was never the
+            // binding reason; 1000 is simply the chosen window. Docs are
+            // reconciled to the actual value in ARCHITECTURE/API.
+            tracker: AccessTracker::new(1000),
             current_time_ms: 0,
             current_blob: None,
             hotness_config: HotnessConfig::default(),

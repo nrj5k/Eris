@@ -458,9 +458,9 @@ mod tests {
     #[test]
     fn test_compute_gae_advantages() {
         let config = PpoTrainerConfig::default();
-        let rewards = vec![1.0, 2.0, 3.0];
-        let values = vec![0.5, 1.0, 1.5, 0.0]; // Extra value for terminal state
-        let dones = vec![false, false, true];
+        let rewards = [1.0, 2.0, 3.0];
+        let values = [0.5, 1.0, 1.5, 0.0]; // Extra value for terminal state
+        let dones = [false, false, true];
 
         // Test GAE computation directly (method is on PpoTrainer, not Config)
         // This is a basic smoke test to ensure the logic works

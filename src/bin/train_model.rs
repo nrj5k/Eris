@@ -1660,7 +1660,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Average reward: {:.2}", metrics.avg_reward);
     println!("Final loss: {:.4}", metrics.final_loss);
     println!(
-        "Final noise_std: {:.3}",
+        "Final epsilon: {:.3}",
         eris::training::GpuTrainable::epsilon(&policy)
     );
     println!("Elapsed time: {:.2}s", elapsed.as_secs_f64());

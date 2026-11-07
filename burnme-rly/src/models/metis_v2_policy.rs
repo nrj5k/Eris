@@ -643,7 +643,7 @@ mod tests {
         config.batch_size = 4;
         config.warmup_batch_size = 2;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
 
         let batch = make_test_batch(&device);
 
@@ -688,7 +688,7 @@ mod tests {
         let device: NdArrayDevice = Default::default();
         let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
 
         let observations: Vec<Vec<f64>> = (0..8)
             .map(|i| (0..8).map(|j| ((i * 8 + j) as f64) / 64.0).collect())
@@ -716,7 +716,7 @@ mod tests {
         config.warmup_batch_size = 4;
         config.buffer_capacity = 16;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
         assert!(!policy.warmup_complete);
 
         let state = vec![0.0f32; 8];
@@ -738,7 +738,7 @@ mod tests {
         let device: NdArrayDevice = Default::default();
         let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
 
         policy.step_count = policy.config.target_update_freq;
         policy.update_target_network();
@@ -780,7 +780,7 @@ mod tests {
         let device: NdArrayDevice = Default::default();
         let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
 
         // Materialize params BEFORE saving. Burn 0.21 initializes params
         // lazily (first val()): saving a never-forwarded model materializes
@@ -858,7 +858,7 @@ mod tests {
         let device: NdArrayDevice = Default::default();
         let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
 
         let checkpoint_path = std::env::temp_dir().join("metis_v2_policy_test");
         let path_str = checkpoint_path.to_str().unwrap();
@@ -913,7 +913,7 @@ mod tests {
         let device: NdArrayDevice = Default::default();
         let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
 
         let checkpoint_path = std::env::temp_dir().join("metis_v2_policy_metadata_test");
         let path_str = checkpoint_path.to_str().unwrap();
@@ -965,7 +965,7 @@ mod tests {
         config.batch_size = 4;
         config.warmup_batch_size = 4;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
         let batch = make_test_batch(&device);
 
         for step in 0..6 {
@@ -994,7 +994,7 @@ mod tests {
         config.buffer_capacity = 16;
         config.target_update_freq = 4;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device.clone()).unwrap();
+        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
 
         // Fill the buffer with 4 diverse transitions (state_dim = 8) so the
         // model actually learns and target updates become detectable.

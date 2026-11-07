@@ -151,10 +151,14 @@ fact-check greps quoted in the closing commit.
 | WP-2.1 | 8290dd0 | materialize-then-clone targets (DQN, Catcher x2, MetisV2, 2 burnme trainers); Polyak test rewritten |
 | WP-2.2 | e72b3af | sweep-retry before legacy eviction + discriminating test |
 | WP-2.3 | 9f3dc25 | refuse thompson/ucb on coordinator paths |
-| **G2** | — | ENV_SEMANTICS §11 + TRAINING_REGIMES §7 addenda; R3 disclosure recorded |
-| P3 | pending | dead-module deletion |
-| P4 | pending | pipeline fixes |
-| P5 | pending | docs truth pass |
+| **G2** | 09a8859 | ENV_SEMANTICS §11 + TRAINING_REGIMES §7 addenda; R3 disclosure recorded |
+| P3-A | c293072 | dead-module deletion (8 training modules + policies/metis + policies/checkpoint; ~4,200 lines) |
+| P3-B | d9d3527 | main.rs + burn.toml + dead Model trait/ConfigError removed |
+| P3-C | e87b9ee | clippy --fix + fmt; replay-buffer types un-deprecated (live API); 500+ -> 53 warnings |
+| **G3** | — | 53 clippy warnings (< ~50 target); pub API surface audited and pruned |
+| P4 | c42c354 | --label threading (WP-4.1), frozen-eval era isolation + fatal tar (WP-4.2), figure hygiene (WP-4.3), bench honesty (WP-4.4) |
+| **G4** | — | live mini-sweep verified: labeled JSONs in results/experiments/mini/ with label key; 4/4 logs parsed 0-skips; make_figures_data completes with honest missing-data reporting |
+| P5 | (this commit) | README truth pass (658 tests, Burn 0.21, real tree, R6 resolution); ARCHITECTURE/API feature formulas per R5; E-A6 disclosure; mask_where comment; 'Final noise_std' label; tracker window comment; BURN_INTEGRATION.md removed; skill tracked |
 
 ## 6. Execution notes (updated as phases complete)
 
@@ -171,3 +175,14 @@ fact-check greps quoted in the closing commit.
   the same latent target-init bug as DQN's explicit double-init.
 - **Pending after P2**: P3 deletions (R6), P4 pipeline, P5 docs; the
   Phase C CUDA re-collection must include DQN/Catcher rows per R3.
+- **G4 note**: the mini-sweep ran via direct binary invocations (the
+  runner hardcodes production budgets); it verified the label contract,
+  the parse contract, and the missing-data path end to end.
+- **G5 final state**: suite 24 binaries green (658 tests) + doctests
+  green; clippy 53 warnings (style/legacy-config notes); fmt clean;
+  golden rollout pinned; labeled end-to-end verified.
+- **Remaining known items (not in scope, recorded for the future)**:
+  burn-itransformer/ is an un-referenced side-project crate (kept, open
+  item); feature renormalization by episode horizon (R5 option B) is a
+  full re-collection project; DQN/Catcher re-collects ride Phase C (R3);
+  the paper's feature description must cite the E-A6 formulas.

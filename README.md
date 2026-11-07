@@ -60,19 +60,19 @@ Eris learns to optimize data placement by:
 - **Experience Replay**: Buffer capacity of 10,000 transitions
 - **Target Network**: Stabilizes training with periodic hard updates
 - **Checkpointing**: Save/load model weights and training state
-- **Burn 0.20 Integration**: Modern Rust deep learning framework
+- **Burn 0.21 Integration**: Modern Rust deep learning framework
 
 ## Current Status
 
 | Status | Details |
 |--------|---------|
 | **Phase** | ✅ COMPLETED - All 7 phases done |
-| **Tests** | ✅ 71 tests passing |
+| **Tests** | ✅ 658 tests (466 eris + 192 burnme-rly), CI-gated |
 | **Training** | ✅ End-to-end training working |
-| **Bugs** | ✅ All 6 critical + 8 medium issues fixed |
+| **Bugs** | ✅ All 6 critical + 8 medium issues fixed; 2026-11 code-review remediation landed (see docs/REVIEW_REMEDIATION_PLAN.md) |
 | **Mock Env** | ✅ Deterministic testing environment |
 | **Checkpoints** | ✅ Save/load system implemented |
-| **Framework** | ✅ Burn 0.20 fully integrated |
+| **Framework** | ✅ Burn 0.21 fully integrated |
 
 ## Quick Start
 
@@ -185,54 +185,38 @@ cargo run --bin train -- --episodes 500 --output results/
 
 ```
 eris/
-├── Cargo.toml           # Project manifest
+├── Cargo.toml           # Workspace manifest (members: eris + burnme-rly)
 ├── src/
 │   ├── lib.rs          # Library root with re-exports
-│   ├── main.rs         # CLI entry point
 │   ├── bin/
-│   │   └── train.rs    # Training binary
-│   ├── config.rs       # Configuration structures
+│   │   ├── train_model.rs       # Main training CLI (all 8 policies)
+│   │   ├── verify_checkpoint.rs # Checkpoint artifact provenance tool
+│   │   ├── online_inference.rs  # Online-adapt inference prototype
+│   │   ├── train_inference.rs   # NdArray inference diagnostic
+│   │   ├── test_env_only.rs     # Environment-only diagnostic
+│   │   └── ring_buffer_perf.rs  # Buffer sampling micro-bench
+│   ├── config/         # Builder-pattern configs (bandit/dqn/combined/training)
+│   ├── config_old.rs   # Legacy tier TOML config (live: env/tier/features)
 │   ├── error.rs        # Error types
-│   ├── env/
-│   │   ├── mod.rs
-│   │   └── io_buffer_env.rs  # RL environment (507 lines)
-│   ├── features/
-│   │   ├── mod.rs
-│   │   ├── extractor.rs     # Feature extraction
-│   │   ├── tracker.rs       # Access tracking
-│   │   └── hotness.rs       # Hotness scoring
-│   ├── models/
-│   │   ├── mod.rs
-│   │   ├── dqn.rs           # DQN network (122 lines)
-│   │   ├── bandit.rs        # Contextual bandit (97 lines)
-│   │   └── combined.rs      # Combined model
-│   ├── tier/
-│   │   ├── mod.rs
-│   │   ├── manager.rs       # Tier management
-│   │   ├── tier.rs          # Individual tier
-│   │   └── selector.rs      # Tier selection
-│   ├── trace/
-│   │   ├── mod.rs
-│   │   ├── reader.rs        # Trace file reading
-│   │   └── blob.rs          # Blob data structures
-│   └── training/
-│       ├── mod.rs
-│       ├── trainer.rs       # Training logic (337 lines)
-│       ├── checkpoint.rs    # Checkpoint metadata
-│       ├── mock_env.rs      # Mock environment
-│       └── replay_buffer.rs # Experience replay
-├── tests/
-│   ├── test_training.rs
-│   ├── test_tier.rs
-│   ├── test_models.rs
-│   ├── test_features.rs
-│   └── test_trace.rs
+│   ├── env/            # IOBufferEnv (the RL env) + VecEnv lockstep wrapper
+│   ├── features/       # Feature extraction + access tracking
+│   ├── models/         # QNetwork / ContextualBandit / CombinedModel (legacy metis)
+│   ├── policies/       # DQN, Bandit, Catcher (DDPG), RLCM, Cacheus, Tiered-LRU, exploration
+│   ├── space/          # BoxSpace / DiscreteSpace
+│   ├── tier/           # Tier storage + selector
+│   ├── trace/          # Recorder CSV + dftracer (.pfw.gz) readers
+│   ├── training/       # CombinedAgent (legacy), HybridRingBuffer, checkpointing, metrics
+│   ├── burnme-rly note: the production coordinator lives in the burnme-rly
+│   │   workspace member (GpuTrainingCoordinator, MetisV2Policy, buffers)
+│   └── utils/          # dispatch_training! macro, timing, backend diagnostics
+├── tests/              # 13 integration suites (models, policies, env, features, dims, param counts)
+├── benches/            # CPU tensor-staging bench
 ├── config/
-│   └── tiers.toml      # Tier configuration
-├── recorder-csv/
-│   └── *.csv           # Trace files
-├── docs/               # This documentation
-└── checkpoints/        # Saved models
+│   └── tiers.toml      # Tier configuration (physical 10x ladder)
+├── recorder-csv/       # Trace files (untracked; large)
+├── scripts/            # run_experiments.sh, run_frozen_evals.sh, parse_logs.py, figure pipeline
+├── docs/               # Semantics/protocol/plan docs (this tree)
+└── checkpoints/        # Saved models (untracked)
 ```
 
 ## Configuration
@@ -295,7 +279,7 @@ description = "Cold storage - tape archive"
 | Training convergence | 500 episodes | ✅ Working |
 | Memory usage | < 2GB | ✅ OK |
 | Training speed | > 100 steps/sec | ✅ OK |
-| Test coverage | 100% | ✅ 71/71 passing |
+| Test suite | unit + integration + doctests | ✅ 658 tests, green in CI |
 
 ## Documentation
 
@@ -660,50 +644,22 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for contribution guidelines.
 
 ## Acknowledgments
 
-- Built with [Burn 0.20](https://burn-rs.github.io/) - Rust deep learning framework
+- Built with [Burn 0.21](https://burn-rs.github.io/) - Rust deep learning framework
 - Inspired by DeepMind's DQN research
 - Storage tier optimization based on real-world I/O patterns
 ---
 
-## 🔥 Burn Ecosystem Integration
+## 🔥 Burn Ecosystem Integration — status
 
-**Critical Update**: Training architecture needs migration from supervised to RL-specific traits.
-
-### Quick Reference
-
-| Document | Purpose |
-|----------|---------|
-| [BURN_INTEGRATION.md](BURN_INTEGRATION.md) | Comprehensive integration guide |
-| [INTEGRATION_SUMMARY.md](INTEGRATION_SUMMARY.md) | Quick start for migration |
-| `examples/burn_ecosystem_example.rs` | Working example |
-
-### Key Finding
-
-**Problem**: Using `TrainStep` (supervised learning) instead of `PolicyLearner` (reinforcement learning)
-
-**Solution**: Implement Burn's RL traits:
-- `Policy` - Action selection
-- `PolicyLearner` - Training loop
-- `PolicyState` - Checkpointing
-
-### Run the Example
-
-```bash
-cargo run --example burn_ecosystem_example
-```
-
-This shows the difference between supervised and RL training in Burn.
-
-### Migration Status
-
-| Priority | File | Action | Status |
-|----------|------|--------|--------|
-| 🔴 Critical | burn_trainer.rs | Use PolicyLearner | ⏳ Pending |
-| 🔴 Critical | coordinator.rs | Use OffPolicyStrategy | ⏳ Pending |
-| 🟡 Medium | burn_dataloader.rs | Remove (use Burn types) | ⏳ Pending |
-| 🟡 Medium | burn_callbacks.rs | Remove (use Burn events) | ⏳ Pending |
-| ✅ Keep | burn_metrics.rs | Correctly implements Metric | ✅ Done |
-| ✅ Keep | checkpoint.rs | Uses Burn's recorder | ✅ Done |
-
-**Result**: Manual code (~500 lines) → Burn native (~100 lines)
+The planned migration to Burn's supervised `TrainStep`/`Learner` pipeline
+was **resolved by removal** (2026-11 code review, ruling R6): the
+`burn_trainer.rs` `TrainStep` implementation was a placeholder whose loss
+regressed Q toward the immediate reward (no γ, no bootstrap, no target
+network) — a silently-wrong learner. The dead module tree
+(`burn_trainer`, `burn_dataloader`, `burn_callbacks`, eris's
+`gpu_coordinator`, the `train_agent` family) is deleted; production
+training runs on burnme-rly's `GpuTrainingCoordinator`, which implements
+the RL loop directly. `burn_metrics.rs` (correct `Metric` impls) and
+`checkpoint.rs` (Burn recorder) remain, as the earlier audit concluded.
+See `docs/REVIEW_REMEDIATION_PLAN.md` for the full remediation record.
 
