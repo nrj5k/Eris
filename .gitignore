@@ -22,8 +22,17 @@
 
 # Scratch
 *.log
-test_*.rs
 .mcp.json
+
+# Python cache
+__pycache__/
+
+# Experiment output artifacts (regenerated; keep the tree quiet)
+/results-*/
+/results_*/
+/results_frozen_summary.csv
+/aneris_frozen_evals_*/
+aneris_frozen_evals_*.tar.gz
 
 # OS
 .DS_Store
