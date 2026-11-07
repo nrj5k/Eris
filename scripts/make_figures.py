@@ -21,14 +21,25 @@ sys.path.insert(0, str(_SCRIPT_DIR))
 from figure_style import apply_style, CONFIG  # noqa: E402
 
 
-def _clean_output_dir(out_dir: Path) -> None:
-    """Remove stale fig_*.pdf / fig_*.png files so the directory reflects this run."""
+def _clean_output_dir(out_dir: Path, names: Optional[List[str]] = None) -> None:
+    """Remove stale outputs for the figures THIS run regenerates (review WP-4.3).
+
+    Previously every fig_* file was deleted unconditionally, so
+    `--only main` silently destroyed fig_noise_robustness.*, fig_per_tier_hits.*
+    and fig_combined.*. With `names`, only those figures' stale files go.
+    """
     if not out_dir.exists():
         out_dir.mkdir(parents=True, exist_ok=True)
         return
-    for fmt in ("pdf", "png"):
-        for stale in out_dir.glob(f"fig_*.{fmt}"):
-            stale.unlink()
+    if names is None:
+        # Legacy behavior: clean everything (kept for the "all" default).
+        patterns = ["fig_*"]
+    else:
+        patterns = [f"fig_{name}" for name in names]
+    for pattern in patterns:
+        for fmt in ("pdf", "png"):
+            for stale in out_dir.glob(f"{pattern}.{fmt}"):
+                stale.unlink()
 
 
 def _save_figure(fig: matplotlib.figure.Figure, base_name: str, cfg: Dict[str, Any]) -> List[Path]:
@@ -53,6 +64,16 @@ def plot_main(fig: matplotlib.figure.Figure, ax: matplotlib.axes.Axes, block: Di
     bar_cfg = cfg["bar"]
     error_cfg = cfg["errorbar"]
     scatter_cfg = cfg["scatter"]
+
+    # Skip policies with no data instead of crashing (review WP-4.3):
+    # make_figures_data preserves missing seeds as None; a raw TypeError
+    # here gave no hint of WHICH policy was missing.
+    missing = [s["policy"] for s in series if s.get("mean") is None]
+    if missing:
+        print(f"WARNING: skipping policies with no data in main_results: {missing}")
+    series = [s for s in series if s.get("mean") is not None]
+    if not series:
+        print("WARNING: main_results has no data at all — figure will be empty")
 
     xs = np.arange(len(series))
     means = [s["mean"] for s in series]
@@ -185,6 +206,13 @@ def plot_tier(fig: matplotlib.figure.Figure, ax: matplotlib.axes.Axes, block: Di
     tier_colors = cfg["tier_colors"]
     miss_color = cfg["miss_color"]
     bar_cfg = cfg["bar"]
+
+    missing = [s["policy"] for s in series if s.get("shares") is None]
+    if missing:
+        print(f"WARNING: skipping policies with no data in per_tier_hits: {missing}")
+    series = [s for s in series if s.get("shares") is not None]
+    if not series:
+        print("WARNING: per_tier_hits has no data at all — figure will be empty")
 
     n = len(series)
     xs = np.arange(n)
@@ -331,10 +359,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.out_dir is not None:
         cfg["output"]["dir"] = args.out_dir
     out_dir = Path(cfg["output"]["dir"])
-    _clean_output_dir(out_dir)
-
     figures = payload.get("figures", {})
     only = args.only
+
+    # Clean only what this run regenerates (review WP-4.3).
+    if only == "all":
+        _clean_output_dir(out_dir)
+    else:
+        name_for = {
+            "main": "main_results",
+            "noise": "noise_robustness",
+            "tier": "per_tier_hits",
+            "combined": "combined",
+        }
+        _clean_output_dir(out_dir, [name_for[only]])
 
     if only in ("all", "main"):
         block = figures["main_results"]

@@ -1,7 +1,10 @@
-//! Batch size benchmark for GPU utilization optimization
+//! CPU tensor-staging cost per batch size
 //!
-//! This benchmark measures the performance impact of different batch sizes
-//! on GPU kernel launches and memory throughput.
+//! (Review WP-4.4: the header previously claimed to measure "GPU kernel
+//! launches and memory throughput", but every benchmark below runs on the
+//! NdArray CPU backend — what is actually measured is the cost of staging
+//! Vec<Transition> data into TensorTransitionBatch tensors on the host.
+//! GPU-kernel behavior is measured by burnme-rly's cuda-gated benches.)
 //!
 //! # Usage
 //! ```bash
@@ -80,16 +83,23 @@ fn bench_memory_throughput(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark batch size efficiency (samples per millisecond)
+/// Benchmark batch staging throughput (samples per second).
 fn bench_batch_efficiency(c: &mut Criterion) {
     let device = get_test_device();
 
     let mut group = c.benchmark_group("batch_efficiency");
+    // Throughput must scale with the batch size (review WP-4.4): the
+    // previous Throughput::Elements(1) reported "1 element" per iteration
+    // regardless of batch, so the printed samples/sec was wrong by the
+    // batch factor. The per-batch group below overrides per-iteration.
     group.throughput(criterion::Throughput::Elements(1));
 
     for batch_size in [256, 512, 1024, 2048].iter() {
         let transitions: Vec<Transition> = (0..*batch_size).map(create_dummy_transition).collect();
 
+        // Per-batch throughput: each iteration stages exactly batch_size
+        // transitions into tensors.
+        group.throughput(criterion::Throughput::Elements(*batch_size as u64));
         group.bench_with_input(
             BenchmarkId::new("efficiency", batch_size),
             batch_size,

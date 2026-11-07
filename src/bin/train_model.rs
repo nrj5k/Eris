@@ -97,6 +97,17 @@ fn validate_batch_size(s: &str) -> Result<usize, String> {
     Ok(size)
 }
 
+/// Validate an experiment label: non-empty, no path separators (WP-4.1).
+fn validate_label(s: &str) -> Result<String, String> {
+    if s.is_empty() {
+        return Err("Label must not be empty".to_string());
+    }
+    if s.contains('/') || s.contains('\\') || s.contains("..") {
+        return Err(format!("Label must be a plain directory name (got {s:?})"));
+    }
+    Ok(s.to_string())
+}
+
 /// Validate cache fraction: must be in (0.0, 1.0]
 fn validate_cache_fraction(s: &str) -> Result<f64, String> {
     let f: f64 = s.parse().map_err(|_| "Invalid number".to_string())?;
@@ -246,6 +257,19 @@ struct Args {
     /// Frozen evaluation mode: disable all online updates and evaluate a loaded pretrained model
     #[arg(long, default_value = "false")]
     frozen: bool,
+
+    /// Experiment-group label for the results JSON (review WP-4.1).
+    ///
+    /// When set, the results JSON is written into
+    /// `results/experiments/{label}/` instead of the flat
+    /// `results/experiments/` root. The runner script
+    /// (scripts/run_experiments.sh) passes the sweep-group label (seed,
+    /// noise, hitrates, multitrace, baseline_lru) so the groups' JSONs can
+    /// no longer overwrite each other — the flat root previously made all
+    /// four groups write the same seed-42/noise-0.0 filename per identity.
+    /// Must not contain path separators.
+    #[arg(long, value_parser = validate_label)]
+    label: Option<String>,
 }
 
 /// Validate exploration-strategy compatibility (review R2/WP-2.3).
@@ -274,6 +298,15 @@ fn validate_exploration_flags(args: &Args) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Results directory for this run: `results/experiments/{label}/` when a
+/// label is given (review WP-4.1), else the flat legacy root.
+fn results_dir_for(args: &Args) -> std::path::PathBuf {
+    match &args.label {
+        Some(label) => std::path::Path::new("results/experiments").join(label),
+        None => std::path::Path::new("results/experiments").to_path_buf(),
+    }
 }
 
 /// Convert CLI TraceFormat to library TraceFormat
@@ -950,6 +983,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     let mut results_json = serde_json::json!({
         "policy": "metis-v2",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -996,8 +1030,8 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
         }
     }
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -1640,6 +1674,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     let results_json = serde_json::json!({
         "policy": "catcher",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -1675,8 +1710,8 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -1932,6 +1967,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     let results_json = serde_json::json!({
         "policy": "dqn",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -1967,8 +2003,8 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -2227,6 +2263,7 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
     let results_json = serde_json::json!({
         "policy": "bandit",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2262,8 +2299,8 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -2478,6 +2515,7 @@ fn run_light_loop(
     let results_json = serde_json::json!({
         "policy": policy_label,
         "training_method": "light-loop",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2504,8 +2542,8 @@ fn run_light_loop(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let frac_suffix = if args.cache_fraction != 1.0 {
         format!("_frac{:.2}", args.cache_fraction)
@@ -2771,6 +2809,29 @@ mod tests {
         .unwrap();
         assert_eq!(args.warmup_batch_size, 4096);
         assert_eq!(args.warmup_steps, 500);
+    }
+
+    #[test]
+    fn test_label_validation() {
+        assert!(validate_label("seeds").is_ok());
+        assert!(validate_label("noise").is_ok());
+        assert!(validate_label("hitrates-2026").is_ok());
+        assert!(validate_label("").is_err());
+        assert!(validate_label("a/b").is_err());
+        assert!(validate_label("..").is_err());
+
+        // Labeled runs go into a per-label directory; unlabeled keep the
+        // legacy flat root.
+        let args = Args::try_parse_from(&["train_model", "--label", "seeds"]).unwrap();
+        assert_eq!(
+            results_dir_for(&args),
+            std::path::PathBuf::from("results/experiments/seeds")
+        );
+        let args = Args::try_parse_from(&["train_model"]).unwrap();
+        assert_eq!(
+            results_dir_for(&args),
+            std::path::PathBuf::from("results/experiments")
+        );
     }
 
     #[test]
