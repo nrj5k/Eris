@@ -153,7 +153,7 @@ impl BoxSpace {
     /// # Example
     ///
     /// ```
-    /// use eris::space::BoxSpace;
+    /// use eris::space::{BoxSpace, Space};
     ///
     /// // Create a 2D space with shape (3, 4)
     /// let space = BoxSpace::from_shape(vec![3, 4], 0.0, 1.0);

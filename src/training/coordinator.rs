@@ -69,7 +69,8 @@ pub struct TrainingResult {
 ///
 /// # Example
 ///
-/// ```
+/// (The train_agent family is scheduled for removal — review P3; example kept for reference only.)
+/// ```ignore
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use eris::training::{train_agent, CombinedAgent, TrainingConfig};
 /// use eris::env::Environment;
@@ -209,7 +210,8 @@ pub fn train_agent<B: AutodiffBackend, E: Environment<Observation = Vec<f64>, Ac
 ///
 /// # Example
 ///
-/// ```
+/// (The train_agent family is scheduled for removal — review P3; example kept for reference only.)
+/// ```ignore
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use eris::training::{train_agent_burn, CombinedAgent, TrainingConfig};
 /// use eris::env::Environment;

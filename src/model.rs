@@ -249,10 +249,12 @@ pub trait Model<B: Backend>: Send + Sync {
 /// use eris::env::Environment;
 /// use eris::space::Space;
 ///
-/// // Create environment with dynamic dimensions
+/// // Create environment with dynamic dimensions (MockEnv's inherent
+/// // observation_space()/action_space() are the legacy usize accessors,
+/// // so use the Environment trait methods)
 /// let env = MockEnv::new_with_dims(100, 50, 20);
-/// let state_dim = env.observation_space().dim();
-/// let action_dim = env.action_space().n;
+/// let state_dim = Environment::observation_space(&env).dim();
+/// let action_dim = Environment::action_space(&env).n;
 ///
 /// // Create default config with dynamic dimensions
 /// let config = ErisDefaults::storage_tier_model(state_dim, action_dim);

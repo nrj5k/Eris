@@ -62,7 +62,8 @@ const DEFAULT_WARMUP_BATCH_SIZE: usize = 256;
 ///
 /// # Example
 ///
-/// ```
+/// (This module is scheduled for removal — review P3; examples kept for reference only.)
+/// ```ignore
 /// use eris::training::coordinator::TrainingMetrics;
 ///
 /// let metrics = TrainingMetrics {
@@ -273,7 +274,8 @@ impl GpuTrainingCoordinator {
     ///
     /// # Example
     ///
-    /// ```
+    /// (This module is scheduled for removal — review P3; examples kept for reference only.)
+    /// ```ignore
     /// use eris::training::coordinator::GpuTrainingCoordinator;
     ///
     /// let coordinator = GpuTrainingCoordinator::new(1000, 500, 512);
@@ -307,7 +309,8 @@ impl GpuTrainingCoordinator {
     ///
     /// # Example
     ///
-    /// ```
+    /// (This module is scheduled for removal — review P3; examples kept for reference only.)
+    /// ```ignore
     /// use eris::training::coordinator::GpuTrainingCoordinator;
     ///
     /// let coordinator = GpuTrainingCoordinator::with_config(

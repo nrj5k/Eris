@@ -5,7 +5,7 @@
 //!
 //! # Example
 //! ```
-//! use eris::config::batch_tuner::BatchTuner;
+//! use eris::config::BatchTuner;
 //!
 //! let tuner = BatchTuner::new(32); // state_dim = 32
 //! let gpu_memory_mb = 8192; // 8GB GPU

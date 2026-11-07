@@ -40,13 +40,15 @@
 //! // Create environment with dynamic dimensions
 //! let mut env = MockEnv::new_with_dims(100, 50, 20);
 //!
-//! // Get dimensions dynamically
-//! let state_dim = env.observation_space().dim();
-//! let action_dim = env.action_space().n;
+//! // Get dimensions dynamically (via the Environment trait)
+//! let state_dim = Environment::observation_space(&env).dim();
+//! let action_dim = Environment::action_space(&env).n;
 //!
-//! // Reset and step through environment
-//! let observation = env.reset();
-//! let result = env.step(0);
+//! // Reset and step through environment. Note: MockEnv also has legacy
+//! // inherent methods with these names (returning plain tuples/dims), so
+//! // the trait methods are called trait-qualified:
+//! let observation = Environment::reset(&mut env);
+//! let result = Environment::step(&mut env, 0);
 //! println!("Observation dim: {}", observation.len());
 //! println!("Reward: {}", result.reward);
 //! ```

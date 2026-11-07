@@ -7,16 +7,6 @@ use burn::tensor::backend::Backend;
 use burn::train::metric::{Metric, MetricMetadata, Numeric, NumericEntry, SerializedEntry};
 use std::sync::Arc;
 
-/// Tier utilization visualization metric with progress bars.
-///
-/// Displays tier utilization as visual bars:
-/// ```
-/// Tiers:
-/// Memory [████████░░] 80%
-/// NVMe   [██████████] 100%
-/// SSD    [░░░░░░░░░░] 0%
-/// ```
-
 /// Input type for RewardMetric.
 ///
 /// Contains the total reward for an episode.
@@ -34,14 +24,24 @@ pub struct RewardInput {
 ///
 /// ```
 /// use eris::training::burn_metrics::{RewardMetric, RewardInput};
-/// use burn::train::metric::{Metric, MetricMetadata};
+/// use burn::data::dataloader::Progress;
+/// use burn::train::metric::{Metric, MetricMetadata, Numeric, NumericEntry};
 ///
 /// let mut metric = RewardMetric::new();
 /// let input = RewardInput { reward: 50.0 };
-/// let metadata = MetricMetadata::default();
+/// // Burn 0.21 MetricMetadata has no Default; build a minimal one.
+/// let metadata = MetricMetadata {
+///     progress: Progress { items_processed: 1, items_total: 1 },
+///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     iteration: Some(0),
+///     lr: None,
+/// };
 ///
 /// metric.update(&input, &metadata);
-/// assert!(metric.value() > 0.0);
+/// match metric.value() {
+///     NumericEntry::Value(avg) => assert!(avg > 0.0),
+///     _ => panic!("expected a numeric value"),
+/// }
 /// ```
 #[derive(Debug, Clone)]
 pub struct RewardMetric {
@@ -123,14 +123,23 @@ pub struct EpsilonInput {
 ///
 /// ```
 /// use eris::training::burn_metrics::{EpsilonMetric, EpsilonInput};
-/// use burn::train::metric::{Metric, MetricMetadata};
+/// use burn::data::dataloader::Progress;
+/// use burn::train::metric::{Metric, MetricMetadata, Numeric, NumericEntry};
 ///
 /// let mut metric = EpsilonMetric::new();
 /// let input = EpsilonInput { epsilon: 0.95 };
-/// let metadata = MetricMetadata::default();
+/// let metadata = MetricMetadata {
+///     progress: Progress { items_processed: 1, items_total: 1 },
+///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     iteration: Some(0),
+///     lr: None,
+/// };
 ///
 /// metric.update(&input, &metadata);
-/// assert!(metric.value() > 0.9);
+/// match metric.value() {
+///     NumericEntry::Value(eps) => assert!(eps > 0.9),
+///     _ => panic!("expected a numeric value"),
+/// }
 /// ```
 #[derive(Debug, Clone)]
 pub struct EpsilonMetric {
@@ -196,16 +205,25 @@ pub struct TierUtilizationInput {
 ///
 /// ```
 /// use eris::training::burn_metrics::{TierUtilizationMetric, TierUtilizationInput};
-/// use burn::train::metric::{Metric, MetricMetadata};
+/// use burn::data::dataloader::Progress;
+/// use burn::train::metric::{Metric, MetricMetadata, Numeric, NumericEntry};
 ///
 /// let mut metric = TierUtilizationMetric::new();
 /// let input = TierUtilizationInput {
 ///     tier_utilizations: vec![0.7, 0.9, 0.5],
 /// };
-/// let metadata = MetricMetadata::default();
+/// let metadata = MetricMetadata {
+///     progress: Progress { items_processed: 1, items_total: 1 },
+///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     iteration: Some(0),
+///     lr: None,
+/// };
 ///
 /// metric.update(&input, &metadata);
-/// assert!(metric.value() > 0.0);
+/// match metric.value() {
+///     NumericEntry::Value(avg) => assert!(avg > 0.0),
+///     _ => panic!("expected a numeric value"),
+/// }
 /// ```
 #[derive(Debug, Clone)]
 pub struct TierUtilizationMetric {
@@ -303,14 +321,23 @@ impl<B: Backend> MeanQInput<B> {
 /// ```
 /// use eris::training::burn_metrics::{MeanQMetric, MeanQInput};
 /// use burn::backend::NdArray;
-/// use burn::train::metric::{Metric, MetricMetadata};
+/// use burn::data::dataloader::Progress;
+/// use burn::train::metric::{Metric, MetricMetadata, Numeric, NumericEntry};
 ///
 /// let mut metric = MeanQMetric::<NdArray>::new();
 /// let input = MeanQInput::new(15.5);
-/// let metadata = MetricMetadata::default();
+/// let metadata = MetricMetadata {
+///     progress: Progress { items_processed: 1, items_total: 1 },
+///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     iteration: Some(0),
+///     lr: None,
+/// };
 ///
 /// metric.update(&input, &metadata);
-/// assert!(metric.value() > 0.0);
+/// match metric.value() {
+///     NumericEntry::Value(mean_q) => assert!(mean_q > 0.0),
+///     _ => panic!("expected a numeric value"),
+/// }
 /// ```
 #[derive(Debug, Clone)]
 pub struct MeanQMetric<B: Backend> {
@@ -395,7 +422,7 @@ pub struct TierInput {
 /// Metric for tracking tier utilization with visual bars.
 ///
 /// Shows progress bars for each tier's utilization:
-/// ```
+/// ```text
 /// Tiers:
 /// Memory [████████░░] 80%
 /// NVMe   [██████████] 100%
