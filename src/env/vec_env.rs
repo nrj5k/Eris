@@ -15,6 +15,11 @@ use std::sync::Arc;
 
 /// Vectorized environment wrapper
 pub struct VecEnv {
+    /// Mirror of `action_space` in burnme-rly's type, so the burnme
+    /// `VecEnvironment` trait can return a reference without the UB
+    /// transmute the pre-review code used (review WP-1.3: repr(Rust)
+    /// layout equality across types/crates is not guaranteed).
+    burnme_action_space: burnme_rly::space::DiscreteSpace,
     envs: Vec<IOBufferEnv>,
     num_envs: usize,
     action_space: DiscreteSpace,
@@ -80,12 +85,16 @@ impl VecEnv {
 
         // Get spaces from first env
         let action_space = envs[0].action_space().clone();
+        let burnme_action_space = burnme_rly::space::DiscreteSpace {
+            n: action_space.n,
+        };
         let observation_dim = envs[0].observation_space().dim();
 
         Ok(Self {
             envs,
             num_envs,
             action_space,
+            burnme_action_space,
             observation_dim,
             live_metrics,
         })
@@ -453,8 +462,7 @@ impl BurnmeRlyVecEnvironment for VecEnv {
     }
 
     fn action_space(&self) -> &burnme_rly::space::DiscreteSpace {
-        // Safe cast: both DiscreteSpace types have identical layout (pub n: usize)
-        unsafe { std::mem::transmute(&self.action_space) }
+        &self.burnme_action_space
     }
 
     fn observation_dim(&self) -> usize {
