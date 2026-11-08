@@ -239,6 +239,10 @@ where
     let metadata: CheckpointMetadata = if meta_path.exists() {
         serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?
     } else {
+        log::warn!(
+            "Checkpoint metadata file missing: {} — returning default metadata (schedule state such as epsilon/step_count is NOT restored)",
+            meta_path.display()
+        );
         CheckpointMetadata::default()
     };
 

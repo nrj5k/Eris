@@ -193,7 +193,7 @@ pub fn encode_state(
     // Use tier_sizes for current size, tier_configs for capacity
     for (i, tier) in tier_configs.iter().take(5).enumerate() {
         let current_size = tier_sizes.get(i).copied().unwrap_or(0.0);
-        let utilization = (current_size / tier.capacity as f64).min(1.0); // Clamp to [0, 1]
+        let utilization = (current_size / tier.capacity).min(1.0); // Clamp to [0, 1]
         state.push(utilization as f32);
     }
     // Pad remaining tier slots
@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn test_feature_extraction_write() {
-        let mut tracker = AccessTracker::new(1000);
+        let tracker = AccessTracker::new(1000);
         let mut blob = create_test_blob("test");
         blob.io_op = "write".into();
 
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn test_feature_extraction_non_sequential() {
-        let mut tracker = AccessTracker::new(1000);
+        let tracker = AccessTracker::new(1000);
         let mut blob = create_test_blob("test");
         blob.is_sequence = false;
 
@@ -434,7 +434,7 @@ mod tests {
 
     #[test]
     fn test_size_normalization() {
-        let mut tracker = AccessTracker::new(1000);
+        let tracker = AccessTracker::new(1000);
         let mut blob = create_test_blob("test");
         blob.offset_size = 5000.0; // Half of max_size
 
@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn test_overwrite_amount_clamping() {
-        let mut tracker = AccessTracker::new(1000);
+        let tracker = AccessTracker::new(1000);
         let mut blob = create_test_blob("test");
 
         // Test values outside [0, 1]

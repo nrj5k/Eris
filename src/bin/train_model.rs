@@ -80,7 +80,7 @@ enum TraceFormat {
 /// Validate batch size is a multiple of 32 and within reasonable bounds
 fn validate_batch_size(s: &str) -> Result<usize, String> {
     let size: usize = s.parse().map_err(|_| "Invalid number")?;
-    if size % 32 != 0 {
+    if !size.is_multiple_of(32) {
         return Err(format!(
             "Batch size must be multiple of 32 for GPU warp alignment (got {})",
             size
@@ -95,6 +95,17 @@ fn validate_batch_size(s: &str) -> Result<usize, String> {
         return Err(format!("Batch size should not exceed 65536 (got {})", size));
     }
     Ok(size)
+}
+
+/// Validate an experiment label: non-empty, no path separators (WP-4.1).
+fn validate_label(s: &str) -> Result<String, String> {
+    if s.is_empty() {
+        return Err("Label must not be empty".to_string());
+    }
+    if s.contains('/') || s.contains('\\') || s.contains("..") {
+        return Err(format!("Label must be a plain directory name (got {s:?})"));
+    }
+    Ok(s.to_string())
 }
 
 /// Validate cache fraction: must be in (0.0, 1.0]
@@ -239,13 +250,63 @@ struct Args {
     #[arg(long, value_enum, default_value = "info")]
     log_level: LogLevel,
 
-    /// Path to a checkpoint directory to load for frozen evaluation
+    /// Path to a checkpoint directory to load (with --frozen: frozen evaluation; without: resume/online-adapt from the loaded weights)
     #[arg(long, value_parser)]
     load_checkpoint: Option<PathBuf>,
 
     /// Frozen evaluation mode: disable all online updates and evaluate a loaded pretrained model
     #[arg(long, default_value = "false")]
     frozen: bool,
+
+    /// Experiment-group label for the results JSON (review WP-4.1).
+    ///
+    /// When set, the results JSON is written into
+    /// `results/experiments/{label}/` instead of the flat
+    /// `results/experiments/` root. The runner script
+    /// (scripts/run_experiments.sh) passes the sweep-group label (seed,
+    /// noise, hitrates, multitrace, baseline_lru) so the groups' JSONs can
+    /// no longer overwrite each other — the flat root previously made all
+    /// four groups write the same seed-42/noise-0.0 filename per identity.
+    /// Must not contain path separators.
+    #[arg(long, value_parser = validate_label)]
+    label: Option<String>,
+}
+
+/// Validate exploration-strategy compatibility (review R2/WP-2.3).
+///
+/// The coordinator paths (metis-v2, dqn, bandit, catcher) select actions via
+/// `select_actions_batched(..., agent.epsilon())` — a uniform epsilon-greedy
+/// mask. A UCB explorer's `epsilon()` returns its exploration constant
+/// (default 2.0), which made `rand < 2.0` ALWAYS true (100% random actions,
+/// never below 50% after c-decay); Thompson's returned its posterior std,
+/// silently turning it into epsilon-greedy with a different schedule. The
+/// strategies were accepted silently and produced different algorithms than
+/// requested. Per ruling R2 they are now refused loudly on coordinator
+/// paths; wiring them in is out of scope for the remediation.
+fn validate_exploration_flags(args: &Args) -> Result<(), String> {
+    let coordinator_policy = matches!(
+        args.model,
+        ModelType::MetisV2 | ModelType::Dqn | ModelType::Bandit | ModelType::Catcher
+    );
+    if coordinator_policy && !matches!(args.exploration, ExplorationStrategy::EpsilonGreedy) {
+        return Err(format!(
+            "ERROR: --exploration {:?} is not supported for --model {:?}: coordinator-path \
+             action selection is epsilon-greedy only (thompson/ucb strategies would silently \
+             degrade to a different algorithm). Use epsilon-greedy (default), or see \
+             docs/REVIEW_REMEDIATION_PLAN.md ruling R2.",
+            args.exploration, args.model
+        ));
+    }
+    Ok(())
+}
+
+/// Results directory for this run: `results/experiments/{label}/` when a
+/// label is given (review WP-4.1), else the flat legacy root.
+fn results_dir_for(args: &Args) -> std::path::PathBuf {
+    match &args.label {
+        Some(label) => std::path::Path::new("results/experiments").join(label),
+        None => std::path::Path::new("results/experiments").to_path_buf(),
+    }
 }
 
 /// Convert CLI TraceFormat to library TraceFormat
@@ -262,12 +323,6 @@ fn validate_frozen_flags(args: &Args) -> Result<(), String> {
     if args.frozen && args.load_checkpoint.is_none() {
         return Err(
             "ERROR: --frozen requires --load-checkpoint (a frozen run evaluates a loaded pretrained model)"
-                .to_string(),
-        );
-    }
-    if args.load_checkpoint.is_some() && !args.frozen {
-        return Err(
-            "ERROR: --load-checkpoint currently requires --frozen (resume-training without frozen is not supported yet)"
                 .to_string(),
         );
     }
@@ -348,6 +403,12 @@ fn main() {
 
     // Validate frozen-evaluation flag combinations before dispatch
     if let Err(e) = validate_frozen_flags(&args) {
+        eprintln!("{}", e);
+        std::process::exit(1);
+    }
+
+    // Validate exploration-strategy compatibility before the build+run
+    if let Err(e) = validate_exploration_flags(&args) {
         eprintln!("{}", e);
         std::process::exit(1);
     }
@@ -493,12 +554,12 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     if args.num_envs > 1 {
         println!("Using parallel environments: {}", args.num_envs);
         // Dispatch to VecEnv training with appropriate backend
-        return dispatch_training!(device, args.seed, |B, dev| run_training_vecenv::<B>(
+        dispatch_training!(device, args.seed, |B, dev| run_training_vecenv::<B>(
             args, dev
-        ));
+        ))
     } else {
         // Use original single-env training
-        return dispatch_training!(device, args.seed, |B, dev| run_training::<B>(args, dev));
+        dispatch_training!(device, args.seed, |B, dev| run_training::<B>(args, dev))
     }
 }
 
@@ -602,7 +663,7 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
             let next_obs = reset_obs[i].as_ref().unwrap_or(&result.observation);
 
             // Accumulate rewards for this environment
-            env_cumulative_rewards[i] += result.reward as f64;
+            env_cumulative_rewards[i] += result.reward;
             env_steps[i] += 1;
 
             // Clip reward to prevent extreme values (standard DQN: ±1.0)
@@ -831,6 +892,15 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
             "[FROZEN-EVAL] loaded checkpoint {}, epsilon forced to 0.0, ALL online updates disabled (no training, no buffer pushes, no target updates, no checkpoint saves)",
             path.display()
         );
+    } else if args.load_checkpoint.is_some() {
+        let path = args
+            .load_checkpoint
+            .as_ref()
+            .expect("load_checkpoint checked above");
+        println!(
+            "[RESUME] loaded checkpoint {} — continuing ONLINE training from loaded weights (optimizer state re-initialized; epsilon restored from checkpoint metadata)",
+            path.display()
+        );
     }
 
     // Create coordinator using burnme-rly GpuTrainingCoordinator
@@ -913,6 +983,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     let mut results_json = serde_json::json!({
         "policy": "metis-v2",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -953,10 +1024,14 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
             results_json["loaded_checkpoint"] =
                 serde_json::json!(path.to_str().unwrap_or("unknown"));
         }
+    } else if args.load_checkpoint.is_some() {
+        if let Some(ref path) = args.load_checkpoint {
+            results_json["resumed_from"] = serde_json::json!(path.to_str().unwrap_or("unknown"));
+        }
     }
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -999,8 +1074,8 @@ fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
     epsilon: f32,
 ) -> Vec<usize> {
     use burn::tensor::Tensor;
-    use rand::rngs::StdRng;
-    use rand::{RngExt, SeedableRng};
+
+    use rand::RngExt;
 
     let batch_size = observations.len();
     if batch_size == 0 {
@@ -1283,8 +1358,8 @@ fn select_action<B: burn::tensor::backend::AutodiffBackend>(
     use eris::config_old::Config;
     use eris::env::Environment;
     use eris::tier::{Tier, TierSelector};
-    use rand::rngs::StdRng;
-    use rand::{RngExt, SeedableRng};
+
+    use rand::RngExt;
 
     // Epsilon-greedy: random action with probability epsilon. Draw from the
     // shared advancing sequence so repeated calls within the same run differ.
@@ -1504,8 +1579,15 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         "Warmup: {} samples → {} samples",
         coordinator.config.warmup_batch_size, coordinator.config.batch_size
     );
+    // R4 (accepted design, review): the coordinator advances
+    // steps_since_last_train by num_envs per lockstep step, so with
+    // num_envs >= train_frequency the gate is true on EVERY lockstep
+    // step — the effective cadence is one gradient step per lockstep
+    // iteration, not every train_frequency env steps. Print the truth.
     println!(
-        "Train frequency: every {} steps after warmup",
+        "Train cadence: one gradient step per lockstep step while the buffer can sample (train_frequency={}, num_envs={}; the {}-step gate is always true at this num_envs)",
+        coordinator.config.train_frequency,
+        args.num_envs,
         coordinator.config.train_frequency
     );
 
@@ -1578,7 +1660,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Average reward: {:.2}", metrics.avg_reward);
     println!("Final loss: {:.4}", metrics.final_loss);
     println!(
-        "Final noise_std: {:.3}",
+        "Final epsilon: {:.3}",
         eris::training::GpuTrainable::epsilon(&policy)
     );
     println!("Elapsed time: {:.2}s", elapsed.as_secs_f64());
@@ -1592,6 +1674,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     let results_json = serde_json::json!({
         "policy": "catcher",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -1627,8 +1710,8 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -1792,8 +1875,15 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         "Warmup: {} samples → {} samples",
         coordinator.config.warmup_batch_size, coordinator.config.batch_size
     );
+    // R4 (accepted design, review): the coordinator advances
+    // steps_since_last_train by num_envs per lockstep step, so with
+    // num_envs >= train_frequency the gate is true on EVERY lockstep
+    // step — the effective cadence is one gradient step per lockstep
+    // iteration, not every train_frequency env steps. Print the truth.
     println!(
-        "Train frequency: every {} steps after warmup",
+        "Train cadence: one gradient step per lockstep step while the buffer can sample (train_frequency={}, num_envs={}; the {}-step gate is always true at this num_envs)",
+        coordinator.config.train_frequency,
+        args.num_envs,
         coordinator.config.train_frequency
     );
 
@@ -1877,6 +1967,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     let results_json = serde_json::json!({
         "policy": "dqn",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -1912,8 +2003,8 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -2038,15 +2129,11 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
         .map_err(|e| format!("Bandit config failed: {}", e))?;
 
     // Create bandit policy config
-    let policy_config = BanditPolicyConfig::new(
-        bandit_config,
-        exploration,
-        args.learning_rate as f64,
-        num_tiers,
-    )
-    .with_buffer_capacity(effective_buffer_capacity)
-    .with_batch_size(args.batch_size)
-    .with_warmup_batch_size(args.warmup_batch_size);
+    let policy_config =
+        BanditPolicyConfig::new(bandit_config, exploration, args.learning_rate, num_tiers)
+            .with_buffer_capacity(effective_buffer_capacity)
+            .with_batch_size(args.batch_size)
+            .with_warmup_batch_size(args.warmup_batch_size);
 
     // Create bandit policy
     let mut policy = BanditPolicy::<B>::new(policy_config, &device);
@@ -2081,8 +2168,15 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
         "Warmup: {} samples → {} samples",
         coordinator.config.warmup_batch_size, coordinator.config.batch_size
     );
+    // R4 (accepted design, review): the coordinator advances
+    // steps_since_last_train by num_envs per lockstep step, so with
+    // num_envs >= train_frequency the gate is true on EVERY lockstep
+    // step — the effective cadence is one gradient step per lockstep
+    // iteration, not every train_frequency env steps. Print the truth.
     println!(
-        "Train frequency: every {} steps after warmup",
+        "Train cadence: one gradient step per lockstep step while the buffer can sample (train_frequency={}, num_envs={}; the {}-step gate is always true at this num_envs)",
+        coordinator.config.train_frequency,
+        args.num_envs,
         coordinator.config.train_frequency
     );
 
@@ -2169,6 +2263,7 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
     let results_json = serde_json::json!({
         "policy": "bandit",
         "training_method": "coordinator",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2204,8 +2299,8 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
@@ -2327,7 +2422,12 @@ fn run_light_loop(
             let _ = policy.update(&transition);
 
             state_vec = next_state_vec;
-            episode_reward += reward;
+            // Metrics parity with the coordinator paths: clamp to [-1, 1]
+            // so a -10000 total-write-failure reward cannot poison the
+            // episode's reported sum (review WP-1.4). Note the policy's
+            // own update() below still sees the raw reward — that is the
+            // light-loop algorithms' documented contract.
+            episode_reward += reward.clamp(-1.0, 1.0);
             done = done_flag;
             step += 1;
         }
@@ -2415,6 +2515,7 @@ fn run_light_loop(
     let results_json = serde_json::json!({
         "policy": policy_label,
         "training_method": "light-loop",
+        "label": args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
         "seed": args.seed,
         "noise_std": args.noise_std,
@@ -2441,8 +2542,8 @@ fn run_light_loop(
         }
     });
 
-    let results_dir = std::path::Path::new("results/experiments");
-    std::fs::create_dir_all(results_dir)
+    let results_dir = results_dir_for(args);
+    std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let frac_suffix = if args.cache_fraction != 1.0 {
         format!("_frac{:.2}", args.cache_fraction)
@@ -2514,7 +2615,7 @@ mod tests {
 
     #[test]
     fn test_args_parsing() {
-        let args = Args::try_parse_from(&["train_model", "--model", "metis", "--episodes", "50"]);
+        let args = Args::try_parse_from(["train_model", "--model", "metis", "--episodes", "50"]);
         assert!(args.is_ok());
         let args = args.unwrap();
         assert!(matches!(args.model, ModelType::Metis));
@@ -2523,7 +2624,7 @@ mod tests {
 
     #[test]
     fn test_args_defaults() {
-        let args = Args::try_parse_from(&["train_model"]);
+        let args = Args::try_parse_from(["train_model"]);
         assert!(args.is_ok());
         let args = args.unwrap();
         assert!(matches!(args.model, ModelType::Metis));
@@ -2545,43 +2646,43 @@ mod tests {
     fn test_model_types() {
         // Test all model types compile and parse correctly
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "metis"])
+            Args::try_parse_from(["train_model", "--model", "metis"])
                 .unwrap()
                 .model,
             ModelType::Metis
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "cacheus"])
+            Args::try_parse_from(["train_model", "--model", "cacheus"])
                 .unwrap()
                 .model,
             ModelType::Cacheus
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "catcher"])
+            Args::try_parse_from(["train_model", "--model", "catcher"])
                 .unwrap()
                 .model,
             ModelType::Catcher
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "dqn"])
+            Args::try_parse_from(["train_model", "--model", "dqn"])
                 .unwrap()
                 .model,
             ModelType::Dqn
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "bandit"])
+            Args::try_parse_from(["train_model", "--model", "bandit"])
                 .unwrap()
                 .model,
             ModelType::Bandit
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "lru"])
+            Args::try_parse_from(["train_model", "--model", "lru"])
                 .unwrap()
                 .model,
             ModelType::Lru
         ));
         assert!(matches!(
-            Args::try_parse_from(&["train_model", "--model", "rlcm"])
+            Args::try_parse_from(["train_model", "--model", "rlcm"])
                 .unwrap()
                 .model,
             ModelType::Rlcm
@@ -2591,7 +2692,7 @@ mod tests {
     #[test]
     fn test_exploration_strategies() {
         // Test epsilon-greedy
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--exploration",
             "epsilon-greedy",
@@ -2613,14 +2714,14 @@ mod tests {
 
         // Test Thompson sampling
         let args =
-            Args::try_parse_from(&["train_model", "--exploration", "thompson-sampling"]).unwrap();
+            Args::try_parse_from(["train_model", "--exploration", "thompson-sampling"]).unwrap();
         assert!(matches!(
             args.exploration,
             ExplorationStrategy::ThompsonSampling
         ));
 
         // Test UCB
-        let args = Args::try_parse_from(&["train_model", "--exploration", "ucb", "--ucb-c", "1.5"])
+        let args = Args::try_parse_from(["train_model", "--exploration", "ucb", "--ucb-c", "1.5"])
             .unwrap();
         assert!(matches!(args.exploration, ExplorationStrategy::Ucb));
         assert_eq!(args.ucb_c, 1.5);
@@ -2629,7 +2730,7 @@ mod tests {
     #[test]
     fn test_create_exploration_config() {
         // Test epsilon-greedy conversion
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--exploration",
             "epsilon-greedy",
@@ -2656,7 +2757,7 @@ mod tests {
         }
 
         // Test Thompson sampling conversion
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--exploration",
             "thompson-sampling",
@@ -2679,7 +2780,7 @@ mod tests {
         }
 
         // Test UCB conversion
-        let args = Args::try_parse_from(&["train_model", "--exploration", "ucb", "--ucb-c", "2.5"])
+        let args = Args::try_parse_from(["train_model", "--exploration", "ucb", "--ucb-c", "2.5"])
             .unwrap();
         let config = create_exploration_config(&args);
         match config {
@@ -2693,12 +2794,12 @@ mod tests {
     #[test]
     fn test_warmup_args() {
         // Test warmup args default values
-        let args = Args::try_parse_from(&["train_model"]).unwrap();
+        let args = Args::try_parse_from(["train_model"]).unwrap();
         assert_eq!(args.warmup_batch_size, 256);
         assert_eq!(args.warmup_steps, 1000);
 
         // Test warmup args with custom values
-        let args = Args::try_parse_from(&[
+        let args = Args::try_parse_from([
             "train_model",
             "--warmup-batch-size",
             "4096",
@@ -2711,16 +2812,39 @@ mod tests {
     }
 
     #[test]
+    fn test_label_validation() {
+        assert!(validate_label("seeds").is_ok());
+        assert!(validate_label("noise").is_ok());
+        assert!(validate_label("hitrates-2026").is_ok());
+        assert!(validate_label("").is_err());
+        assert!(validate_label("a/b").is_err());
+        assert!(validate_label("..").is_err());
+
+        // Labeled runs go into a per-label directory; unlabeled keep the
+        // legacy flat root.
+        let args = Args::try_parse_from(&["train_model", "--label", "seeds"]).unwrap();
+        assert_eq!(
+            results_dir_for(&args),
+            std::path::PathBuf::from("results/experiments/seeds")
+        );
+        let args = Args::try_parse_from(&["train_model"]).unwrap();
+        assert_eq!(
+            results_dir_for(&args),
+            std::path::PathBuf::from("results/experiments")
+        );
+    }
+
+    #[test]
     fn test_frozen_flags_parse() {
         let args =
-            Args::try_parse_from(&["train_model", "--frozen", "--load-checkpoint", "foo"]).unwrap();
+            Args::try_parse_from(["train_model", "--frozen", "--load-checkpoint", "foo"]).unwrap();
         assert!(args.frozen);
         assert_eq!(args.load_checkpoint, Some(std::path::PathBuf::from("foo")));
     }
 
     #[test]
     fn test_frozen_requires_checkpoint() {
-        let args = Args::try_parse_from(&["train_model", "--frozen"]).unwrap();
+        let args = Args::try_parse_from(["train_model", "--frozen"]).unwrap();
         assert_eq!(
             validate_frozen_flags(&args),
             Err(
@@ -2731,15 +2855,71 @@ mod tests {
     }
 
     #[test]
-    fn test_load_requires_frozen() {
-        let args = Args::try_parse_from(&["train_model", "--load-checkpoint", "foo"]).unwrap();
-        assert_eq!(
-            validate_frozen_flags(&args),
-            Err(
-                "ERROR: --load-checkpoint currently requires --frozen (resume-training without frozen is not supported yet)"
-                    .to_string()
-            )
-        );
+    fn test_exploration_refused_on_coordinator_paths() {
+        // DQN + thompson: refused (coordinator path)
+        let args = Args::try_parse_from([
+            "train_model",
+            "--model",
+            "dqn",
+            "--exploration",
+            "thompson-sampling",
+        ])
+        .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // MetisV2 + ucb: refused
+        let args =
+            Args::try_parse_from(["train_model", "--model", "metis-v2", "--exploration", "ucb"])
+                .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // Bandit + ucb: refused
+        let args =
+            Args::try_parse_from(["train_model", "--model", "bandit", "--exploration", "ucb"])
+                .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // Catcher + thompson: refused
+        let args = Args::try_parse_from([
+            "train_model",
+            "--model",
+            "catcher",
+            "--exploration",
+            "thompson-sampling",
+        ])
+        .unwrap();
+        assert!(validate_exploration_flags(&args).is_err());
+
+        // Epsilon-greedy on every coordinator policy: accepted
+        for model in ["metis-v2", "dqn", "bandit", "catcher"] {
+            let args = Args::try_parse_from(["train_model", "--model", model]).unwrap();
+            assert_eq!(
+                validate_exploration_flags(&args),
+                Ok(()),
+                "epsilon-greedy must remain accepted for {model}"
+            );
+        }
+
+        // Non-coordinator policies keep full strategy freedom
+        let args =
+            Args::try_parse_from(["train_model", "--model", "metis", "--exploration", "ucb"])
+                .unwrap();
+        assert_eq!(validate_exploration_flags(&args), Ok(()));
+    }
+
+    #[test]
+    fn test_load_without_frozen_validates() {
+        let args = Args::try_parse_from([
+            "train_model",
+            "--model",
+            "metis-v2",
+            "--load-checkpoint",
+            "foo",
+        ])
+        .unwrap();
+        assert_eq!(validate_frozen_flags(&args), Ok(()));
+        assert!(!args.frozen);
+        assert_eq!(args.load_checkpoint, Some(std::path::PathBuf::from("foo")));
     }
 
     #[test]

@@ -21,7 +21,7 @@ fn test_epsilon_greedy_exploration() {
 
     let q_values = Tensor::<TestBackend, 2>::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
 
-    let mut action_counts = vec![0; 4];
+    let mut action_counts = [0; 4];
     for _ in 0..100 {
         let actions = ExplorationStrategy::<TestBackend>::select_action(&strategy, &q_values, 4);
         let action_idx: Vec<i32> = actions
@@ -162,7 +162,7 @@ fn test_thompson_sampling_action_selection() {
 
     let q_values = Tensor::<TestBackend, 2>::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
 
-    let mut action_counts = vec![0i32; 4];
+    let mut action_counts = [0i32; 4];
     for _ in 0..100 {
         let actions = ExplorationStrategy::<TestBackend>::select_action(&strategy, &q_values, 4);
         let action_slice: Vec<i32> = actions
@@ -239,14 +239,19 @@ fn test_ucb_count_based() {
     let device = Default::default();
     let mut strategy = UCBExplorer::new(4, 2.0);
 
-    ExplorationStrategy::<TestBackend>::update(&mut strategy, 0, 5.0);
-    ExplorationStrategy::<TestBackend>::update(&mut strategy, 0, 5.0);
-    ExplorationStrategy::<TestBackend>::update(&mut strategy, 1, 10.0);
-    // Initialize remaining actions to avoid infinite scores
+    // Equal seeding: identical rewards and identical Q-values, so ONLY the
+    // visit-count bonus differentiates arms. The pre-review version seeded
+    // unequal reward means (5, 10, 1, 1) and unequal Q-values (5..20):
+    // under any UCB1 variant the log-bonus cannot overcome a ~5-point value
+    // gap within 50 pulls (it needs N > e^15), so the all-arms-visited
+    // assertion was mathematically unsatisfiable and the test failed
+    // deterministically from the day it was written (review finding C1).
+    ExplorationStrategy::<TestBackend>::update(&mut strategy, 0, 1.0);
+    ExplorationStrategy::<TestBackend>::update(&mut strategy, 1, 1.0);
     ExplorationStrategy::<TestBackend>::update(&mut strategy, 2, 1.0);
     ExplorationStrategy::<TestBackend>::update(&mut strategy, 3, 1.0);
 
-    let q_values = Tensor::<TestBackend, 2>::from_floats([[5.0, 10.0, 15.0, 20.0]], &device);
+    let q_values = Tensor::<TestBackend, 2>::from_floats([[2.0, 2.0, 2.0, 2.0]], &device);
 
     let mut action_counts = vec![0i32; 4];
     for _ in 0..50 {
@@ -260,7 +265,19 @@ fn test_ucb_count_based() {
         action_counts[action_slice[0] as usize] += 1;
     }
 
-    assert!(action_counts.iter().all(|&c| c > 0));
+    // Equal means: the bonus term must force coverage of every arm...
+    assert!(
+        action_counts.iter().all(|&c| c > 0),
+        "counts: {action_counts:?}"
+    );
+    // ...and keep them near-uniform (the argmax cycles deterministically
+    // through the least-visited arms).
+    let maxc = *action_counts.iter().max().unwrap();
+    let minc = *action_counts.iter().min().unwrap();
+    assert!(
+        maxc - minc <= 2,
+        "counts should be near-uniform, got {action_counts:?}"
+    );
 }
 
 #[test]
@@ -311,9 +328,11 @@ fn test_ucb_decay() {
     let initial_c = ExplorationStrategy::<TestBackend>::get_param(&strategy);
     ExplorationStrategy::<TestBackend>::decay(&mut strategy);
 
+    // UCB decays nothing: exploration anneals via the log(N) bonus term,
+    // so the exploration constant must be untouched (review R1 removed the
+    // pre-fix c *= 0.999 shrink that contradicted the module docs).
     let final_c = ExplorationStrategy::<TestBackend>::get_param(&strategy);
-    assert!(final_c < initial_c);
-    assert!(final_c >= 0.5);
+    assert!((final_c - initial_c).abs() < f32::EPSILON);
 }
 
 #[test]

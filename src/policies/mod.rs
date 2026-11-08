@@ -3,11 +3,9 @@
 pub mod bandit_policy;
 pub mod cacheus;
 pub mod catcher;
-pub mod checkpoint;
 pub mod dqn_policy;
 pub mod exploration;
 pub mod lru_baseline;
-pub mod metis;
 pub mod policy;
 pub mod rlcm;
 pub mod td_loss;
@@ -22,7 +20,6 @@ pub use exploration::{
     EpsilonGreedy, ExplorationConfig, ExplorationStrategy, ThompsonSampling, UCBExplorer,
 };
 pub use lru_baseline::TieredLruPolicy;
-pub use metis::MetisPolicy;
 pub use policy::*;
 pub use rlcm::RlcmPolicy;
 

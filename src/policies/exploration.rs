@@ -297,9 +297,8 @@ impl<B: Backend> ExplorationStrategy<B> for EpsilonGreedy {
 
         // Use mask_where: where explore_int == 0, use greedy_actions, else random_actions
         // Both tensors are [batch_size, 1]
-        let selected = random_actions.mask_where(explore_int.equal_elem(0), greedy_actions);
 
-        selected
+        random_actions.mask_where(explore_int.equal_elem(0), greedy_actions)
     }
 
     fn update(&mut self, _action: usize, _reward: f32) {
@@ -483,11 +482,23 @@ impl<B: Backend> ExplorationStrategy<B> for ThompsonSampling<B> {
 
 /// Upper Confidence Bound (UCB) exploration strategy.
 ///
-/// Uses the UCB1 formula: Q(a) + c * sqrt(ln(N) / n(a))
+/// Uses the UCB1-style formula: score(a) = Q(a) + c * sqrt(ln(N) / n(a)),
+/// where Q comes from the policy network, N is the total number of
+/// selections, and n(a) is the visit count of action a. The exploration
+/// bonus shrinks as visits accumulate, annealing exploration without any
+/// hyperparameter decay.
 ///
-/// This provides theoretically optimal regret bounds in stochastic bandits.
-/// The exploration bonus decreases as an action is selected more often,
-/// naturally balancing exploration and exploitation.
+/// Unvisited actions (n(a) = 0) are tried first, in ascending index order —
+/// UCB1 samples every arm before repeating one. The fixed order is a
+/// documented deviation from a random tie-break: UCB1's guarantee does not
+/// depend on the order among unvisited arms, and a deterministic order keeps
+/// same-seed runs reproducible.
+///
+/// Note: empirical reward means are deliberately NOT part of the score
+/// (the pre-review code double-counted value as `Q + avg_reward + bonus`,
+/// which no UCB variant uses). Rewards are therefore ignored by
+/// [`ExplorationStrategy::update`] — value information arrives through the
+/// network's Q-values.
 ///
 /// **GPU-Native Implementation**: All UCB score computations are performed
 /// on GPU using vectorized tensor operations for maximum performance.
@@ -500,8 +511,6 @@ pub struct UCBExplorer<B: Backend> {
     total_count: usize,
     /// Action counts (how many times each action was selected)
     counts: Vec<usize>,
-    /// Sum of Q-values for each action (for computing average Q)
-    q_sums: Vec<f32>,
     /// Phantom data for backend type
     _backend: std::marker::PhantomData<B>,
 }
@@ -518,7 +527,6 @@ impl<B: Backend> UCBExplorer<B> {
             c,
             total_count: 0,
             counts: vec![0; action_dim],
-            q_sums: vec![0.0; action_dim],
             _backend: std::marker::PhantomData,
         }
     }
@@ -531,7 +539,6 @@ impl<B: Backend> Clone for UCBExplorer<B> {
             c: self.c,
             total_count: self.total_count,
             counts: self.counts.clone(),
-            q_sums: self.q_sums.clone(),
             _backend: std::marker::PhantomData,
         }
     }
@@ -559,35 +566,26 @@ impl<B: Backend> ExplorationStrategy<B> for UCBExplorer<B> {
             Tensor::<B, 2>::from_data(TensorData::new(counts, [1, action_dim]), &device)
                 .repeat_dim(0, batch_size);
 
-        // Create average reward tensor on GPU: [1, action_dim] -> [batch_size, action_dim]
-        let avg_rewards: Vec<f32> = self
-            .q_sums
-            .iter()
-            .zip(self.counts.iter())
-            .map(|(&sum, &count)| if count > 0 { sum / count as f32 } else { 0.0 })
-            .collect();
-        let reward_tensor =
-            Tensor::<B, 2>::from_data(TensorData::new(avg_rewards, [1, action_dim]), &device)
-                .repeat_dim(0, batch_size);
+        // ln(N); 0.0 before any update so the bonus starts at 0 instead of
+        // -inf (the unvisited mask below dominates that regime anyway).
+        let ln_n = if self.total_count > 0 {
+            (self.total_count as f32).ln()
+        } else {
+            0.0
+        };
 
-        // Compute UCB: Q(a) + c * sqrt(ln(N) / n(a))
-        // Add total_count + 1 to avoid log(0)
-        // Add 1 to all counts to avoid division by zero
-        let total_count = self.total_count as f32;
-        let ln_n = (total_count + 1.0_f32).log(std::f32::consts::E);
-
-        // Exploration bonus: c * sqrt(ln(N) / (n(a) + 1))
+        // Exploration bonus: c * sqrt(ln(N) / max(n(a), 1)). Slots with
+        // n(a) = 0 are masked to +inf below, so clamping the divisor at 1
+        // only affects already-masked lanes.
         let c_tensor = Tensor::<B, 2>::from_data(
             TensorData::new(vec![self.c; action_dim], [1, action_dim]),
             &device,
         )
         .repeat_dim(0, batch_size)
-            * (ln_n / (count_tensor.clone() + 1.0_f32)).sqrt();
+            * (ln_n / count_tensor.clone().clamp_min(1.0_f32)).sqrt();
 
-        // UCB values = Q-values + average rewards + exploration bonus
-        // Note: Q-values from network represent expected returns
-        // UCB bonus represents uncertainty about Q-values
-        let ucb_values = q_values.clone() + reward_tensor + c_tensor;
+        // UCB values = Q-values + exploration bonus (no empirical-mean term)
+        let ucb_values = q_values.clone() + c_tensor;
 
         // Handle unvisited actions: they get infinite bonus
         // Create mask for unvisited actions (count == 0)
@@ -605,17 +603,19 @@ impl<B: Backend> ExplorationStrategy<B> for UCBExplorer<B> {
         ucb_values_with_inf.clone().argmax(1)
     }
 
-    fn update(&mut self, action: usize, reward: f32) {
-        // UCB updates Q-sums and counts
+    fn update(&mut self, action: usize, _reward: f32) {
+        // Only visit counts matter under the Q(a) + c*sqrt(ln(N)/n(a))
+        // score: value information arrives through the network's Q-values,
+        // so the reward argument is intentionally ignored here.
         self.counts[action] += 1;
-        self.q_sums[action] += reward;
         self.total_count += 1;
     }
 
     fn decay(&mut self) {
-        // UCB has automatic decay through the log(N) term
-        // Optionally decay c for more exploitation over time
-        self.c = (self.c * 0.999).max(0.5);
+        // No-op by design: UCB anneals exploration through the log(N) term
+        // of the bonus — no hyperparameter decays. (The pre-review code
+        // shrank c by x0.999 per call, contradicting the module doc's
+        // "no hyperparameters to decay" claim; removed per review R1.)
     }
 
     fn clone_box(&self) -> Box<dyn ExplorationStrategy<B>> {
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(action_vec.len(), 2);
         // All actions should be in valid range
         for action in action_vec {
-            assert!(action >= 0 && action < 4);
+            assert!((0..4).contains(&action));
         }
     }
 
@@ -768,47 +768,50 @@ mod tests {
         let action_data = actions.into_data().convert::<i32>();
         let action_vec: Vec<i32> = action_data.to_vec().unwrap_or_default();
 
-        // Should select unvisited actions (first time)
         assert_eq!(action_vec.len(), 2);
         // All actions in valid range
         for action in &action_vec {
-            assert!(action >= &0 && action < &3);
+            assert!((&0..&3).contains(&action));
         }
+        // Unvisited arms are tried first in ascending index order
+        // (deterministic tie-break; documented on the struct).
+        assert_eq!(action_vec, vec![0, 0]);
     }
 
     #[test]
     fn test_ucb_exploration_bonus() {
         let mut strategy: UCBExplorer<TestBackend> = UCBExplorer::new(3, 2.0);
 
-        // Update to visit actions
-        strategy.counts[0] += 1; // count = 1
-        strategy.q_sums[0] += 5.0;
-        strategy.total_count += 1;
+        // Seed visit counts (1, 2, 3) via the production update path.
+        for _ in 0..1 {
+            ExplorationStrategy::<TestBackend>::update(&mut strategy, 0, 5.0);
+        }
+        for _ in 0..2 {
+            ExplorationStrategy::<TestBackend>::update(&mut strategy, 1, 5.0);
+        }
+        for _ in 0..3 {
+            ExplorationStrategy::<TestBackend>::update(&mut strategy, 2, 10.0);
+        }
 
-        strategy.counts[1] += 1;
-        strategy.q_sums[1] += 5.0;
-        strategy.total_count += 1;
-        strategy.counts[1] += 1; // count = 2 for action 1
-        strategy.q_sums[1] += 5.0;
-        strategy.total_count += 1;
+        // Behavioral check: with equal Q-values and visit counts (1, 2, 3),
+        // the least-visited action has the highest bonus and MUST be
+        // selected next. (The pre-review version of this test computed the
+        // bonus ordering inline in the test body and exercised no
+        // production code.)
 
-        strategy.counts[2] += 1;
-        strategy.q_sums[2] += 10.0;
-        strategy.total_count += 1;
-        strategy.counts[2] += 1;
-        strategy.q_sums[2] += 10.0;
-        strategy.total_count += 1;
-        strategy.counts[2] += 1; // count = 3 for action 2
-        strategy.q_sums[2] += 10.0;
-        strategy.total_count += 1;
-
-        // Actions with fewer visits should have higher exploration bonus
-        let bonus_0 = strategy.c * ((strategy.total_count as f32).ln() / 1.0_f32).sqrt();
-        let bonus_1 = strategy.c * ((strategy.total_count as f32).ln() / 2.0_f32).sqrt();
-        let bonus_2 = strategy.c * ((strategy.total_count as f32).ln() / 3.0_f32).sqrt();
-
-        assert!(bonus_0 > bonus_1);
-        assert!(bonus_1 > bonus_2);
+        let device = Default::default();
+        let q_values = Tensor::<TestBackend, 2>::from_floats([[5.0, 5.0, 5.0]], &device);
+        let actions = ExplorationStrategy::<TestBackend>::select_action(&strategy, &q_values, 3);
+        let action_vec: Vec<i32> = actions
+            .into_data()
+            .convert::<i32>()
+            .to_vec::<i32>()
+            .unwrap_or_default();
+        assert_eq!(
+            action_vec,
+            vec![0],
+            "least-visited action must win the argmax"
+        );
     }
 
     #[test]
@@ -819,9 +822,10 @@ mod tests {
         // Decay the exploration constant
         ExplorationStrategy::<TestBackend>::decay(&mut strategy);
 
-        // c should decrease after decay
-        assert!(strategy.c < initial_c);
-        assert!(strategy.c >= 0.5); // But stay above minimum
+        // UCB decays nothing: exploration anneals via the log(N) bonus term
+        // (review R1 removed the pre-fix c *= 0.999 shrink, which
+        // contradicted the module doc's "no hyperparameters to decay").
+        assert_eq!(strategy.c, initial_c);
     }
 
     #[test]
@@ -903,7 +907,7 @@ mod tests {
         // Should produce valid actions for batch
         assert_eq!(action_vec.len(), 2);
         for action in action_vec {
-            assert!(action >= 0 && action < 4);
+            assert!((0..4).contains(&action));
         }
     }
 
@@ -930,7 +934,7 @@ mod tests {
         // Should produce valid actions for batch
         assert_eq!(action_vec.len(), 2);
         for action in action_vec {
-            assert!(action >= 0 && action < 4);
+            assert!((0..4).contains(&action));
         }
     }
 }

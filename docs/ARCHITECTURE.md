@@ -135,17 +135,27 @@ Key responsibilities:
 
 The feature extractor transforms raw access patterns into a normalized 10-dimensional feature vector used by the RL models.
 
-Features extracted:
-- **Recency**: Time since last access (normalized 0-1)
-- **Frequency**: Access count relative to maximum
-- **Mean Interval**: Average time between accesses
-- **Std Interval**: Variability in access patterns
-- **Sequential Flag**: Whether accesses are sequential
-- **Reuse Distance**: Position of last access in history
-- **Access Type**: Read vs write ratio
-- **Blob Size**: Relative size classification
-- **Next Access Prediction**: Predicted next access time
-- **Overwrite Amount**: Write frequency ratio
+Features extracted (R5 docs-truth pass, 2026-11: this list previously
+described intended formulas that the implementation never had — the
+actual code is now what the docs say; see also ENV_SEMANTICS §11 E-A6):
+
+- **Recency**: `(now - last_access) / 3_600_000`, clamped to [0,1]. NOTE:
+  the env clock is a per-record STEP counter, not milliseconds, so any
+  blob accessed within an episode has recency ≈ 0 (the feature is
+  effectively a seen-this-episode bit; never-seen = 1.0).
+- **Frequency**: `access_count / max_frequency`, clamped [0,1]
+- **Mean Interval**: `mean(intervals) / 3_600_000` (near-zero in practice
+  under the step clock)
+- **Std Interval**: `std(intervals) / 3_600_000` (near-zero in practice)
+- **Sequential Flag**: the trace record's `is_sequence` field
+- **Reuse Distance**: `reuse_distance / 10_000`
+- **Access Type**: 0.0 for read, 1.0 for write (from the record's io_op)
+- **Blob Size**: linear `offset_size / 2_000_000`, clamped [0,1] (NOT
+  log2(size)/40 as previously documented)
+- **Next Access Prediction**: `1 - recency` (a heuristic, not the
+  predicted-interval formula previously documented)
+- **Overwrite Amount**: the trace record's `overwrite_amount` field
+  (hardcoded 0.0 by the dftracer converter; NOT write_count/total)
 
 #### 4. Tier Management (`src/tier/`)
 
@@ -299,17 +309,23 @@ fn encode_tier_sizes(tiers: &[Tier]) -> [f32; 5] {
 
 #### Feature Encoding
 
-The 10 feature dimensions are computed from access history:
-1. `recency`: `(now - last_access) / max_time_window`
-2. `frequency`: `access_count / max_observed_count`
-3. `mean_interval`: `sum(intervals) / count / max_interval`
-4. `std_interval`: `stddev(intervals) / max_interval`
-5. `is_sequence`: `1.0 if sequential else 0.0`
-6. `reuse_distance`: `position / window_size`
+The 10 feature dimensions are computed from access history
+(see the extractor section above for the ACTUAL formulas — this list
+previously described four formulas the code never implemented):
+
+1. `recency`: `(now - last_access) / 3_600_000`, clamp [0,1]
+2. `frequency`: `access_count / max_frequency`
+3. `mean_interval`: `mean(intervals) / 3_600_000`
+4. `std_interval`: `stddev(intervals) / 3_600_000`
+5. `is_sequence`: trace record field, 0.0/1.0
+6. `reuse_distance`: `distance / 10_000`
 7. `last_access_type`: `0.0 for read, 1.0 for write`
-8. `size`: `log2(blob_size) / 40.0` (normalized)
-9. `next_access_pred`: `predicted_interval / max_interval`
-10. `overwrite_amount`: `write_count / total_count`
+8. `size`: `offset_size / 2_000_000`, clamp [0,1] (linear)
+9. `next_access_pred`: `1 - recency`
+10. `overwrite_amount`: trace record field (dftracer: 0.0)
+
+The observation is [5 tier utilizations + 10 features] = 15 dims, padded
+to 32 for warp alignment (see tests/test_dimension_alignment.rs).
 
 ### Action Space
 
@@ -396,27 +412,17 @@ This split ensures the agent is aware of both the current system state and the c
 
 ### 3. Memory Management Strategy
 
-The system uses a tiered memory approach:
+(R5 docs-truth pass, 2026-11: the previously documented 10K hot window +
+mmap overflow + 100K eviction policy never existed in the tracker. The
+actual implementation:)
 
-1. **Hot Window**: VecDeque with 10K recent accesses for fast feature extraction
-2. **Mmap Overflow**: Memory-mapped file for traces exceeding hot window
-3. **Eviction Policy**: When >100K records, drop oldest or least important
-
-```rust
-const HOT_WINDOW_SIZE: usize = 10_000;
-const MAX_RECORDS: usize = 100_000;
-
-impl AccessTracker {
-    fn evict_if_needed(&mut self) {
-        while self.mmap.len() > MAX_RECORDS {
-            // Evict least important old records
-            if let Some(oldest) = self.history.pop_front() {
-                self.mmap.append(&oldest);
-            }
-        }
-    }
-}
-```
+- **Access window**: 1000 records (`AccessTracker::new(1000)` in
+  IOBufferEnv), fully heap-allocated
+- **No mmap overflow**: no memory-mapped storage exists in the tracker
+- Per-blob access counts persist for the whole episode while the
+  interval history is window-limited, so mean/std intervals truncate
+  for episodes longer than 1000 steps (500-step production episodes
+  never reach the window limit)
 
 ### 4. Burn Backend Selection
 

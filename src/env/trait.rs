@@ -135,14 +135,15 @@ impl Info {
 /// // Reset to start episode
 /// let observation = env.reset();
 ///
-/// // Take steps in environment
+/// // Take steps in the environment. MockEnv's inherent legacy `step`
+/// // returns a tuple, so call the trait method explicitly:
 /// let action = 0;
-/// let result = env.step(action);
+/// let result = Environment::step(&mut env, action);
 /// println!("Reward: {}", result.reward);
 ///
 /// // Episode ends when done is true
 /// if result.done {
-///     env.reset(); // Start new episode
+///     Environment::reset(&mut env); // Start new episode
 /// }
 /// ```
 ///
@@ -215,7 +216,9 @@ pub trait Environment {
     /// let mut env = MockEnv::new(10);
     /// let _ = env.reset();
     ///
-    /// let result: StepResult = env.step(0);
+    /// // MockEnv has legacy inherent methods with the same names; the
+    /// // trait method is called trait-qualified here.
+    /// let result: StepResult = Environment::step(&mut env, 0);
     /// println!("Observation: {:?}", result.observation);
     /// println!("Reward: {}", result.reward);
     /// ```
@@ -237,7 +240,7 @@ pub trait Environment {
     /// use eris::training::MockEnv;
     ///
     /// let env = MockEnv::new_with_dims(10, 50, 20);
-    /// let obs_space = env.observation_space();
+    /// let obs_space = Environment::observation_space(&env);
     /// assert_eq!(obs_space.dim(), 50);
     /// ```
     fn observation_space(&self) -> BoxSpace;
@@ -258,7 +261,7 @@ pub trait Environment {
     /// use eris::training::MockEnv;
     ///
     /// let env = MockEnv::new_with_dims(10, 50, 20);
-    /// let action_space = env.action_space();
+    /// let action_space = Environment::action_space(&env);
     /// assert_eq!(action_space.n, 20);
     /// ```
     fn action_space(&self) -> DiscreteSpace;

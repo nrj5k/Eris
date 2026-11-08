@@ -21,7 +21,7 @@ use super::Space;
 /// # Example
 ///
 /// ```
-/// use eris::space::DiscreteSpace;
+/// use eris::space::{DiscreteSpace, Space};
 ///
 /// // Create a discrete space with 5 actions
 /// let space = DiscreteSpace::new(5);

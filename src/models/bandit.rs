@@ -132,11 +132,15 @@ impl<B: Backend> Checkpointable<B> for ContextualBandit<B> {
     }
 
     fn checkpoint_metadata(&self) -> CheckpointMetadata {
-        // Get dimensions from the FC layer weights
-        // fc1.weight shape: [hidden_dim, state_dim]
-        let state_dim = self.fc1.weight.shape()[1];
-        // feature_head.weight shape: [feature_dim, hidden_dim * 2]
-        let feature_dim = self.feature_head.weight.shape()[0];
+        // Read dimensions from the FC layer weights. Burn's Linear weight
+        // is [d_input, d_output] (burn-nn linear.rs) — so fc1's INPUT axis
+        // (the state dim) is shape()[0], and feature_head's OUTPUT axis
+        // (the feature dim) is shape()[1]. The pre-review code read both
+        // axes INVERTED, recording hidden_dim as state_dim and
+        // hidden_dim*2 as feature_dim (review WP-1.6; the wrong values
+        // were previously masked by CombinedModel's max() merge).
+        let state_dim = self.fc1.weight.shape()[0];
+        let feature_dim = self.feature_head.weight.shape()[1];
 
         CheckpointMetadata::new_with_dims(
             "ContextualBandit".to_string(),

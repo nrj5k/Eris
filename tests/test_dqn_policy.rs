@@ -3,7 +3,6 @@
 //! Tests cover creation, action selection, training, and trait implementations
 
 use burn::backend::{Autodiff, NdArray};
-use burn::prelude::Backend;
 use eris::config::DQNConfig;
 use eris::policies::{
     Action, CachePolicy, DQNExplorerConfig, DQNPolicy, ExplorationConfig, PolicyType, ReplayPolicy,
@@ -81,7 +80,7 @@ fn test_dqn_with_exploration_strategies() {
     // Test with EpsilonGreedy
     let exploration_epsilon = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config.clone(), exploration_epsilon);
-    let policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+    let policy = DQNPolicy::<TestBackend>::new(config, device);
     assert_eq!(policy.policy_type(), PolicyType::Dqn);
 
     // Test with ThompsonSampling
@@ -90,7 +89,7 @@ fn test_dqn_with_exploration_strategies() {
         prior_std: 1.0,
     };
     let config = DQNExplorerConfig::new(dqn_config.clone(), exploration_thompson);
-    let policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+    let policy = DQNPolicy::<TestBackend>::new(config, device);
     assert_eq!(policy.policy_type(), PolicyType::Dqn);
 
     // Test with UCB
@@ -170,7 +169,7 @@ fn test_dqn_thompson_sampling() {
     let state = State::Features(vec![0.5; 15]);
 
     // Thompson sampling should produce different actions over time
-    let mut action_counts = vec![0i32; 10];
+    let mut action_counts = [0i32; 10];
     for _ in 0..50 {
         let action = policy.select_action(&state);
         if let Action::Discrete(idx) = action {
@@ -268,7 +267,7 @@ fn test_cache_policy_impl() {
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
-    let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::<TestBackend>::new(config, device);
 
     // Test select_action
     let state = State::Features(vec![1.0; 15]);
@@ -343,7 +342,7 @@ fn test_dqn_different_hidden_layers() {
 
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config_single, exploration.clone());
-    let policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+    let policy = DQNPolicy::<TestBackend>::new(config, device);
 
     let state = State::Features(vec![1.0; 15]);
     let action = policy.select_action(&state);

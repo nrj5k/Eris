@@ -6,20 +6,15 @@ use std::path::Path;
 use crate::error::{EnvError, Result};
 
 /// Model architecture types
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
 pub enum ModelArchitecture {
     #[serde(rename = "dueling_dqn")]
+    #[default]
     DuelingDQN,
     #[serde(rename = "bandit_dqn")]
     BanditDQN,
     #[serde(rename = "simple_dqn")]
     SimpleDQN,
-}
-
-impl Default for ModelArchitecture {
-    fn default() -> Self {
-        Self::DuelingDQN
-    }
 }
 
 impl std::fmt::Display for ModelArchitecture {
@@ -33,9 +28,10 @@ impl std::fmt::Display for ModelArchitecture {
 }
 
 /// Backend types for training
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
 pub enum BackendType {
     #[serde(rename = "cpu")]
+    #[default]
     Cpu,
     #[serde(rename = "gpu")]
     Gpu,
@@ -45,12 +41,6 @@ pub enum BackendType {
     Cuda,
     #[serde(rename = "rocm")]
     Rocm,
-}
-
-impl Default for BackendType {
-    fn default() -> Self {
-        Self::Cpu
-    }
 }
 
 impl std::fmt::Display for BackendType {
@@ -195,7 +185,7 @@ impl Default for TrainingParams {
 }
 
 /// Backend configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct BackendConfig {
     /// Backend type
     #[serde(default)]
@@ -203,15 +193,6 @@ pub struct BackendConfig {
     /// Device ID for GPU/accelerator backends
     #[serde(default)]
     pub device_id: usize,
-}
-
-impl Default for BackendConfig {
-    fn default() -> Self {
-        Self {
-            backend_type: BackendType::default(),
-            device_id: 0,
-        }
-    }
 }
 
 /// Tier configuration

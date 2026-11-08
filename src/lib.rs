@@ -26,8 +26,6 @@
 //! - Dynamic dimensions replace hardcoded constants
 //!
 //! ## Training
-//! - [`train_agent`] function executes training loop
-//! - [`TrainingResult`] contains training metrics
 //! - [`CombinedAgent`] combines model and replay buffer
 //!
 //! # Example
@@ -40,13 +38,15 @@
 //! // Create environment with dynamic dimensions
 //! let mut env = MockEnv::new_with_dims(100, 50, 20);
 //!
-//! // Get dimensions dynamically
-//! let state_dim = env.observation_space().dim();
-//! let action_dim = env.action_space().n;
+//! // Get dimensions dynamically (via the Environment trait)
+//! let state_dim = Environment::observation_space(&env).dim();
+//! let action_dim = Environment::action_space(&env).n;
 //!
-//! // Reset and step through environment
-//! let observation = env.reset();
-//! let result = env.step(0);
+//! // Reset and step through environment. Note: MockEnv also has legacy
+//! // inherent methods with these names (returning plain tuples/dims), so
+//! // the trait methods are called trait-qualified:
+//! let observation = Environment::reset(&mut env);
+//! let result = Environment::step(&mut env, 0);
 //! println!("Observation dim: {}", observation.len());
 //! println!("Reward: {}", result.reward);
 //! ```
@@ -86,8 +86,6 @@
 //! - [`Info`] - Additional environment metrics
 //!
 //! ## Training
-//! - [`train_agent`] - Main training function
-//! - [`TrainingResult`] - Training metrics container
 //! - [`CombinedAgent`] - Agent with model and replay buffer
 //! - [`CheckpointMetadata`] - Training checkpoint info
 //! - [`ReplayBuffer`] - Experience replay storage
@@ -96,7 +94,6 @@
 //! - [`TrainingConfig`] - Training configuration
 //!
 //! ## Model
-//! - [`Model`] - Trait for neural network models
 //! - [`ErisDefaults`] - Default model configurations
 //! - [`Activation`] - Neural network activation functions
 
@@ -134,7 +131,7 @@ pub use error::{EnvError, Result};
 pub use features::{hotness_score, AccessRecord, AccessTracker, BlobFeatures, HotnessConfig};
 
 // Model
-pub use model::{Activation, ErisDefaults, Model};
+pub use model::{Activation, ErisDefaults};
 pub use models::{
     decode_action, encode_action, CombinedModel, CombinedModelConfig, ContextualBandit,
     ContextualBanditConfig, MetisModel, MetisModelExt, QNetwork, QNetworkConfig,
@@ -158,8 +155,8 @@ pub use trace::{
 // Training
 #[allow(deprecated)]
 pub use training::{
-    train_agent, CheckpointMetadata, CombinedAgent, MockEnv, ReplayBuffer, TrainingConfig,
-    TrainingResult, Transition, TransitionBatch,
+    CheckpointMetadata, CombinedAgent, MockEnv, ReplayBuffer, TrainingConfig, Transition,
+    TransitionBatch,
 };
 
 // RL integration

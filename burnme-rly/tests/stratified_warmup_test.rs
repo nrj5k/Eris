@@ -6,7 +6,7 @@ use burnme_rly::{CpuRingBuffer, WarmupConfig, WarmupStrategy};
 
 /// Calculate coverage metric: fraction of [0,1] bins with samples
 fn calculate_coverage(buffer: &CpuRingBuffer, num_bins: usize) -> f32 {
-    if buffer.len() == 0 {
+    if buffer.is_empty() {
         return 0.0;
     }
 

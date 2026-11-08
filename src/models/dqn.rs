@@ -144,9 +144,8 @@ impl<B: Backend> QNetwork<B> {
         // Combine: Q(s, a) = V(s) + A(s, a) - mean(A(s, a'))
         // Broadcasting: value [batch, 1] + advantage [batch, action_dim] - mean_advantage [batch, 1]
         let mean_advantage = advantage.clone().mean_dim(1);
-        let q_values = value + (advantage - mean_advantage);
 
-        q_values
+        value + (advantage - mean_advantage)
     }
 }
 
@@ -156,13 +155,21 @@ impl<B: Backend> Checkpointable<B> for QNetwork<B> {
     }
 
     fn checkpoint_metadata(&self) -> CheckpointMetadata {
-        CheckpointMetadata::new_with_dims(
+        // For the standalone policy (RLCache) the QNetwork consumes the
+        // raw observation, so input_dim IS the state dim. feature_dim is
+        // a bandit-trunk concept — a standalone QNetwork has none, so it
+        // is recorded as unknown (check_dimensions skips None fields).
+        // The pre-review code stuffed hidden_dim into the feature_dim
+        // slot (review WP-1.6).
+        let mut metadata = CheckpointMetadata::new_with_dims(
             "QNetwork".to_string(),
             0, // epoch - will be updated by training loop
             self.input_dim,
             self.action_dim,
-            self.hidden_dim,
-        )
+            0,
+        );
+        metadata.feature_dim = None;
+        metadata
     }
 
     fn model(&self) -> &impl Module<B> {

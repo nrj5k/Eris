@@ -54,10 +54,8 @@
 //! - Dueling: Value(128→1) + Advantage(128→10)
 //! - Purpose: Estimate action values for storage optimization
 
-use crate::error::Result;
 use burn::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 /// Activation function variants for neural networks
 ///
@@ -76,18 +74,13 @@ use std::path::Path;
 /// let sigmoid = Activation::Sigmoid;
 /// let leaky_relu = Activation::LeakyReLU(0.01);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub enum Activation {
+    #[default]
     ReLU,
     Sigmoid,
     Tanh,
     LeakyReLU(f32),
-}
-
-impl Default for Activation {
-    fn default() -> Self {
-        Activation::ReLU
-    }
 }
 
 impl std::fmt::Display for Activation {
@@ -99,135 +92,6 @@ impl std::fmt::Display for Activation {
             Activation::LeakyReLU(alpha) => write!(f, "LeakyReLU({})", alpha),
         }
     }
-}
-
-/// Model trait for extensible neural network architectures.
-///
-/// This trait defines the interface for models that can:
-/// - Process states and produce outputs
-/// - Select actions with exploration strategies
-/// - Persist and load from disk
-///
-/// # Type Parameters
-///
-/// - `B`: Burn backend type (e.g., `Wgpu`, `NdArray`)
-///
-/// # Purpose
-///
-/// The `Model` trait enables:
-/// - Custom neural network architectures
-/// - Backend agnostic model code
-/// - Model serialization/deserialization
-///
-/// # Example
-///
-/// ```rust,ignore
-/// use eris::model::Model;
-/// use burn::prelude::*;
-///
-/// struct CustomModel<B: Backend> {
-///     // Custom fields
-/// }
-///
-/// impl<B: Backend> Model<B> for CustomModel<B> {
-///     type Config = CustomModelConfig;
-///     type Action = usize;
-///
-///     fn forward(&self, state: Tensor<B, 2>) -> Tensor<B, 2> {
-///         // Forward pass implementation
-///     }
-///
-///     fn select_action(&self, state: Tensor<B, 2>, epsilon: f32) -> Self::Action {
-///         // Action selection with epsilon-greedy
-///     }
-///
-///     fn save(&self, path: &Path) -> Result<()> {
-///         // Save model weights
-///     }
-///
-///     fn load(path: &Path, config: &Self::Config) -> Result<Self> {
-///         // Load model weights
-///     }
-/// }
-/// ```
-pub trait Model<B: Backend>: Send + Sync {
-    /// Configuration type for initializing the model
-    type Config: Send + Sync;
-
-    /// Action type produced by the model
-    type Action: Send + Sync;
-
-    /// Forward pass through the model.
-    ///
-    /// # Arguments
-    ///
-    /// * `state` - Input state tensor [batch_size, state_dim]
-    ///
-    /// # Returns
-    ///
-    /// Output tensor (shape depends on model architecture)
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let output = model.forward(state_tensor);
-    /// ```
-    fn forward(&self, state: Tensor<B, 2>) -> Tensor<B, 2>;
-
-    /// Select an action using epsilon-greedy exploration.
-    ///
-    /// # Arguments
-    ///
-    /// * `state` - Input state tensor [1, state_dim]
-    /// * `epsilon` - Exploration rate [0, 1]
-    ///
-    /// # Returns
-    ///
-    /// Selected action
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let action = model.select_action(state_tensor, 0.1);
-    /// ```
-    fn select_action(&self, state: Tensor<B, 2>, epsilon: f32) -> Self::Action;
-
-    /// Save model weights to disk.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - Path to save the model
-    ///
-    /// # Returns
-    ///
-    /// Result indicating success or failure
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// model.save(Path::new("model.bin"))?;
-    /// ```
-    fn save(&self, path: &Path) -> Result<()>;
-
-    /// Load model weights from disk.
-    ///
-    /// # Arguments
-    ///
-    /// * `path` - Path to load the model from
-    /// * `config` - Model configuration
-    ///
-    /// # Returns
-    ///
-    /// Result containing loaded model or error
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let model = CustomModel::load(Path::new("model.bin"), &config)?;
-    /// ```
-    fn load(path: &Path, config: &Self::Config) -> Result<Self>
-    where
-        Self: Sized;
 }
 
 /// Default configurations for Eris RL models.
@@ -249,10 +113,12 @@ pub trait Model<B: Backend>: Send + Sync {
 /// use eris::env::Environment;
 /// use eris::space::Space;
 ///
-/// // Create environment with dynamic dimensions
+/// // Create environment with dynamic dimensions (MockEnv's inherent
+/// // observation_space()/action_space() are the legacy usize accessors,
+/// // so use the Environment trait methods)
 /// let env = MockEnv::new_with_dims(100, 50, 20);
-/// let state_dim = env.observation_space().dim();
-/// let action_dim = env.action_space().n;
+/// let state_dim = Environment::observation_space(&env).dim();
+/// let action_dim = Environment::action_space(&env).n;
 ///
 /// // Create default config with dynamic dimensions
 /// let config = ErisDefaults::storage_tier_model(state_dim, action_dim);
@@ -1029,19 +895,6 @@ impl ErisDefaults {
             .build()
             .expect("Deep combined config should be valid")
     }
-}
-
-/// Configuration validation error.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum ConfigError {
-    #[error("Invalid dimensions: {0}")]
-    InvalidDimensions(String),
-
-    #[error("Layer configuration error: {0}")]
-    LayerError(String),
-
-    #[error("Missing required field: {0}")]
-    MissingField(String),
 }
 
 #[cfg(test)]

@@ -1,23 +1,14 @@
 //! Manual DQN Training Implementation (Legacy)
 //!
 //! **[STAGE:WARN] DEPRECATION NOTICE:**
-//! The `train_step()` method in this module is deprecated. Use the Burn `TrainStep`
-//! implementation in `burn_trainer.rs` with Burn's training pipeline instead.
+//! The `train_step()` method in this module is deprecated. Use the
+//! coordinator-regime policies (burnme-rly) for production training.
 //!
-//! **Current status:**
-//! - Manual `train_step()` remains for backward compatibility
-//! - Burn `TrainStep` implementation exists in `burn_trainer.rs`
-//! - See migration guide below
-//!
-//! **Migration Guide:**
-//! ```rust,ignore
-//! // OLD (deprecated):
-//! let loss = agent.train_step(batch);
-//!
-//! // NEW (recommended):
-//! // Use Burn's LearnerBuilder with TrainStep trait:
-//! // See src/training/burn_trainer.rs for complete implementation
-//! ```
+//! NOTE (review P3/R6): the former `burn_trainer.rs` Burn-`TrainStep`
+//! implementation was REMOVED — its loss was a placeholder that regressed
+//! Q toward the immediate reward (no gamma, no bootstrap, no target net),
+//! i.e. a silently-wrong learner. This module's manual `train_step()`
+//! implements the real TD update and remains the legacy path.
 //!
 //! **Why both exist:**
 //! - Manual version: Complete DQN with target network, replay buffer
@@ -36,10 +27,11 @@ use tracy_client::span;
 
 use crate::config::CombinedBanditDQNConfig;
 use crate::models::CombinedModel;
-use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt};
+use crate::training::checkpoint::CheckpointMetadataExt;
 use crate::training::replay_buffer::TransitionBatch;
 use crate::training::HybridRingBuffer;
 use crate::training::TensorTransitionBatch;
+use burnme_rly::checkpoint::Checkpointable as _;
 
 /// Training configuration
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -250,7 +242,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
         // Soft update target network
         self.step_count += 1;
-        if self.step_count % self.config.target_update_freq == 0 {
+        if self
+            .step_count
+            .is_multiple_of(self.config.target_update_freq)
+        {
             self.hard_update_target();
         }
 
@@ -345,7 +340,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
             // Update target network and epsilon
             self.step_count += 1;
-            if self.step_count % self.config.target_update_freq == 0 {
+            if self
+                .step_count
+                .is_multiple_of(self.config.target_update_freq)
+            {
                 self.hard_update_target();
             }
 
@@ -366,7 +364,11 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         self.accumulated_loss_count += 1;
 
         // Only sync to CPU periodically
-        if self.loss_sync_freq == 0 || self.accumulated_loss_count % self.loss_sync_freq == 0 {
+        if self.loss_sync_freq == 0
+            || self
+                .accumulated_loss_count
+                .is_multiple_of(self.loss_sync_freq)
+        {
             let avg_loss = self.accumulated_loss.clone() / self.accumulated_loss_count as f32;
             let loss_value = avg_loss.into_data().convert::<f32>().as_slice().unwrap()[0];
 
@@ -514,7 +516,9 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         // Soft update target network periodically
         self.step_count += 1;
         if self.config.target_update_freq > 0
-            && self.step_count % self.config.target_update_freq == 0
+            && self
+                .step_count
+                .is_multiple_of(self.config.target_update_freq)
         {
             self.hard_update_target();
         }
@@ -685,7 +689,9 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         // Update target network and epsilon (like regular train_step)
         self.step_count += 1;
         if self.config.target_update_freq > 0
-            && self.step_count % self.config.target_update_freq == 0
+            && self
+                .step_count
+                .is_multiple_of(self.config.target_update_freq)
         {
             self.hard_update_target();
         }
@@ -753,16 +759,18 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             .and_then(|s| s.to_str())
             .unwrap_or("model");
 
-        // Save policy network using Burn's recorder with dimension info
-        // Note: dimensions stored for checkpoint compatibility checking
-        let metadata = CheckpointMetadata::new_with_dims(
-            "combined_policy".to_string(),
+        // Save policy network using Burn's recorder with dimension info.
+        // Dimensions come from the model's own checkpoint_metadata (review
+        // WP-1.6): the pre-review code stored (0, 0, 0) with a TODO, and
+        // load_checkpoint's check_dimensions then ALWAYS failed against a
+        // real config (Some(0) != expected 15/10/20) — a checkpoint saved
+        // by this code could never be loaded by this code.
+        let metadata = self.model.checkpoint_metadata().with_training_state(
+            self.step_count,
             episode,
-            0, // state_dim - not directly accessible from model, will be added to config
-            0, // action_dim - not directly accessible from model
-            0, // feature_dim - not directly accessible from model
-        )
-        .with_training_state(self.step_count, episode, self.epsilon, avg_reward);
+            self.epsilon,
+            avg_reward,
+        );
 
         crate::training::checkpoint::save_checkpoint::<B, _>(
             &self.model,

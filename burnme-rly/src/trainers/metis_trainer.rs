@@ -159,6 +159,10 @@ impl<B: AutodiffBackend> MetisTrainer<B> {
     ) -> Result<Self, String> {
         config.validate()?;
 
+        // Materialize params before cloning the target model (burn 0.21
+        // lazy init — see MetisV2Policy::new for the full rationale).
+        let warm = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let _ = model.forward(warm);
         let target_model = model.clone();
         let buffer = GpuRingBuffer::new(config.buffer_capacity(), state_dim, &device);
 

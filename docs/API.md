@@ -42,7 +42,7 @@ impl IOBufferEnv {
         
         Ok(Self {
             tiers,
-            access_tracker: AccessTracker::new(10_000),
+            access_tracker: AccessTracker::new(1_000),  // actual window (R5 docs-truth pass)
             feature_extractor: FeatureExtractor::new(),
             current_blob: None,
             step_count: 0,
@@ -942,7 +942,7 @@ impl FeatureExtractor {
         // Blob size (average size from records)
         let size = if !sizes.is_empty() {
             let avg_size = sizes.iter().sum::<f64>() / sizes.len() as f64;
-            (avg_size.log2() / 40.0).clamp(0.0, 1.0)  // Normalize assuming max 1TB
+            (offset_size / 2_000_000.0).clamp(0.0, 1.0)  // linear /2e6 — actual formula (R5 docs-truth pass)
         } else {
             0.5
         };

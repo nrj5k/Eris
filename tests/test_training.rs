@@ -44,41 +44,12 @@ fn test_replay_buffer() {
     assert_eq!(batch.states.len(), 5);
 }
 
-#[test]
-fn test_replay_buffer_capacity() {
-    let mut buffer = ReplayBuffer::new(20);
-
-    // Add exactly capacity items
-    for i in 0..20 {
-        buffer.push(Transition {
-            state: vec![i as f32],
-            action: i % 10,
-            reward: i as f32,
-            next_state: vec![i as f32],
-            done: false,
-        });
-    }
-
-    assert_eq!(buffer.len(), 20);
-    assert!(buffer.is_full());
-
-    // Add one more, should evict oldest
-    buffer.push(Transition {
-        state: vec![20.0],
-        action: 0,
-        reward: 20.0,
-        next_state: vec![20.0],
-        done: false,
-    });
-
-    assert_eq!(buffer.len(), 20);
-    assert!(buffer.is_full());
-
-    // First item should now be index 1 (oldest evicted)
-    let sample = buffer.sample(1);
-    // This test might occasionally fail due to randomness, so we just check length
-    assert_eq!(sample.len(), 1);
-}
+/// (Review T2/P3): the pre-existing `test_replay_buffer_capacity` was
+/// deleted with the dead buffer modules — its own comment admitted the
+/// eviction-order assertion had been lost ("just check length"), and the
+/// wrap-around property it gestured at is already pinned properly by
+/// src/training/hybrid_buffer.rs's exact-value wrap tests, which test
+/// the LIVE buffer.
 
 #[test]
 fn test_replay_buffer_sample() {

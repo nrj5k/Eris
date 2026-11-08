@@ -295,3 +295,16 @@ numbers seen in old logs are step-keyed CHECKPOINT names from void sediment
 seed_catcher_NWChem-64_combined_seed42_noise0.0_frac0.25.log:939) — the
 first 32-multiple past the 50_000 checkpoint interval
 (coordinator.rs:373-380) — not run step counts.
+
+## 7. Remediation addendum (2026-11-07, review branch `review-remediation`)
+
+Training-side changes from the code review. The line pins in §§1-6
+refer to the pre-remediation HEAD; this section is dated instead.
+
+| Item | Change | Regime impact |
+|---|---|---|
+| T-A1 | DEV-3 CLOSED AS ACCEPTED DESIGN (ruling R4): the every-lockstep-step cadence at num_envs >= train_frequency stands. The runner's false "Train frequency: every 4 steps after warmup" print now states the true cadence; the progress log uses a threshold accumulator (the lcm fix the checkpoint gate already had); progress_interval=0 joins config validation. | None on collected rows — all were collected with the every-step cadence, which the paper must state. |
+| T-A2 | Target networks start as materialized clones of online for ALL policies (WP-2.1): DQN and Catcher previously ran independent random inits (DQN bootstrapped from a random target for ~the first half of training at freq=1000); MetisV2's `model.clone()` propagated burn 0.21 lazy-init, materializing the two copies independently. | §4's per-policy descriptions gain the standard init semantics; pre-remediation rows carry the R3 disclosure and re-collect in Phase C. |
+| T-A3 | Warmup pre-fill log reports the ACTUAL delta (PureRandom contributes 0 — "buffer starts empty" is now what the log says). Frozen runs skip the pre-fill branch entirely and force greedy selection structurally in the coordinator (no buffer pushes, no training, no exploration — the runner convention is now a coordinator invariant). | §3's "cosmetic log" note is resolved; the frozen-eval contract no longer depends on runner discipline. |
+| T-A4 | Checkpoint dimension metadata fixed in all producers (CombinedAgent stored (0,0,0); ContextualBandit read both Linear axes inverted; CombinedModel max()-merged; QNetwork stuffed hidden_dim into feature_dim). save->load->forward round-trip tests now pin MetisV2 and CombinedAgent; missing metadata warns instead of silently resetting epsilon/step_count. | §3's checkpoint description holds; resume runs (WP-0.1) validate dimensionally. burn 0.21 lazy param init is documented on the save path: production saves all occur post-training, so existing checkpoints and the Aneris frozen evals are unaffected. |
+| T-A5 | Exploration: UCB implements the documented Q(a) + c*sqrt(ln N / n(a)) (unvisited-first, no c-decay, no avg-reward double-count); thompson/ucb are refused on coordinator paths (ruling R2). | §4's DQN exploration remains epsilon-greedy in production; the CLI can no longer silently request an unsupported strategy. |

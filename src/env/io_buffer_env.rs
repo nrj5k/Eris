@@ -227,7 +227,12 @@ impl IOBufferEnv {
             buffer,
             trace,
             current_step: 0,
-            tracker: AccessTracker::new(1000), // Reduced from 10_000 to avoid stack overflow
+            // 1000-record window. NOTE (review P5): the historical comment
+            // said "reduced from 10_000 to avoid stack overflow" — the tracker
+            // is entirely heap/Box-allocated, so stack size was never the
+            // binding reason; 1000 is simply the chosen window. Docs are
+            // reconciled to the actual value in ARCHITECTURE/API.
+            tracker: AccessTracker::new(1000),
             current_time_ms: 0,
             current_blob: None,
             hotness_config: HotnessConfig::default(),
@@ -378,7 +383,13 @@ impl IOBufferEnv {
                     provided: tier_idx,
                     max: self.buffer.num_tiers() - 1,
                 })?;
-            let blob_ids: Vec<String> = tier.storage_keys();
+            // Same canonical order as `find_eviction_candidate`: the sweep
+            // evicts/cascades every blob below the threshold, and HashMap
+            // order decides which lower tier fills first when demotion
+            // capacity is contended — sort for same-seed reproducibility
+            // (review WP-1.2).
+            let mut blob_ids: Vec<String> = tier.storage_keys();
+            blob_ids.sort();
             blob_ids
                 .iter()
                 .filter_map(|blob_id| {
@@ -454,6 +465,24 @@ impl IOBufferEnv {
         // Slow path: evict from TARGET tier with cascading demotion
         if let Some(t) = self.evict_below_score {
             self.evict_below_in_tier(tier_idx, t)?;
+
+            // The sweep may have freed enough space on its own — retry the
+            // direct write BEFORE any legacy eviction. ENV_SEMANTICS §10
+            // defines the hook as sweeping untracked/demoted blobs "before
+            // legacy eviction"; the pre-review code entered the legacy loop
+            // unconditionally, so every hook-enabled pressured write ALSO
+            // evicted the coldest surviving blob even when the sweep alone
+            // sufficed — changing RLCM/CACHEUS cache-state evolution vs
+            // the documented intent (review WP-2.2; must land before
+            // RLCM/CACHEUS collection).
+            let ok = self
+                .buffer
+                .get_tier(tier_idx)
+                .is_some_and(|t| t.write(blob_id, size).is_ok());
+            if ok {
+                self.remove_from_other_tiers(blob_id, tier_idx);
+                return Ok(0.0);
+            }
         }
         let max_attempts = self.buffer.num_tiers() * 2;
 
@@ -467,7 +496,7 @@ impl IOBufferEnv {
                     let removed = self
                         .buffer
                         .get_tier(tier_idx)
-                        .map_or(false, |t| t.remove(&evict_id));
+                        .is_some_and(|t| t.remove(&evict_id));
 
                     if !removed {
                         break;
@@ -604,8 +633,17 @@ impl IOBufferEnv {
         let mut lowest_score = f32::INFINITY;
         let mut evict_candidate: Option<(String, f64)> = None;
 
-        // Get all blob IDs in this tier (need to clone to avoid borrow issues)
-        let blob_ids: Vec<String> = tier.storage_keys();
+        // Get all blob IDs in this tier (need to clone to avoid borrow issues).
+        // Deterministic candidate order: HashMap iteration order varies per
+        // process (RandomState), exact hotness-score ties are common
+        // ((freq+1)/(recency+1) collides easily, e.g. 2/2 == 4/4), and the
+        // strict `<` below keeps the FIRST-encountered minimum — so without
+        // a canonical order, which tied blob gets evicted is nondeterministic
+        // across same-seed runs, undermining the "CPU same-seed runs are
+        // bit-identical" disclosure and the golden-rollout fixture
+        // (review WP-1.2). Sorting by blob_id pins the tie-break.
+        let mut blob_ids: Vec<String> = tier.storage_keys();
+        blob_ids.sort();
 
         for blob_id in &blob_ids {
             // Calculate hotness score
@@ -814,10 +852,7 @@ impl IOBufferEnv {
     /// (observation, reward, done)
     pub fn step(&mut self, action: usize) -> (Vec<f64>, f64, bool) {
         // Process action
-        let reward = match self.process_action(action) {
-            Ok(r) => r,
-            Err(_) => -10000.0, // Error penalty
-        };
+        let reward = self.process_action(action).unwrap_or(-10000.0);
 
         // Advance to next blob
         let done = self.advance_trace().is_err();
@@ -963,7 +998,7 @@ mod tests {
                 use rand::rng;
                 let mut rng = rng();
                 let action: usize = rng.random_range(0..10); // Random action
-                let (obs, reward, done) = env.step(action);
+                let (_obs, reward, done) = env.step(action);
 
                 total_reward += reward;
                 steps += 1;
@@ -1740,6 +1775,58 @@ mod tests {
         );
     }
 
+    /// Review WP-2.2: when the proactive sweep alone frees enough space,
+    /// the pressured write must land in the TARGET TIER and legacy
+    /// eviction must NOT fire. The pre-review code skipped this retry and
+    /// entered the legacy loop unconditionally; when the sweep had emptied
+    /// the tier the loop found no candidate and the blob silently fell to
+    /// the tape fallback — still reward 0.0, which is why the existing
+    /// sweep test (which asserts only reward and swept-ness) never caught
+    /// it. The discriminator is WHERE the blob lands.
+    #[test]
+    fn test_evict_below_score_sweep_sufficient_lands_in_target_tier() {
+        let blob_size = 1_300_000.0;
+        let untracked = vec!["untracked_0", "untracked_1", "untracked_2"];
+
+        let mut env = match create_test_env() {
+            Some(env) => env,
+            None => {
+                eprintln!("Skipping: test fixture files not available");
+                return;
+            }
+        };
+        env.reset();
+        {
+            let tier0 = env.buffer.get_tier(0).unwrap();
+            for id in &untracked {
+                assert!(tier0.write(id, blob_size).is_ok());
+            }
+        }
+        assert_eq!(env.buffer.get_tier_ref(0).unwrap().item_count(), 3);
+
+        env.set_evict_below_score(Some(0.5));
+        env.current_blob = Some(BlobData {
+            offset_id: "pressure_blob".to_string(),
+            offset_size: blob_size,
+            io_op: "write".into(),
+            ..Default::default()
+        });
+        let action = crate::models::encode_action(0, 1);
+        let (_obs, reward, _done) = env.step(action);
+        assert_eq!(reward, 0.0, "pressured write with sweep should succeed");
+
+        let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
+        assert!(
+            tier0_ref.contains("pressure_blob"),
+            "the sweep freed enough space — the write must land in the target              tier, not the tape fallback"
+        );
+        assert_eq!(
+            tier0_ref.item_count(),
+            1,
+            "only the pressured blob remains: sweep removed the untracked              blobs and legacy eviction must not have fired"
+        );
+    }
+
     #[test]
     fn test_evict_below_score_sweeps_untracked() {
         let blob_size = 1_300_000.0;
@@ -1757,7 +1844,7 @@ mod tests {
         {
             let tier0 = env.buffer.get_tier(0).unwrap();
             for id in &untracked {
-                assert!(tier0.write(*id, blob_size).is_ok());
+                assert!(tier0.write(id, blob_size).is_ok());
             }
         }
         assert_eq!(env.buffer.get_tier_ref(0).unwrap().item_count(), 3);
@@ -1776,7 +1863,7 @@ mod tests {
         let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
         for id in &untracked {
             assert!(
-                !tier0_ref.contains(*id),
+                !tier0_ref.contains(id),
                 "untracked blob {} should be swept from tier 0",
                 id
             );
@@ -1788,7 +1875,7 @@ mod tests {
         {
             let tier0 = env2.buffer.get_tier(0).unwrap();
             for id in &untracked {
-                assert!(tier0.write(*id, blob_size).is_ok());
+                assert!(tier0.write(id, blob_size).is_ok());
             }
         }
         env2.current_blob = Some(BlobData {
@@ -1803,7 +1890,7 @@ mod tests {
 
         let survivors = untracked
             .iter()
-            .filter(|id| env2.buffer.get_tier_ref(0).unwrap().contains(**id))
+            .filter(|id| env2.buffer.get_tier_ref(0).unwrap().contains(id))
             .count();
         assert!(
             survivors >= 2,
@@ -1835,7 +1922,7 @@ mod tests {
         {
             let tier0 = env.buffer.get_tier(0).unwrap();
             for id in &untracked {
-                assert!(tier0.write(*id, blob_size).is_ok());
+                assert!(tier0.write(id, blob_size).is_ok());
             }
         }
         env.current_blob = Some(BlobData {
@@ -1854,7 +1941,7 @@ mod tests {
         let tier0_ref = env.buffer.get_tier_ref(0).unwrap();
         for id in &untracked {
             assert!(
-                !tier0_ref.contains(*id),
+                !tier0_ref.contains(id),
                 "untracked blob {} should be swept after reset",
                 id
             );

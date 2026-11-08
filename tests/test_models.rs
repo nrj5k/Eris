@@ -2,8 +2,7 @@ use burn::backend::NdArray;
 use burn::tensor::Tensor;
 
 use eris::models::{
-    decode_action, encode_action, CombinedModel, CombinedModelConfig, ContextualBandit,
-    ContextualBanditConfig, QNetwork, QNetworkConfig,
+    decode_action, encode_action, CombinedModelConfig, ContextualBanditConfig, QNetworkConfig,
 };
 use eris::tier::Tier;
 use eris::TierConfig; // Old TierConfig from config_old
@@ -68,7 +67,7 @@ fn test_contextual_bandit_forward() {
         .expect("Failed to convert importance to vec");
     let importance_val = importance_vec[0];
     assert!(
-        importance_val >= 0.0 && importance_val <= 1.0,
+        (0.0..=1.0).contains(&importance_val),
         "Importance {} should be in [0, 1]",
         importance_val
     );

@@ -102,7 +102,7 @@ impl TraceReader {
             row_num += 1;
 
             // Progress reporting for large files
-            if row_num % 10000 == 0 {
+            if row_num.is_multiple_of(10000) {
                 print!("\r  Loaded {} rows...", records.len());
             }
         }
@@ -314,18 +314,14 @@ mod tests {
         for i in 0..100 {
             writeln!(
                 file,
-                "blob_{},{},{},{},{},{},{},{},{},{},{}",
+                "blob_{},{},{},{},{},{},false,true,{},inf,read",
                 i,
                 i as f32,
                 i,
                 i as f64,
                 1024.0 + i as f64,
                 2048.0 + i as f64,
-                false,
-                true,
-                0.0,
-                "inf",
-                "read"
+                0.0
             )
             .unwrap();
         }
@@ -380,18 +376,14 @@ mod tests {
         for i in 0..50 {
             writeln!(
                 file,
-                "blob_{},{},{},{},{},{},{},{},{},{},{}",
+                "blob_{},{},{},{},{},{},false,true,{},inf,read",
                 i,
                 i as f32,
                 i,
                 i as f64,
                 1024.0 + i as f64,
                 2048.0 + i as f64,
-                false,
-                true,
-                0.0,
-                "inf",
-                "read"
+                0.0
             )
             .unwrap();
         }

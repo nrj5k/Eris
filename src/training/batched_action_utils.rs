@@ -97,8 +97,12 @@ pub fn epsilon_greedy_select<B: AutodiffBackend>(
     // Create explore mask: random_vals < epsilon (Bool tensor)
     let explore_mask = random_vals.lower_elem(epsilon as f64);
 
-    // Select: where explore_mask == false (exploit), use greedy; where true (explore), use random
-    // mask_where(condition, replacement): where condition == false, use replacement
+    // Select: where explore_mask == true (explore), use the random action;
+    // where false (exploit), keep the greedy one. Burn's mask_where keeps
+    // THIS tensor where the mask is TRUE and takes `replacement` where it is
+    // FALSE — so greedy is the receiver and random is the replacement.
+    // (Review P5: the pre-existing comment inverted these semantics; the
+    // code was always correct.)
     let selected = greedy_actions.mask_where(explore_mask, random_actions);
 
     // Convert to Vec<usize>

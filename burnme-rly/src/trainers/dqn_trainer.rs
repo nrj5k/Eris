@@ -181,6 +181,10 @@ impl<B: AutodiffBackend, M: QNetwork<B> + Clone> DQNTrainer<B, M> {
     ) -> Result<Self, String> {
         config.validate()?;
 
+        // Materialize params before cloning the target network (burn 0.21
+        // lazy init — see MetisV2Policy::new for the full rationale).
+        let warm = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let _ = q_network.forward_q(warm);
         let target_network = q_network.clone();
         let buffer = GpuRingBuffer::new(config.base.buffer_capacity, state_dim, &device);
 

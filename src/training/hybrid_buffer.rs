@@ -504,7 +504,6 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
 mod tests {
     use super::*;
     use burn::backend::{Autodiff, NdArray};
-    use burn::prelude::Backend;
 
     type TestBackend = Autodiff<NdArray>;
 

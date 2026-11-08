@@ -27,15 +27,17 @@ use crate::training::replay_buffer::Transition;
 /// // Create with custom dimensions
 /// let mut env = MockEnv::new_with_dims(100, 50, 20);
 ///
-/// // Get dimensions dynamically
-/// let obs_dim = env.observation_space().dim();  // 50
-/// let action_dim = env.action_space().n;       // 20
+/// // Dimensions via the inherent accessors (the legacy API)
+/// let obs_dim = env.observation_dim();   // 50
+/// let action_dim = env.num_actions();    // 20
 ///
-/// // Use Environment trait
-/// let obs = env.reset();
+/// // The Environment trait API. MockEnv also has legacy inherent
+/// // reset/step/observation_space/action_space methods, so the trait
+/// // methods must be called trait-qualified:
+/// let obs = eris::env::Environment::reset(&mut env);
 /// assert_eq!(obs.len(), obs_dim);
 ///
-/// let result = env.step(0);
+/// let result = eris::env::Environment::step(&mut env, 0);
 /// println!("Reward: {}", result.reward);
 /// ```
 ///
@@ -109,14 +111,15 @@ impl MockEnv {
     /// let mut env = MockEnv::new_with_dims(100, 50, 20);
     ///
     /// // Get dimensions
-    /// let obs_dim = env.observation_space().dim();  // 50
-    /// let action_dim = env.action_space().n;        // 20
+    /// let obs_dim = env.observation_dim();   // 50
+    /// let action_dim = env.num_actions();    // 20
     ///
-    /// // Reset and step
-    /// let obs = env.reset();
+    /// // Reset and step (trait methods, called trait-qualified because
+    /// // the legacy inherent methods shadow them on MockEnv)
+    /// let obs = eris::env::Environment::reset(&mut env);
     /// assert_eq!(obs.len(), 50);
     ///
-    /// let result = env.step(0);
+    /// let result = eris::env::Environment::step(&mut env, 0);
     /// println!("Reward: {}", result.reward);
     /// ```
     pub fn new_with_dims(max_steps: usize, obs_dim: usize, num_actions: usize) -> Self {
@@ -307,7 +310,7 @@ impl Environment for MockEnv {
     /// let mut env = MockEnv::new_with_dims(10, 50, 20);
     /// let _ = env.reset();
     ///
-    /// let result: StepResult = env.step(0);
+    /// let result: StepResult = Environment::step(&mut env, 0);
     /// println!("Observation: {:?}", result.observation);
     /// println!("Reward: {}", result.reward);
     /// println!("Info: {:?}", result.info.metrics);
@@ -352,7 +355,7 @@ impl Environment for MockEnv {
     /// use eris::training::MockEnv;
     ///
     /// let env = MockEnv::new_with_dims(10, 50, 20);
-    /// let obs_space = env.observation_space();
+    /// let obs_space = Environment::observation_space(&env);
     /// assert_eq!(obs_space.dim(), 50);
     /// ```
     fn observation_space(&self) -> BoxSpace {
@@ -373,7 +376,7 @@ impl Environment for MockEnv {
     /// use eris::training::MockEnv;
     ///
     /// let env = MockEnv::new_with_dims(10, 50, 20);
-    /// let action_space = env.action_space();
+    /// let action_space = Environment::action_space(&env);
     /// assert_eq!(action_space.n, 20);
     /// ```
     fn action_space(&self) -> DiscreteSpace {

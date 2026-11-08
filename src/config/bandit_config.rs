@@ -109,7 +109,7 @@ impl BanditConfig {
         // The old config expects: state_dim, hidden_dim, feature_dim
         // Our new config allows arbitrary hidden layers, but old only supports
         // a single hidden_dim that creates a 2-layer network
-        let hidden_dim = self.hidden_layers.get(0).copied().unwrap_or(64);
+        let hidden_dim = self.hidden_layers.first().copied().unwrap_or(64);
 
         let old_config = crate::models::ContextualBanditConfig::new(
             self.input_dim,
@@ -209,8 +209,7 @@ impl BanditConfigBuilder {
         if hidden_layers.is_empty() {
             return Err(crate::error::EnvError::ConfigError {
                 message: "hidden_layers must have at least one layer".to_string(),
-            }
-            .into());
+            });
         }
 
         let feature_dim = self

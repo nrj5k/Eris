@@ -41,25 +41,35 @@ impl Tier {
 
     /// Write a blob to this tier
     ///
+    /// Re-writing an existing blob replaces its size contribution. The
+    /// capacity check runs BEFORE any mutation: the pre-review code
+    /// subtracted the old size first and returned early on failure,
+    /// permanently corrupting the `current_size == sum(storage.values())`
+    /// invariant (the tier gained `old_size` bytes of phantom capacity and
+    /// could overfill thereafter; review C2 — reachable via size-varying
+    /// blobs, e.g. dftracer traces whose offset_size is the per-op count).
+    ///
     /// # Errors
     /// Returns `EnvError::CapacityExceeded` if the blob would exceed tier capacity
     pub fn write(&mut self, blob_id: &str, size: f64) -> Result<()> {
-        // Remove old size if blob already exists
-        if let Some(old_size) = self.storage.get(blob_id) {
-            self.current_size -= *old_size;
-        }
+        let old_size = self.storage.get(blob_id).copied();
 
-        if self.current_size + size > self.config.capacity {
+        // Post-rewrite size, computed without touching any state yet.
+        let effective_size = self.current_size - old_size.unwrap_or(0.0) + size;
+
+        if effective_size > self.config.capacity {
             return Err(EnvError::CapacityExceeded {
                 tier_id: self.config.tier_id,
                 requested: size,
-                available: self.available_capacity(),
+                // Capacity available if the existing copy were removed
+                // (matches the pre-review error semantics).
+                available: self.config.capacity - (self.current_size - old_size.unwrap_or(0.0)),
             });
         }
 
         self.storage.insert(blob_id.to_string(), size);
         self.write_count.set(self.write_count.get() + 1);
-        self.current_size += size;
+        self.current_size = effective_size;
         Ok(())
     }
 
@@ -234,6 +244,50 @@ mod tests {
         assert!(tier.write("blob2", 600.0).is_err());
         assert_eq!(tier.current_size(), 500.0);
         assert_eq!(tier.blob_count(), 1);
+    }
+
+    /// Invariant: current_size == sum(storage.values()) after every
+    /// operation, including FAILED rewrites of existing blobs (review C2 —
+    /// the pre-review code corrupted this on the early-return path).
+    fn assert_size_invariant(tier: &Tier) {
+        let storage_sum: f64 = tier.storage.values().sum();
+        assert!(
+            (tier.current_size() - storage_sum).abs() < 1e-9,
+            "size invariant broken: current_size={} but storage sums to {}",
+            tier.current_size(),
+            storage_sum
+        );
+    }
+
+    #[test]
+    fn test_write_failed_rewrite_preserves_invariant() {
+        let mut tier = Tier::new(test_config());
+
+        // blob1 grows beyond what fits next to blob2 — a FAILED rewrite.
+        tier.write("blob1", 400.0).unwrap();
+        tier.write("blob2", 500.0).unwrap();
+        assert_size_invariant(&tier);
+
+        let err = tier.write("blob1", 800.0).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::error::EnvError::CapacityExceeded { .. }
+        ));
+        // The failure must not have silently "freed" blob1's old 400 bytes:
+        // pre-review, current_size was 500 here (900 - 400) while storage
+        // still held 400 + 500, granting 400 bytes of phantom capacity.
+        assert_eq!(tier.current_size(), 900.0);
+        assert_size_invariant(&tier);
+
+        // A successful rewrite still replaces the size contribution.
+        tier.write("blob1", 300.0).unwrap();
+        assert_eq!(tier.current_size(), 800.0);
+        assert_size_invariant(&tier);
+
+        // And the tier still rejects writes beyond the REAL capacity.
+        assert!(tier.write("blob3", 300.0).is_err());
+        tier.write("blob3", 200.0).unwrap();
+        assert_size_invariant(&tier);
     }
 
     #[test]

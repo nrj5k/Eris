@@ -117,10 +117,14 @@ run_train() {
     
     log "Running: $label | policy=$policy | trace=$trace_name | seed=$seed | noise=$noise | frac=$CACHE_FRACTION"
     
+    # NOTE (review WP-4.1): the binary writes its JSON into
+    # results/experiments/$label/ itself; $output_dir is kept for
+    # script-level compatibility.
     mkdir -p "$output_dir"
     
     cargo run --release --bin train_model --features $FEATURES -- \
         --model "$policy" --config config/tiers.toml \
+        --label "$label" \
         --episodes $EPISODES \
         --max-steps $MAX_STEPS \
         --batch-size $BATCH_SIZE \

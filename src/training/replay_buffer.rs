@@ -1,7 +1,12 @@
 use std::collections::VecDeque;
 
 /// Transition for experience replay
-#[deprecated(since = "0.2.0", note = "Use burnme-rly buffers instead")]
+// NOT deprecated (review P3): the replay-buffer types are the LIVE data
+// types of the legacy CombinedAgent path (--model metis) and of mock_env's
+// test helpers; burnme-rly's buffers are the production-path replacement,
+// not a drop-in for this path. The earlier #[deprecated] attributes
+// generated ~130 warnings inside live code, making the deprecation
+// noise rather than signal.
 #[derive(Debug, Clone)]
 pub struct Transition {
     pub state: Vec<f32>, // [32] - warp-aligned (5 tier sizes + 10 features + 17 padding)
@@ -12,7 +17,12 @@ pub struct Transition {
 }
 
 /// Experience replay buffer for DQN training
-#[deprecated(since = "0.2.0", note = "Use burnme-rly buffers instead")]
+// NOT deprecated (review P3): the replay-buffer types are the LIVE data
+// types of the legacy CombinedAgent path (--model metis) and of mock_env's
+// test helpers; burnme-rly's buffers are the production-path replacement,
+// not a drop-in for this path. The earlier #[deprecated] attributes
+// generated ~130 warnings inside live code, making the deprecation
+// noise rather than signal.
 pub struct ReplayBuffer {
     buffer: VecDeque<Transition>,
     capacity: usize,
@@ -44,11 +54,7 @@ impl ReplayBuffer {
         let items: Vec<&Transition> = self.buffer.iter().collect();
 
         let mut rng = rng();
-        items
-            .sample(&mut rng, batch_size)
-            .into_iter()
-            .map(|&t| t)
-            .collect()
+        items.sample(&mut rng, batch_size).copied().collect()
     }
 
     /// Sample batch with conversion to tensors (for burn)
@@ -92,7 +98,12 @@ impl ReplayBuffer {
 }
 
 /// Batch of transitions for training
-#[deprecated(since = "0.2.0", note = "Use burnme-rly buffers instead")]
+// NOT deprecated (review P3): the replay-buffer types are the LIVE data
+// types of the legacy CombinedAgent path (--model metis) and of mock_env's
+// test helpers; burnme-rly's buffers are the production-path replacement,
+// not a drop-in for this path. The earlier #[deprecated] attributes
+// generated ~130 warnings inside live code, making the deprecation
+// noise rather than signal.
 #[derive(Debug, Clone)]
 pub struct TransitionBatch {
     pub states: Vec<Vec<f32>>,

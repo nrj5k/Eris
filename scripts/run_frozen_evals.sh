@@ -158,6 +158,20 @@ fi
 
 # ============================ FROZEN EVALS ==================================
 log "======================================== FROZEN EVALUATION"
+
+# Era isolation (review WP-4.2a): the extraction step below globs every
+# results/experiments/metis-v2_*_frozen.json ever written. Without this
+# archive sweep, a re-run with --skip-pretrain after changing WORKLOADS or
+# SEEDS would silently merge stale per-seed rows into the summary CSV —
+# the same era-mixing class the logs-side pipeline guards against.
+if compgen -G "results/experiments/metis-v2_*_frozen.json" > /dev/null; then
+  run_id=$(date +%Y%m%d_%H%M%S)
+  archive_dir="results/experiments/frozen_archive/pre-${run_id}"
+  mkdir -p "$archive_dir"
+  mv results/experiments/metis-v2_*_frozen.json "$archive_dir"/
+  log "Archived previous frozen JSONs to $archive_dir (extraction only sweeps this run's files)"
+fi
+
 for entry in "${WORKLOADS_OK[@]}"; do
   name="${entry%%|*}"; file="${entry#*|}"
   for seed in "${SEEDS[@]}"; do
@@ -225,7 +239,14 @@ log "[OK] extraction complete"
 # ============================ ARCHIVE =======================================
 log "======================================== ARCHIVE"
 tar_name="aneris_frozen_evals_$(date +%Y%m%d_%H%M%S).tar.gz"
-tar czf "$tar_name" "$LOG_DIR" results_frozen results/experiments/metis-v2_*_frozen.json "$OUT_CSV" 2>/dev/null || true
+# Tar failure is FATAL (review WP-4.2b): the previous form swallowed tar
+# errors (2>/dev/null || true), printed "Archive: ..." regardless, and the
+# console then instructed to send an archive that may not exist.
+if ! tar czf "$tar_name" "$LOG_DIR" results_frozen results/experiments/metis-v2_*_frozen.json "$OUT_CSV"; then
+  log "!!! FATAL: archive creation failed for $tar_name"
+  exit 1
+fi
+[[ -s "$tar_name" ]] || { log "!!! FATAL: archive $tar_name is empty or missing"; exit 1; }
 log "Archive: $tar_name"
 log "Send: the tar + $OUT_CSV + this console output."
 log "======================================== DONE"

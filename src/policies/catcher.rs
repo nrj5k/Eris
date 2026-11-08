@@ -282,18 +282,18 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         // Save online networks
         self.actor
             .clone()
-            .save_file(&checkpoint_dir.join("actor.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("actor.mpk"), &recorder)?;
         self.critic
             .clone()
-            .save_file(&checkpoint_dir.join("critic.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("critic.mpk"), &recorder)?;
 
         // Save target networks
         self.target_actor
             .clone()
-            .save_file(&checkpoint_dir.join("target_actor.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("target_actor.mpk"), &recorder)?;
         self.target_critic
             .clone()
-            .save_file(&checkpoint_dir.join("target_critic.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("target_critic.mpk"), &recorder)?;
 
         // Save metadata with hyperparameters and scalar training state.
         // Optimizer internal state is NOT serialized; on load the persistent
@@ -322,24 +322,24 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
 
         // Load online networks
         self.actor = self.actor.clone().load_file(
-            &checkpoint_dir.join("actor.mpk"),
+            checkpoint_dir.join("actor.mpk"),
             &recorder,
             &self.device,
         )?;
         self.critic = self.critic.clone().load_file(
-            &checkpoint_dir.join("critic.mpk"),
+            checkpoint_dir.join("critic.mpk"),
             &recorder,
             &self.device,
         )?;
 
         // Load target networks
         self.target_actor = self.target_actor.clone().load_file(
-            &checkpoint_dir.join("target_actor.mpk"),
+            checkpoint_dir.join("target_actor.mpk"),
             &recorder,
             &self.device,
         )?;
         self.target_critic = self.target_critic.clone().load_file(
-            &checkpoint_dir.join("target_critic.mpk"),
+            checkpoint_dir.join("target_critic.mpk"),
             &recorder,
             &self.device,
         )?;
@@ -371,10 +371,19 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let actor_config = ActorConfig::new().with_state_dim(state_dim);
         let critic_config = CriticConfig::new().with_state_dim(state_dim);
 
+        // DDPG init (Lillicrap et al., Alg. 1): targets start as clones of
+        // the online networks — NOT independent random inits (review
+        // WP-2.1/R3). Burn 0.21 initializes params lazily, so the networks
+        // are materialized with zeros-input forwards BEFORE cloning — a
+        // clone of un-materialized params would materialize independently
+        // and silently reintroduce target != online.
         let actor = actor_config.init(&device);
         let critic = critic_config.init(&device);
-        let target_actor = actor_config.init(&device);
-        let target_critic = critic_config.init(&device);
+        let warm_state = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let warm_action = actor.forward(warm_state.clone());
+        let _ = critic.forward(warm_state, warm_action);
+        let target_actor = actor.clone();
+        let target_critic = critic.clone();
 
         // Catcher-specific defaults: batch sizes for training
         let batch_size = 64;
@@ -421,10 +430,19 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let actor_config = ActorConfig::new().with_state_dim(state_dim);
         let critic_config = CriticConfig::new().with_state_dim(state_dim);
 
+        // DDPG init (Lillicrap et al., Alg. 1): targets start as clones of
+        // the online networks — NOT independent random inits (review
+        // WP-2.1/R3). Burn 0.21 initializes params lazily, so the networks
+        // are materialized with zeros-input forwards BEFORE cloning — a
+        // clone of un-materialized params would materialize independently
+        // and silently reintroduce target != online.
         let actor = actor_config.init(&device);
         let critic = critic_config.init(&device);
-        let target_actor = actor_config.init(&device);
-        let target_critic = critic_config.init(&device);
+        let warm_state = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let warm_action = actor.forward(warm_state.clone());
+        let _ = critic.forward(warm_state, warm_action);
+        let target_actor = actor.clone();
+        let target_critic = critic.clone();
 
         // Persistent Adam optimizers with canonical DDPG betas (Lillicrap 2016)
         let actor_optimizer = AdamConfig::new().with_beta_1(0.9).with_beta_2(0.999).init();
@@ -1164,7 +1182,7 @@ impl<B: AutodiffBackend> Checkpointable<B> for CatcherPolicy<B> {
 // BatchedActionSelector Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for CatcherPolicy<B> {
+impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for CatcherPolicy<B> {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
@@ -1404,8 +1422,8 @@ fn batch_to_tensors<B: Backend>(batch: &[Transition], device: &B::Device) -> Ten
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::training::BatchedActionSelector;
     use burn::backend::{Autodiff, NdArray};
+    use burnme_rly::traits::BatchedActionSelector;
 
     // Test backend with autodiff for policy tests
     type TestBackend = Autodiff<NdArray>;
@@ -1428,7 +1446,7 @@ mod tests {
             .convert::<f32>()
             .as_slice::<f32>()
             .unwrap()[0];
-        assert!(val >= -1.0 && val <= 1.0, "Action {} not in [-1, 1]", val);
+        assert!((-1.0..=1.0).contains(&val), "Action {} not in [-1, 1]", val);
     }
 
     #[test]
@@ -1576,13 +1594,36 @@ mod tests {
             .as_slice::<f32>()
             .unwrap()[0];
 
-        // Sanity: online and target are independently initialized, so they differ.
+        // Sanity (review WP-2.1/R3): targets are initialized as CLONES of
+        // the online networks (standard DDPG), so they must start equal.
+        // The pre-review version of this assertion encoded the bug it was
+        // supposed to catch ("should start with different weights").
         assert!(
-            (target_before - online_before).abs() > f32::EPSILON,
-            "target and online should start with different weights"
+            (target_before - online_before).abs() <= f32::EPSILON,
+            "target and online must start identical (target := online at init)"
         );
 
-        // Perform one Polyak soft update.
+        // Simulate one gradient step on the online actor: bump a weight.
+        let old_w = policy.actor.layer_1.weight.val();
+        let id = policy.actor.layer_1.weight.id;
+        policy.actor.layer_1.weight = burn::module::Param::initialized(id, old_w + 1.0);
+        let online_after: f32 = policy
+            .actor
+            .layer_1
+            .weight
+            .val()
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .as_slice::<f32>()
+            .unwrap()[0];
+        assert!(
+            (online_after - online_before - 1.0).abs() < 1e-5,
+            "online weight must have moved by the simulated step"
+        );
+
+        // Perform one Polyak soft update: target' = tau*online + (1-tau)*target.
+        let tau = policy.tau;
         policy.soft_update_targets();
 
         let target_after: f32 = policy
@@ -1596,21 +1637,20 @@ mod tests {
             .as_slice::<f32>()
             .unwrap()[0];
 
-        // The target should move toward the online weight, but not all the way.
-        let diff_before = (target_before - online_before).abs();
-        let diff_after = (target_after - online_before).abs();
-
+        // Exact Polyak arithmetic: from equal starts the target must move
+        // by exactly tau * delta toward the new online weight.
+        let moved = (target_after - target_before).abs();
         assert!(
-            diff_after < diff_before,
-            "target weight should move toward online weight after soft update"
+            (moved - tau).abs() < 1e-5,
+            "target must move by exactly tau*delta: moved={moved}, tau={tau}"
         );
         assert!(
-            (target_after - target_before).abs() > f32::EPSILON,
-            "target weight should change after soft update"
+            (target_after - online_after).abs() < (target_before - online_after).abs(),
+            "target must move toward the online weight"
         );
         assert!(
-            (target_after - online_before).abs() > f32::EPSILON,
-            "target weight should not equal online weight after one soft update"
+            (target_after - online_after).abs() > f32::EPSILON,
+            "one soft update must not close the gap entirely"
         );
     }
 
@@ -1619,7 +1659,7 @@ mod tests {
         use burn::backend::ndarray::NdArrayDevice;
 
         let device: NdArrayDevice = Default::default();
-        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 32);
+        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 32);
 
         // Take one training step so step_count and weights differ from a fresh init.
         let states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
@@ -1678,7 +1718,7 @@ mod tests {
     #[test]
     fn test_batched_select_sigma_zero_deterministic() {
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
         let action_dim = 10usize;
 
@@ -1715,7 +1755,7 @@ mod tests {
         use std::collections::HashSet;
 
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
         let action_dim = 10usize;
 
@@ -1746,7 +1786,7 @@ mod tests {
     #[test]
     fn test_batched_select_bounds() {
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 64];
         let action_dim = 10usize;
 
@@ -1778,7 +1818,7 @@ mod tests {
         use burnme_rly::buffer::Transition;
 
         let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device.clone(), 128);
+        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
 
         // Build a small batch of padded/zero transitions with state_dim 128.
         let transitions: Vec<Transition> = (0..4)

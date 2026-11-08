@@ -1,7 +1,7 @@
+use crate::env::NUM_CACHE_TIERS;
 use crate::error::{EnvError, Result};
 use serde::Deserialize;
 use std::path::Path;
-use crate::env::NUM_CACHE_TIERS;
 
 /// Configuration for a storage tier
 #[derive(Debug, Clone, Deserialize)]

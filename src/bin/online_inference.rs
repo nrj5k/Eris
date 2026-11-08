@@ -346,11 +346,11 @@ fn run_online_inference(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         args.checkpoint.to_str().unwrap(),
         training_config.clone(),
         model_config.clone(),
-        device.clone(),
+        device,
     )
     .unwrap_or_else(|_| {
         println!("[WARN] Failed to load checkpoint, using untrained agent");
-        CombinedAgent::new(training_config, model_config, device.clone())
+        CombinedAgent::new(training_config, model_config, device)
     });
 
     // Initialize replay buffer with sliding window

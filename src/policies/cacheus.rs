@@ -147,7 +147,7 @@ impl CachePolicy for CacheusPolicy {
                 self.attribution.insert(id.clone(), self.last_expert.get());
             }
             self.write_steps += 1;
-            if self.write_steps % HILL_EVERY == 0 {
+            if self.write_steps.is_multiple_of(HILL_EVERY) {
                 // Hill-climb toward the currently-winning expert.
                 if self.ema_recency > self.ema_frequency {
                     self.partition_w += HILL_DELTA;
@@ -293,7 +293,7 @@ mod tests {
         let action = policy.select_action(&State::Raw(obs.clone()));
         if let Action::Discrete(a) = action {
             assert!(a % 2 == 1, "expected odd write action, got {}", a);
-            assert!(a >= 1 && a <= 9, "action {} out of range", a);
+            assert!((1..=9).contains(&a), "action {} out of range", a);
         } else {
             panic!("expected Discrete action");
         }

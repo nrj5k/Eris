@@ -153,10 +153,7 @@ fn main() {
 
         let q_network = SimpleQNetwork::<TestBackend>::new(state_dim, action_dim, device);
         let mut trainer = DQNTrainer::<TestBackend, SimpleQNetwork<TestBackend>>::new(
-            q_network,
-            state_dim,
-            config,
-            device.clone(),
+            q_network, state_dim, config, *device,
         )
         .expect("Failed to create DQN trainer");
 
@@ -196,9 +193,8 @@ fn main() {
             .with_batch_size(batch_size)
             .with_buffer_capacity(10000);
 
-        let mut trainer =
-            PpoTrainer::<TestBackend>::new(state_dim, action_dim, config, device.clone())
-                .expect("Failed to create PPO trainer");
+        let mut trainer = PpoTrainer::<TestBackend>::new(state_dim, action_dim, config, *device)
+            .expect("Failed to create PPO trainer");
 
         // Fill buffer (PPO uses CpuRingBuffer)
         for t in &transitions {
@@ -228,9 +224,8 @@ fn main() {
         );
         let model = CombinedModel::<TestBackend>::new(model_config, device);
 
-        let mut trainer =
-            MetisTrainer::<TestBackend>::new(model, state_dim, config, device.clone())
-                .expect("Failed to create Metis trainer");
+        let mut trainer = MetisTrainer::<TestBackend>::new(model, state_dim, config, *device)
+            .expect("Failed to create Metis trainer");
 
         // Fill buffer - convert transitions to GPU tensors
         use burn::tensor::Tensor;

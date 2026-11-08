@@ -6,7 +6,7 @@
 //!
 //! ## Architecture
 //!
-//! Unlike [`MetisPolicy`](super::metis_policy::MetisPolicy) which combines bandit
+//! Unlike [`MetisPolicy`](the legacy Metis policy (removed in review P3)) which combines bandit
 //! feature extraction with DQN, this policy:
 //! - Takes raw state features as input
 //! - Passes them through a Q-network with dueling architecture
@@ -327,9 +327,23 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
     pub fn new(config: DQNExplorerConfig, device: B::Device) -> Self {
         log_backend_info::<B>("DQNPolicy::new", &device);
 
-        // Initialize Q-network
+        // Initialize Q-network. The target network starts as a CLONE of the
+        // online network (standard DQN init; Lillicrap/Mnih both define
+        // target := online at t=0). The pre-review code ran two independent
+        // random inits, so with target_update_freq=1000 the first ~half of
+        // a production run bootstrapped from an unrelated random target
+        // (review WP-2.1/R3).
         let q_network = config.dqn_config.init(&device);
-        let target_network = config.dqn_config.init(&device);
+
+        // Materialize params BEFORE cloning. Burn 0.21 initializes params
+        // lazily; cloning an un-materialized module propagates the lazy
+        // initializer and both copies materialize INDEPENDENTLY (drawing
+        // separate random values) — a plain clone right after init leaves
+        // target != online. A zeros-input forward forces materialization
+        // without consuming RNG.
+        let warm = Tensor::<B, 2>::zeros([1, config.dqn_config.input_dim], &device);
+        let _ = q_network.forward(warm);
+        let target_network = q_network.clone();
 
         // GPU DIAGNOSTIC: Benchmark network initialization with a forward pass
         {
@@ -615,7 +629,7 @@ impl<B: AutodiffBackend> CachePolicy for DQNPolicy<B> {
         self.gpu_buffer.push(
             state,
             action_idx,
-            transition.reward as f32,
+            transition.reward,
             next_state,
             transition.done,
         );
@@ -668,7 +682,10 @@ impl<B: AutodiffBackend> ReplayPolicy for DQNPolicy<B> {
 
         // Update target network periodically
         self.step_count += 1;
-        if self.step_count % self.config.target_update_freq == 0 {
+        if self
+            .step_count
+            .is_multiple_of(self.config.target_update_freq)
+        {
             self.update_target_network();
         }
 
@@ -782,7 +799,7 @@ impl<B: AutodiffBackend> crate::training::GpuTrainable<B> for DQNPolicy<B> {
     }
 
     fn maybe_update_target(&mut self, step_count: usize) {
-        if step_count % self.config.target_update_freq == 0 {
+        if step_count.is_multiple_of(self.config.target_update_freq) {
             self.update_target_network();
         }
     }
@@ -965,7 +982,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 // BatchedActionSelector Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::training::BatchedActionSelector<B> for DQNPolicy<B> {
+impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for DQNPolicy<B> {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
@@ -992,7 +1009,6 @@ mod tests {
     use super::*;
     use crate::policies::tensor_utils::states_to_tensor;
     use burn::backend::{Autodiff, NdArray};
-    use burn::prelude::Backend;
 
     type TestBackend = Autodiff<NdArray>;
 
@@ -1253,7 +1269,7 @@ mod tests {
         let exploration = super::super::exploration::ExplorationConfig::UCB { c: 2.0 };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Initialize UCB explorer with some history to avoid infinite scores
         // UCB gives infinite scores to unvisited actions, which can cause issues
@@ -1296,7 +1312,7 @@ mod tests {
             .with_target_update_freq(4)
             .with_buffer_capacity(16);
 
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Fill the buffer with 4 diverse transitions so sampling works.
         for i in 0..4 {
@@ -1437,7 +1453,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device.clone());
+        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
 
         // Push a sample and take a training step so step_count > 0
         let batch: Vec<Transition> = (0..4)

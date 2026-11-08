@@ -137,6 +137,9 @@ impl TrainingConfig {
         if self.train_frequency == 0 {
             return Err("train_frequency must be > 0".to_string());
         }
+        if self.progress_interval == 0 {
+            return Err("progress_interval must be > 0".to_string());
+        }
         Ok(())
     }
 }
@@ -246,39 +249,50 @@ impl GpuTrainingCoordinator {
         // multiples of num_envs, so a plain `is_multiple_of(interval)` gate
         // can fire at lcm(num_envs, interval) instead of at interval.
         let mut next_checkpoint_step = self.config.checkpoint_interval;
+        // Same failure mode applies to the progress log: at num_envs=32
+        // and interval=1000 the old gate fired every lcm(32,1000)=4000
+        // steps, not 1000 (review WP-1.5 — the checkpoint gate had already
+        // been fixed with exactly this threshold pattern; the progress log
+        // had not).
+        let mut next_progress_step = self.config.progress_interval;
 
         // Reset all environments
         let mut observations = env.reset_all()?;
 
         log::info!("Starting training: {} episodes", self.config.episodes);
 
-        // Pre-fill buffer using configured warmup strategy
+        // Pre-fill buffer using the configured warmup strategy. NOTE: the
+        // pinned production strategy is PureRandom, whose num_transitions()
+        // is 0 — nothing is pushed and the buffer starts empty; warmup then
+        // proceeds from real experience (TRAINING_REGIMES §3, review C2).
+        // The log reports the ACTUAL delta so it can never claim a fill
+        // that did not happen. Frozen runs never pre-fill (review §3.9/C6:
+        // "no buffer pushes" is part of the frozen contract, and a
+        // non-PureRandom strategy would otherwise push synthetic
+        // transitions into a frozen run's buffer).
         let buffer_len = agent.buffer().len();
-        if buffer_len < self.config.warmup_batch_size {
+        if !self.config.frozen && buffer_len < self.config.warmup_batch_size {
             let action_dim = env.action_space().n;
             let state_dim = env.observation_dim();
 
             // Create warmup config from training config
             let warmup_config = self.config.warmup_config(action_dim, state_dim);
 
-            match &self.config.warmup_strategy {
-                crate::warmup::WarmupStrategy::PureRandom => {
-                    // Use existing fill_random for PureRandom
-                    let needed = self.config.warmup_batch_size - buffer_len;
-                    agent.buffer_mut().fill_with_strategy(&warmup_config);
-                    log::info!(
-                        "[STAGE:WARMUP] Pre-filled buffer with {} random transitions",
-                        needed
-                    );
-                }
-                _ => {
-                    // Use stratified warmup for better coverage
-                    agent.buffer_mut().fill_with_strategy(&warmup_config);
-                    log::info!(
-                        "[STAGE:WARMUP] Pre-filled buffer with {:?} transitions",
-                        self.config.warmup_strategy
-                    );
-                }
+            agent.buffer_mut().fill_with_strategy(&warmup_config);
+            let added = agent.buffer().len().saturating_sub(buffer_len);
+            if added > 0 {
+                log::info!(
+                    "[STAGE:WARMUP] Strategy {:?} pre-filled {} transitions (buffer {} -> {})",
+                    self.config.warmup_strategy,
+                    added,
+                    buffer_len,
+                    agent.buffer().len()
+                );
+            } else {
+                log::info!(
+                    "[STAGE:WARMUP] Strategy {:?} contributes no synthetic transitions — buffer starts empty, warmup proceeds from real experience",
+                    self.config.warmup_strategy
+                );
             }
         }
 
@@ -286,9 +300,17 @@ impl GpuTrainingCoordinator {
         while episode_count < self.config.episodes && total_steps < self.config.max_steps {
             let action_dim = env.action_space().n();
 
-            // Batched action selection (single forward pass)
+            // Batched action selection (single forward pass). Frozen-eval
+            // contract (review §3.9/C5): a frozen run evaluates — selection
+            // is forced greedy HERE, structurally, rather than relying on
+            // every runner to remember to zero the policy's epsilon.
+            let selection_epsilon = if self.config.frozen {
+                0.0
+            } else {
+                agent.epsilon()
+            };
             let actions =
-                agent.select_actions_batched(&observations, device, action_dim, agent.epsilon());
+                agent.select_actions_batched(&observations, device, action_dim, selection_epsilon);
 
             // Environment stepping
             let step_results = if self.config.use_parallel {
@@ -328,9 +350,15 @@ impl GpuTrainingCoordinator {
             // Update observations for next step - get fresh observations after resets
             observations = env.get_current_observations(&step_results, &reset_obs)?;
 
-            // Accumulate per-environment rewards
+            // Accumulate per-environment rewards for METRICS. These feed
+            // TrainingMetrics.avg_reward/best_reward, so they must measure
+            // the same signal the agent is trained on: the transition loop
+            // above clamps to [-1, 1] before the buffer push (binding only
+            // on the env's -10000 total-write-failure reward), and one raw
+            // -10000 here would otherwise poison an entire episode's
+            // reported reward (review WP-1.4).
             for (i, result) in step_results.iter().enumerate() {
-                env_cumulative_rewards[i] += result.reward;
+                env_cumulative_rewards[i] += result.reward.clamp(-1.0, 1.0);
                 env_steps[i] += 1;
             }
 
@@ -390,8 +418,8 @@ impl GpuTrainingCoordinator {
                 next_checkpoint_step += self.config.checkpoint_interval;
             }
 
-            // Progress logging
-            if total_steps > 0 && total_steps.is_multiple_of(self.config.progress_interval) {
+            // Progress logging (threshold accumulator — see note above)
+            if total_steps > 0 && total_steps >= next_progress_step {
                 // Live cache metrics when the environment exposes them (default off)
                 let cache_part = match env.live_cache_metrics() {
                     Some((reads, hit_rate, backend_frac, not_found)) => format!(
@@ -409,6 +437,7 @@ impl GpuTrainingCoordinator {
                     agent.epsilon(),
                     cache_part
                 );
+                next_progress_step += self.config.progress_interval;
             }
         }
 

@@ -7,7 +7,6 @@ use crate::env::io_buffer_env::{compute_cache_metrics, CacheMetrics};
 use crate::env::{Environment, IOBufferEnv, Info, StepResult};
 use crate::space::{DiscreteSpace, Space};
 use crate::trace::{TraceFormat, TraceReader};
-use crate::training::VecEnvironment;
 use burnme_rly::traits::VecEnvironment as BurnmeRlyVecEnvironment;
 use std::error::Error;
 use std::path::Path;
@@ -15,6 +14,11 @@ use std::sync::Arc;
 
 /// Vectorized environment wrapper
 pub struct VecEnv {
+    /// Mirror of `action_space` in burnme-rly's type, so the burnme
+    /// `VecEnvironment` trait can return a reference without the UB
+    /// transmute the pre-review code used (review WP-1.3: repr(Rust)
+    /// layout equality across types/crates is not guaranteed).
+    burnme_action_space: burnme_rly::space::DiscreteSpace,
     envs: Vec<IOBufferEnv>,
     num_envs: usize,
     action_space: DiscreteSpace,
@@ -80,12 +84,14 @@ impl VecEnv {
 
         // Get spaces from first env
         let action_space = envs[0].action_space().clone();
+        let burnme_action_space = burnme_rly::space::DiscreteSpace { n: action_space.n };
         let observation_dim = envs[0].observation_space().dim();
 
         Ok(Self {
             envs,
             num_envs,
             action_space,
+            burnme_action_space,
             observation_dim,
             live_metrics,
         })
@@ -142,7 +148,7 @@ impl VecEnv {
         let mut results = Vec::with_capacity(self.num_envs);
 
         // Step each environment sequentially (can parallelize later with rayon)
-        for (i, (env, action)) in self.envs.iter_mut().zip(actions.into_iter()).enumerate() {
+        for (i, (env, action)) in self.envs.iter_mut().zip(actions).enumerate() {
             // Create info for this env
             let mut info = Info::new();
             info.metrics.insert("env_id".to_string(), i as f64);
@@ -388,50 +394,10 @@ impl VecEnv {
 // VecEnvironment Trait Implementation for GpuTrainingCoordinator
 // ============================================================================
 
-impl VecEnvironment for VecEnv {
-    fn num_envs(&self) -> usize {
-        self.num_envs
-    }
-
-    fn action_space(&self) -> &DiscreteSpace {
-        &self.action_space
-    }
-
-    fn observation_dim(&self) -> usize {
-        self.observation_dim
-    }
-
-    fn reset_all(&mut self) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
-        self.reset_all()
-    }
-
-    fn step_all(&mut self, actions: Vec<usize>) -> Result<Vec<StepResult>, Box<dyn Error>> {
-        self.step_all(actions)
-    }
-
-    #[cfg(feature = "parallel")]
-    fn step_all_parallel(
-        &mut self,
-        actions: Vec<usize>,
-    ) -> Result<Vec<StepResult>, Box<dyn Error>> {
-        self.step_all_parallel(actions)
-    }
-
-    fn reset_done_environments(
-        &mut self,
-        results: &[StepResult],
-    ) -> Result<Vec<Option<Vec<f64>>>, Box<dyn Error>> {
-        Ok(self.reset_done_environments(results))
-    }
-
-    fn get_current_observations(
-        &self,
-        results: &[StepResult],
-        reset_obs: &[Option<Vec<f64>>],
-    ) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
-        Ok(VecEnv::get_current_observations(results, reset_obs))
-    }
-}
+// NOTE (review P3/R6): this file previously carried a SECOND impl block
+// for eris's own fork of the VecEnvironment trait (defined in the deleted
+// training/gpu_coordinator.rs). Only the burnme-rly trait impl below is
+// live — it is the one the production coordinator binds against.
 
 // Also implement burnme_rly's VecEnvironment for compatibility
 impl BurnmeRlyVecEnvironment for VecEnv {
@@ -453,8 +419,7 @@ impl BurnmeRlyVecEnvironment for VecEnv {
     }
 
     fn action_space(&self) -> &burnme_rly::space::DiscreteSpace {
-        // Safe cast: both DiscreteSpace types have identical layout (pub n: usize)
-        unsafe { std::mem::transmute(&self.action_space) }
+        &self.burnme_action_space
     }
 
     fn observation_dim(&self) -> usize {

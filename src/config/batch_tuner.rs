@@ -5,7 +5,7 @@
 //!
 //! # Example
 //! ```
-//! use eris::config::batch_tuner::BatchTuner;
+//! use eris::config::BatchTuner;
 //!
 //! let tuner = BatchTuner::new(32); // state_dim = 32
 //! let gpu_memory_mb = 8192; // 8GB GPU
@@ -160,7 +160,7 @@ impl BatchTuner {
     /// # Returns
     /// Ok(()) if valid, Err with message if invalid
     pub fn validate(batch_size: usize) -> Result<(), String> {
-        if batch_size % 32 != 0 {
+        if !batch_size.is_multiple_of(32) {
             return Err(format!(
                 "Batch size must be multiple of 32 (got {})",
                 batch_size
