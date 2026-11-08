@@ -13,7 +13,8 @@
 
 use crate::utils::backend_diagnostics::{detect_backend, log_backend_info};
 use crate::utils::timing::OneTimeDiag;
-use burn::tensor::{backend::Backend, Tensor, TensorData};
+use burn::tensor::Device;
+use burn::tensor::{Tensor, TensorData};
 use burnme_rly::buffer::BufferOps;
 use burnme_rly::buffer::{TensorTransitionBatch, Transition};
 use rand::rngs::StdRng;
@@ -90,7 +91,7 @@ pub fn sampling_rng() -> StdRng {
 
 /// Hybrid buffer: stores transitions on CPU, converts to GPU only on sampling
 /// This matches Metis's proven pattern - no VRAM leaks!
-pub struct HybridRingBuffer<B: Backend> {
+pub struct HybridRingBuffer {
     // CPU-side storage (no VRAM leak!)
     states: Vec<Vec<f32>>,
     actions: Vec<usize>,
@@ -102,10 +103,9 @@ pub struct HybridRingBuffer<B: Backend> {
     size: usize,
     capacity: usize,
     state_dim: usize,
-    _phantom: std::marker::PhantomData<B>,
 }
 
-impl<B: Backend> HybridRingBuffer<B> {
+impl HybridRingBuffer {
     /// Create a new hybrid ring buffer with CPU storage
     ///
     /// # Arguments
@@ -122,7 +122,6 @@ impl<B: Backend> HybridRingBuffer<B> {
             size: 0,
             capacity,
             state_dim,
-            _phantom: std::marker::PhantomData,
         }
     }
 
@@ -211,8 +210,8 @@ impl<B: Backend> HybridRingBuffer<B> {
     pub fn sample_batch(
         &self,
         batch_size: usize,
-        device: &B::Device,
-    ) -> Option<TensorTransitionBatch<B>> {
+        device: &Device,
+    ) -> Option<TensorTransitionBatch> {
         self.sample_batch_with_seed(batch_size, device, None)
     }
 
@@ -226,21 +225,21 @@ impl<B: Backend> HybridRingBuffer<B> {
     pub fn sample_batch_with_seed(
         &self,
         batch_size: usize,
-        device: &B::Device,
+        device: &Device,
         seed: Option<u64>,
-    ) -> Option<TensorTransitionBatch<B>> {
+    ) -> Option<TensorTransitionBatch> {
         tracing::debug!(
             "sample_batch() called: batch_size={}, buffer_len={}",
             batch_size,
             self.size
         );
-        tracing::debug!("sample_batch backend: {:?}", detect_backend::<B>());
+        tracing::debug!("sample_batch backend: {:?}", detect_backend(device));
 
         // GPU DIAGNOSTIC: One-time device verification using utility
         static DIAG: OneTimeDiag = OneTimeDiag::new();
 
         if DIAG.should_print() {
-            log_backend_info::<B>("HybridRingBuffer::sample_batch", device);
+            log_backend_info("HybridRingBuffer::sample_batch", device);
         }
 
         if self.size < batch_size {
@@ -414,7 +413,7 @@ impl<B: Backend> HybridRingBuffer<B> {
     }
 }
 
-impl<B: Backend> Clone for HybridRingBuffer<B> {
+impl Clone for HybridRingBuffer {
     fn clone(&self) -> Self {
         Self {
             states: self.states.clone(),
@@ -426,13 +425,12 @@ impl<B: Backend> Clone for HybridRingBuffer<B> {
             size: self.size,
             capacity: self.capacity,
             state_dim: self.state_dim,
-            _phantom: std::marker::PhantomData,
         }
     }
 }
 
 // Implement BufferOps trait for burnme-rly coordinator compatibility
-impl<B: Backend> BufferOps for HybridRingBuffer<B> {
+impl BufferOps for HybridRingBuffer {
     fn len(&self) -> usize {
         self.len()
     }
@@ -503,13 +501,10 @@ impl<B: Backend> BufferOps for HybridRingBuffer<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::{Autodiff, NdArray};
-
-    type TestBackend = Autodiff<NdArray>;
 
     #[test]
     fn test_hybrid_buffer_push_basic() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 32);
+        let mut buffer = HybridRingBuffer::new(100, 32);
 
         for i in 0..50 {
             buffer.push(
@@ -528,7 +523,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_wraparound() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(10, 4);
+        let mut buffer = HybridRingBuffer::new(10, 4);
 
         // Push more than capacity
         for i in 0..20 {
@@ -547,8 +542,8 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_batch() {
-        let device = Default::default();
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 8);
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(100, 8);
 
         // Fill buffer
         for i in 0..50 {
@@ -576,16 +571,16 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_none_when_empty() {
-        let device = Default::default();
-        let buffer = HybridRingBuffer::<TestBackend>::new(100, 8);
+        let device = Device::flex().autodiff();
+        let buffer = HybridRingBuffer::new(100, 8);
 
         assert!(buffer.sample_batch(10, &device).is_none());
     }
 
     #[test]
     fn test_hybrid_buffer_sample_none_when_insufficient() {
-        let device = Default::default();
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 8);
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(100, 8);
 
         // Push only 5 items
         for i in 0..5 {
@@ -608,7 +603,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_clear() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 8);
+        let mut buffer = HybridRingBuffer::new(100, 8);
 
         for _ in 0..50 {
             buffer.push(vec![1.0; 8], 0, 1.0, vec![2.0; 8], false);
@@ -622,7 +617,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_o1_push() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(10000, 32);
+        let mut buffer = HybridRingBuffer::new(10000, 32);
 
         // Push 50000 transitions - should be O(n), not O(n²)
         for i in 0..50000 {
@@ -642,7 +637,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_clone() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(10, 4);
+        let mut buffer = HybridRingBuffer::new(10, 4);
 
         for i in 0..5 {
             buffer.push(
@@ -662,8 +657,8 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_batch_values() {
-        let device = Default::default();
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(10, 4);
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(10, 4);
 
         // Push known values
         for i in 0..10 {
@@ -689,7 +684,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_fill_random() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
+        let mut buffer = HybridRingBuffer::new(100, 4);
         buffer.fill_random(50, 10, 4);
         assert_eq!(buffer.len(), 50);
         assert!(buffer.can_sample(32));
@@ -697,7 +692,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_fill_random_caps_at_capacity() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(10, 4);
+        let mut buffer = HybridRingBuffer::new(10, 4);
         buffer.fill_random(50, 10, 4);
         assert_eq!(buffer.len(), 10); // Capped at capacity
         assert!(buffer.is_full());
@@ -730,9 +725,9 @@ mod tests {
         // sample_batch_with_seed is per-call deterministic: two calls with the
         // same explicit seed produce identical batches, while a different seed
         // yields a different batch.
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(64, 4);
+        let mut buffer = HybridRingBuffer::new(64, 4);
         for i in 0..64 {
             buffer.push(
                 vec![i as f32; 4],
@@ -750,7 +745,7 @@ mod tests {
                 .states
                 .into_data()
                 .convert::<f32>()
-                .to_vec::<f32>()
+                .try_to_vec::<f32>()
                 .unwrap()
         };
 

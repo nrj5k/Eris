@@ -1,11 +1,12 @@
 //! GPU training coordinator extracted from Metis VecEnv pattern
 
+use burn::tensor::Device;
+
 use crate::{
     buffer::{BufferOps, Transition},
     traits::{BatchedActionSelector, GpuTrainable, VecEnvironment},
     warmup,
 };
-use burn::tensor::backend::AutodiffBackend;
 use std::error::Error;
 
 /// Configuration for GPU training coordinator.
@@ -213,17 +214,16 @@ impl GpuTrainingCoordinator {
     ///
     /// # Returns
     /// Training metrics on success
-    pub fn run_training<A, E, B, Buf>(
+    pub fn run_training<A, E, Buf>(
         &self,
         agent: &mut A,
         env: &mut E,
-        device: &B::Device,
+        device: &Device,
         checkpoint_prefix: &str,
     ) -> Result<TrainingMetrics, Box<dyn Error>>
     where
-        A: GpuTrainable<B, Buf> + BatchedActionSelector<B>,
+        A: GpuTrainable<Buf> + BatchedActionSelector,
         E: VecEnvironment,
-        B: AutodiffBackend,
         Buf: BufferOps,
     {
         // Validate config first
@@ -483,17 +483,16 @@ impl GpuTrainingCoordinator {
     ///
     /// # Returns
     /// Training metrics with timing information populated.
-    pub fn run_training_timed<A, E, B, Buf>(
+    pub fn run_training_timed<A, E, Buf>(
         &self,
         agent: &mut A,
         env: &mut E,
-        device: &B::Device,
+        device: &Device,
         checkpoint_prefix: &str,
     ) -> Result<TrainingMetrics, Box<dyn Error>>
     where
-        A: GpuTrainable<B, Buf> + BatchedActionSelector<B>,
+        A: GpuTrainable<Buf> + BatchedActionSelector,
         E: VecEnvironment,
-        B: AutodiffBackend,
         Buf: BufferOps,
     {
         let start = std::time::Instant::now();
@@ -654,9 +653,6 @@ mod integration_tests {
     use crate::env::{Info, StepResult};
     use crate::space::DiscreteSpace;
     use crate::traits::{BatchedActionSelector, GpuTrainable, VecEnvironment};
-    use burn::backend::{Autodiff, NdArray};
-
-    type TestBackend = Autodiff<NdArray>;
 
     // Simple toy agent for testing
     struct ToyAgent {
@@ -666,7 +662,7 @@ mod integration_tests {
         epsilon: f32,
         epsilon_end: f32,
         epsilon_decay: f32,
-        device: <NdArray as burn::tensor::backend::BackendTypes>::Device,
+        device: Device,
         state_dim: usize,
     }
 
@@ -685,7 +681,7 @@ mod integration_tests {
         }
     }
 
-    impl GpuTrainable<TestBackend, CpuRingBuffer> for ToyAgent {
+    impl GpuTrainable<CpuRingBuffer> for ToyAgent {
         fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
             &mut self.buffer
         }
@@ -694,7 +690,7 @@ mod integration_tests {
             &self.buffer
         }
 
-        fn device(&self) -> &<TestBackend as burn::tensor::backend::BackendTypes>::Device {
+        fn device(&self) -> &Device {
             &self.device
         }
 
@@ -706,20 +702,13 @@ mod integration_tests {
             self.buffer.len()
         }
 
-        fn train_step_gpu_native(
-            &mut self,
-            _steps: usize,
-            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
-        ) -> Option<f32> {
+        fn train_step_gpu_native(&mut self, _steps: usize, _device: &Device) -> Option<f32> {
             // Mock training: just return a fake loss
             self.step_count += 1;
             Some(0.5)
         }
 
-        fn train_step_gpu(
-            &mut self,
-            _batch: &crate::buffer::TensorTransitionBatch<TestBackend>,
-        ) -> f32 {
+        fn train_step_gpu(&mut self, _batch: &crate::buffer::TensorTransitionBatch) -> f32 {
             self.step_count += 1;
             0.5
         }
@@ -782,11 +771,11 @@ mod integration_tests {
         }
     }
 
-    impl BatchedActionSelector<TestBackend> for ToyAgent {
+    impl BatchedActionSelector for ToyAgent {
         fn select_actions_batched(
             &self,
             _observations: &[Vec<f64>],
-            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
+            _device: &Device,
             action_dim: usize,
             _epsilon: f32,
         ) -> Vec<usize> {
@@ -902,7 +891,7 @@ mod integration_tests {
         let coordinator = GpuTrainingCoordinator::new(config);
         let mut agent = ToyAgent::new();
         let mut env = ToyEnv::new(2);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let result =
             coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_checkpoint");
@@ -963,7 +952,7 @@ mod integration_tests {
         epsilon: f32,
         epsilon_end: f32,
         epsilon_decay: f32,
-        device: <NdArray as burn::tensor::backend::BackendTypes>::Device,
+        device: Device,
         state_dim: usize,
         target_update_freq: usize,
         auto_increment: bool,
@@ -997,7 +986,7 @@ mod integration_tests {
         }
     }
 
-    impl GpuTrainable<TestBackend, CpuRingBuffer> for TargetTrackingAgent {
+    impl GpuTrainable<CpuRingBuffer> for TargetTrackingAgent {
         fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
             &mut self.buffer
         }
@@ -1006,7 +995,7 @@ mod integration_tests {
             &self.buffer
         }
 
-        fn device(&self) -> &<TestBackend as burn::tensor::backend::BackendTypes>::Device {
+        fn device(&self) -> &Device {
             &self.device
         }
 
@@ -1018,11 +1007,7 @@ mod integration_tests {
             self.buffer.len()
         }
 
-        fn train_step_gpu_native(
-            &mut self,
-            _steps: usize,
-            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
-        ) -> Option<f32> {
+        fn train_step_gpu_native(&mut self, _steps: usize, _device: &Device) -> Option<f32> {
             self.train_calls += 1;
             if self.auto_increment {
                 self.step_count += 1;
@@ -1030,10 +1015,7 @@ mod integration_tests {
             Some(0.5)
         }
 
-        fn train_step_gpu(
-            &mut self,
-            _batch: &crate::buffer::TensorTransitionBatch<TestBackend>,
-        ) -> f32 {
+        fn train_step_gpu(&mut self, _batch: &crate::buffer::TensorTransitionBatch) -> f32 {
             self.train_calls += 1;
             if self.auto_increment {
                 self.step_count += 1;
@@ -1100,11 +1082,11 @@ mod integration_tests {
         }
     }
 
-    impl BatchedActionSelector<TestBackend> for TargetTrackingAgent {
+    impl BatchedActionSelector for TargetTrackingAgent {
         fn select_actions_batched(
             &self,
             _observations: &[Vec<f64>],
-            _device: &<TestBackend as burn::tensor::backend::BackendTypes>::Device,
+            _device: &Device,
             action_dim: usize,
             _epsilon: f32,
         ) -> Vec<usize> {
@@ -1133,7 +1115,7 @@ mod integration_tests {
         // Agent whose train_step_gpu_native INCREMENTS step_count (the fixed behavior).
         let mut agent = TargetTrackingAgent::new(true);
         let mut env = ToyEnv::new(1);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_cadence");
 
@@ -1165,7 +1147,7 @@ mod integration_tests {
         // Agent that forgets to increment step_count (phantom-fix bug class).
         let mut agent = TargetTrackingAgent::new(false);
         let mut env = ToyEnv::new(1);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_phantom");
 
@@ -1198,7 +1180,7 @@ mod integration_tests {
         let coordinator = GpuTrainingCoordinator::new(config);
         let mut agent = TargetTrackingAgent::new(true);
         let mut env = ToyEnv::new(4);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_threshold");
 
@@ -1221,7 +1203,7 @@ mod integration_tests {
         let coordinator = GpuTrainingCoordinator::new(config);
         let mut agent = TargetTrackingAgent::new(true);
         let mut env = ToyEnv::new(4);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let result = coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_frozen");
 
@@ -1265,7 +1247,7 @@ mod integration_tests {
         let coordinator = GpuTrainingCoordinator::new(config);
         let mut agent = TargetTrackingAgent::new(true);
         let mut env = ToyEnv::new(4);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let result =
             coordinator.run_training(&mut agent, &mut env, &device, "/tmp/test_non_frozen");

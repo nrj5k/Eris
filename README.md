@@ -60,7 +60,7 @@ Eris learns to optimize data placement by:
 - **Experience Replay**: Buffer capacity of 10,000 transitions
 - **Target Network**: Stabilizes training with periodic hard updates
 - **Checkpointing**: Save/load model weights and training state
-- **Burn 0.21 Integration**: Modern Rust deep learning framework
+- **Burn 0.22 Integration**: Modern Rust deep learning framework (runtime Device backends; burnpack .bpk checkpoints)
 
 ## Current Status
 
@@ -72,7 +72,7 @@ Eris learns to optimize data placement by:
 | **Bugs** | ✅ All 6 critical + 8 medium issues fixed; 2026-11 code-review remediation landed (see docs/REVIEW_REMEDIATION_PLAN.md) |
 | **Mock Env** | ✅ Deterministic testing environment |
 | **Checkpoints** | ✅ Save/load system implemented |
-| **Framework** | ✅ Burn 0.21 fully integrated |
+| **Framework** | ✅ Burn 0.22.1 fully integrated |
 
 ## Quick Start
 
@@ -644,7 +644,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for contribution guidelines.
 
 ## Acknowledgments
 
-- Built with [Burn 0.21](https://burn-rs.github.io/) - Rust deep learning framework
+- Built with [Burn 0.22.1](https://burn.dev/) - Rust deep learning framework
 - Inspired by DeepMind's DQN research
 - Storage tier optimization based on real-world I/O patterns
 ---

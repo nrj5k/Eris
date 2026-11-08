@@ -2,7 +2,6 @@
 //!
 //! Tests cover creation, action selection, online learning, and trait implementations
 
-use burn::backend::{Autodiff, NdArray};
 use burn::tensor::Tensor;
 use eris::config::BanditConfig;
 use eris::model::Activation;
@@ -10,8 +9,6 @@ use eris::policies::{
     Action, BanditPolicy, BanditPolicyConfig, CachePolicy, ExplorationConfig, OnlinePolicy,
     PolicyType, State, Transition,
 };
-
-type TestBackend = Autodiff<NdArray>;
 
 fn create_test_bandit_config() -> BanditPolicyConfig {
     let bandit_config = BanditConfig::builder()
@@ -41,8 +38,8 @@ fn create_test_bandit_config() -> BanditPolicyConfig {
 #[test]
 fn test_bandit_creation() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let policy = BanditPolicy::new(config, &device);
 
     assert_eq!(
         policy.action_dim(),
@@ -63,7 +60,7 @@ fn test_bandit_creation() {
 
 #[test]
 fn test_bandit_with_different_tiers() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     // Test with 3 tiers
     let bandit_config = BanditConfig::builder()
@@ -84,7 +81,7 @@ fn test_bandit_with_different_tiers() {
         0.001,
         3,
     );
-    let policy_3 = BanditPolicy::<TestBackend>::new(config_3, &device);
+    let policy_3 = BanditPolicy::new(config_3, &device);
     assert_eq!(policy_3.action_dim(), 6, "3 tiers should have 6 actions");
 
     // Test with 7 tiers
@@ -98,15 +95,15 @@ fn test_bandit_with_different_tiers() {
         0.001,
         7,
     );
-    let policy_7 = BanditPolicy::<TestBackend>::new(config_7, &device);
+    let policy_7 = BanditPolicy::new(config_7, &device);
     assert_eq!(policy_7.action_dim(), 14, "7 tiers should have 14 actions");
 }
 
 #[test]
 fn test_importance_mapping() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let policy = BanditPolicy::new(config, &device);
 
     // Test importance to tier mapping
     assert_eq!(
@@ -160,8 +157,8 @@ fn test_importance_mapping() {
 #[test]
 fn test_bandit_select_action() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let policy = BanditPolicy::new(config, &device);
 
     let state = State::Features(vec![1.0; 15]);
     let action = policy.select_action(&state);
@@ -177,8 +174,8 @@ fn test_bandit_select_action() {
 #[test]
 fn test_bandit_online_update() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let mut policy = BanditPolicy::new(config, &device);
 
     // Create transition
     let state = State::Features(vec![0.5; 15]);
@@ -201,8 +198,8 @@ fn test_bandit_online_update() {
 #[test]
 fn test_bandit_update_with_different_rewards() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let mut policy = BanditPolicy::new(config, &device);
 
     let state = State::Features(vec![0.5; 15]);
 
@@ -256,8 +253,8 @@ fn test_bandit_update_with_different_rewards() {
 #[test]
 fn test_cache_policy_impl() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let mut policy = BanditPolicy::new(config, &device);
 
     // Test select_action
     let state = State::Features(vec![1.0; 15]);
@@ -292,8 +289,8 @@ fn test_cache_policy_impl() {
 #[test]
 fn test_online_policy_impl() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let mut policy = BanditPolicy::new(config, &device);
 
     // Test learning_rate
     assert_eq!(
@@ -321,8 +318,8 @@ fn test_online_policy_impl() {
 #[test]
 fn test_policy_type() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let policy = BanditPolicy::new(config, &device);
 
     assert_eq!(policy.policy_type(), PolicyType::Bandit);
 }
@@ -334,8 +331,8 @@ fn test_policy_type() {
 #[test]
 fn test_get_importance() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let policy = BanditPolicy::new(config, &device);
 
     let state = State::Features(vec![0.5; 15]);
     let importance = policy.get_importance(&state);
@@ -351,15 +348,15 @@ fn test_get_importance() {
 #[test]
 fn test_forward_pass() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let policy = BanditPolicy::new(config, &device);
 
     use burn::tensor::TensorData;
 
     // Create input tensor
     let state_data: Vec<f32> = vec![0.5; 15];
     let tensor_data = TensorData::new(state_data, [1, 15]);
-    let state_tensor = Tensor::<TestBackend, 2>::from_data(tensor_data.convert::<f32>(), &device);
+    let state_tensor = Tensor::<2>::from_data(tensor_data.convert::<f32>(), &device);
 
     let importance = policy.forward_train(state_tensor);
 
@@ -368,7 +365,10 @@ fn test_forward_pass() {
     assert_eq!(dims, [1, 1], "Importance should have shape [1, 1]");
 
     // Check values are in [0, 1]
-    let values: Vec<f32> = importance.into_data().to_vec().unwrap_or_default();
+    let values: Vec<f32> = importance
+        .into_data()
+        .try_to_vec::<f32>()
+        .unwrap_or_default();
     for v in &values {
         assert!(
             *v >= 0.0 && *v <= 1.0,
@@ -384,7 +384,7 @@ fn test_forward_pass() {
 
 #[test]
 fn test_different_num_tiers() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     for num_tiers in [3, 5, 7].iter() {
         let bandit_config = BanditConfig::builder()
@@ -406,7 +406,7 @@ fn test_different_num_tiers() {
             *num_tiers,
         );
 
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let policy = BanditPolicy::new(config, &device);
 
         // Verify action dimension
         assert_eq!(
@@ -437,8 +437,8 @@ fn test_different_num_tiers() {
 #[test]
 fn test_training_progression() {
     let config = create_test_bandit_config();
-    let device = Default::default();
-    let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let mut policy = BanditPolicy::new(config, &device);
 
     let mut losses = Vec::new();
 

@@ -16,8 +16,7 @@
 //!
 //! ```rust,ignore
 //! use burnme_rly::buffer::{CpuRingBuffer, TensorTransitionBatch, Transition};
-//! use burn::backend::NdArray;
-//!
+//! //!
 //! // Create CPU buffer
 //! let mut buffer = CpuRingBuffer::new(10_000);
 //!
@@ -27,8 +26,8 @@
 //! // Sample random batch
 //! if let Some(transitions) = buffer.sample(32) {
 //!     // Convert to GPU tensors at training time
-//!     let device = Default::default();
-//!     let batch = TensorTransitionBatch::<NdArray>::from_transitions(
+//!     let device = Device::flex().autodiff();
+//!     let batch = TensorTransitionBatch::from_transitions(
 //!         &transitions,
 //!         2, // state_dim
 //!         &device,
@@ -36,7 +35,7 @@
 //! }
 //! ```
 
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
 use rand::rngs::StdRng;
 use rand::{Rng, RngExt, SeedableRng};
@@ -163,7 +162,7 @@ impl BufferOps for CpuRingBuffer {
     }
 }
 
-impl<B: Backend> BufferOps for HybridRingBuffer<B> {
+impl BufferOps for HybridRingBuffer {
     fn len(&self) -> usize {
         self.len()
     }
@@ -242,20 +241,20 @@ impl Transition {
 /// This is the GPU-native representation used for training.
 /// All fields are tensors on the GPU device.
 #[derive(Debug, Clone)]
-pub struct TensorTransitionBatch<B: Backend> {
+pub struct TensorTransitionBatch {
     /// Batch of states [batch_size, state_dim]
-    pub states: Tensor<B, 2>,
+    pub states: Tensor<2>,
     /// Batch of actions [batch_size, 1] - rank-2 for gather()
-    pub actions: Tensor<B, 2, Int>,
+    pub actions: Tensor<2, Int>,
     /// Batch of rewards [batch_size, 1] - rank-2 for broadcast
-    pub rewards: Tensor<B, 2>,
+    pub rewards: Tensor<2>,
     /// Batch of next states [batch_size, state_dim]
-    pub next_states: Tensor<B, 2>,
+    pub next_states: Tensor<2>,
     /// Batch of done flags [batch_size, 1] - rank-2 for broadcast
-    pub dones: Tensor<B, 2>,
+    pub dones: Tensor<2>,
 }
 
-impl<B: Backend> TensorTransitionBatch<B> {
+impl TensorTransitionBatch {
     /// Get batch size
     pub fn batch_size(&self) -> usize {
         self.states.shape()[0]
@@ -292,16 +291,15 @@ impl<B: Backend> TensorTransitionBatch<B> {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// use burn::backend::NdArray;
-    /// use burnme_rly::buffer::{Transition, TensorTransitionBatch};
+    ///     /// use burnme_rly::buffer::{Transition, TensorTransitionBatch};
     ///
     /// let transitions = vec![
     ///     Transition::new(vec![1.0, 2.0], 0, 0.5, vec![1.1, 2.1], false),
     ///     Transition::new(vec![3.0, 4.0], 1, -0.3, vec![3.1, 4.1], true),
     /// ];
     ///
-    /// let device = Default::default();
-    /// let batch = TensorTransitionBatch::<NdArray>::from_transitions(
+    /// let device = Device::flex().autodiff();
+    /// let batch = TensorTransitionBatch::from_transitions(
     ///     &transitions,
     ///     2,
     ///     &device,
@@ -310,11 +308,7 @@ impl<B: Backend> TensorTransitionBatch<B> {
     /// assert_eq!(batch.batch_size(), 2);
     /// assert_eq!(batch.state_dim(), 2);
     /// ```
-    pub fn from_transitions(
-        transitions: &[Transition],
-        state_dim: usize,
-        device: &B::Device,
-    ) -> Self {
+    pub fn from_transitions(transitions: &[Transition], state_dim: usize, device: &Device) -> Self {
         use burn::tensor::TensorData;
 
         let batch_size = transitions.len();
@@ -938,9 +932,8 @@ mod ring_core_tests {
 ///
 /// ```rust,ignore
 /// use burnme_rly::buffer::HybridRingBuffer;
-/// use burn::backend::NdArray;
-///
-/// let mut buffer = HybridRingBuffer::<NdArray>::new(10_000, 32);
+/// ///
+/// let mut buffer = HybridRingBuffer::new(10_000, 32);
 ///
 /// buffer.push(vec![1.0; 32], 0, 0.5, vec![2.0; 32], false);
 ///
@@ -948,7 +941,7 @@ mod ring_core_tests {
 ///     // batch.states: [32, 32], batch.actions: [32, 1], etc.
 /// }
 /// ```
-pub struct HybridRingBuffer<B: Backend> {
+pub struct HybridRingBuffer {
     states: Vec<Vec<f32>>,
     actions: Vec<usize>,
     rewards: Vec<f32>,
@@ -957,10 +950,9 @@ pub struct HybridRingBuffer<B: Backend> {
 
     core: RingBufferCore,
     state_dim: usize,
-    _phantom: std::marker::PhantomData<B>,
 }
 
-impl<B: Backend> HybridRingBuffer<B> {
+impl HybridRingBuffer {
     /// Create a new hybrid ring buffer with CPU storage.
     pub fn new(capacity: usize, state_dim: usize) -> Self {
         Self {
@@ -971,7 +963,6 @@ impl<B: Backend> HybridRingBuffer<B> {
             dones: Vec::with_capacity(capacity),
             core: RingBufferCore::new(capacity),
             state_dim,
-            _phantom: std::marker::PhantomData,
         }
     }
 
@@ -1038,7 +1029,7 @@ impl<B: Backend> HybridRingBuffer<B> {
     /// ```rust,ignore
     /// use burnme_rly::buffer::{HybridRingBuffer, Transition};
     ///
-    /// let mut buffer = HybridRingBuffer::<NdArray>::new(10_000, 32);
+    /// let mut buffer = HybridRingBuffer::new(10_000, 32);
     ///
     /// let transitions = vec![
     ///     Transition::new(vec![1.0; 32], 0, 0.5, vec![2.0; 32], false),
@@ -1086,7 +1077,7 @@ impl<B: Backend> HybridRingBuffer<B> {
     /// ```rust,ignore
     /// use burnme_rly::buffer::{HybridRingBuffer, Transition};
     ///
-    /// let mut buffer = HybridRingBuffer::<NdArray>::new(10_000, 32);
+    /// let mut buffer = HybridRingBuffer::new(10_000, 32);
     ///
     /// // Fill buffer
     /// for i in 0..100 {
@@ -1099,7 +1090,7 @@ impl<B: Backend> HybridRingBuffer<B> {
     /// }
     ///
     /// // Empty buffer returns None
-    /// let empty = HybridRingBuffer::<NdArray>::new(100, 32);
+    /// let empty = HybridRingBuffer::new(100, 32);
     /// assert!(empty.sample(10).is_none());
     /// ```
     pub fn sample(&self, batch_size: usize) -> Option<Vec<Transition>> {
@@ -1140,8 +1131,8 @@ impl<B: Backend> HybridRingBuffer<B> {
     pub fn sample_batch(
         &self,
         batch_size: usize,
-        device: &B::Device,
-    ) -> Option<TensorTransitionBatch<B>> {
+        device: &Device,
+    ) -> Option<TensorTransitionBatch> {
         if self.core.len() < batch_size {
             return None;
         }
@@ -1335,7 +1326,7 @@ impl<B: Backend> HybridRingBuffer<B> {
     }
 }
 
-impl<B: Backend> Clone for HybridRingBuffer<B> {
+impl Clone for HybridRingBuffer {
     fn clone(&self) -> Self {
         Self {
             states: self.states.clone(),
@@ -1345,12 +1336,11 @@ impl<B: Backend> Clone for HybridRingBuffer<B> {
             dones: self.dones.clone(),
             core: self.core.clone(),
             state_dim: self.state_dim,
-            _phantom: std::marker::PhantomData,
         }
     }
 }
 
-impl<B: Backend> std::fmt::Debug for HybridRingBuffer<B> {
+impl std::fmt::Debug for HybridRingBuffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HybridRingBuffer")
             .field("capacity", &self.core.capacity())
@@ -1378,12 +1368,11 @@ impl<B: Backend> std::fmt::Debug for HybridRingBuffer<B> {
 /// # Example
 ///
 /// ```rust,ignore
-/// use burn::backend::NdArray;
-/// use burn::tensor::Tensor;
+/// /// use burn::tensor::Tensor;
 /// use burnme_rly::buffer::GpuRingBuffer;
 ///
-/// let device = Default::default();
-/// let mut buffer = GpuRingBuffer::<NdArray>::new(10_000, 4, &device);
+/// let device = Device::flex().autodiff();
+/// let mut buffer = GpuRingBuffer::new(10_000, 4, &device);
 ///
 /// // Push transitions (GPU tensors)
 /// let state = Tensor::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
@@ -1395,41 +1384,41 @@ impl<B: Backend> std::fmt::Debug for HybridRingBuffer<B> {
 ///     // batch.states, batch.actions, etc. are all GPU tensors
 /// }
 /// ```
-pub struct GpuRingBuffer<B: Backend> {
+pub struct GpuRingBuffer {
     /// States tensor [capacity, state_dim] on GPU
-    states: Option<Tensor<B, 2>>,
+    states: Option<Tensor<2>>,
     /// Next states tensor [capacity, state_dim] on GPU
-    next_states: Option<Tensor<B, 2>>,
+    next_states: Option<Tensor<2>>,
     /// Actions tensor [capacity] on GPU (Int)
-    actions: Option<Tensor<B, 1, Int>>,
+    actions: Option<Tensor<1, Int>>,
     /// Rewards tensor [capacity] on GPU
-    rewards: Option<Tensor<B, 1>>,
+    rewards: Option<Tensor<1>>,
     /// Dones tensor [capacity] on GPU (bool as f32: 1.0=true, 0.0=false)
-    dones: Option<Tensor<B, 1>>,
+    dones: Option<Tensor<1>>,
     /// Core ring buffer state (head, size, capacity)
     core: RingBufferCore,
     /// State dimension
     state_dim: usize,
     /// Device (stored to ensure same device for all ops)
-    device: B::Device,
+    device: Device,
 }
 
 /// Batch of transitions as GPU tensors (already on device)
 #[derive(Debug, Clone)]
-pub struct GpuTransitionBatch<B: Backend> {
+pub struct GpuTransitionBatch {
     /// Batch of states \[batch_size, state_dim\]
-    pub states: Tensor<B, 2>,
+    pub states: Tensor<2>,
     /// Batch of actions \[batch_size\]
-    pub actions: Tensor<B, 1, Int>,
+    pub actions: Tensor<1, Int>,
     /// Batch of rewards \[batch_size\]
-    pub rewards: Tensor<B, 1>,
+    pub rewards: Tensor<1>,
     /// Batch of next states \[batch_size, state_dim\]
-    pub next_states: Tensor<B, 2>,
+    pub next_states: Tensor<2>,
     /// Batch of done flags \[batch_size\]
-    pub dones: Tensor<B, 1>,
+    pub dones: Tensor<1>,
 }
 
-impl<B: Backend> GpuTransitionBatch<B> {
+impl GpuTransitionBatch {
     /// Get batch size
     pub fn batch_size(&self) -> usize {
         self.states.shape()[0]
@@ -1441,7 +1430,7 @@ impl<B: Backend> GpuTransitionBatch<B> {
     }
 }
 
-impl<B: Backend> GpuRingBuffer<B> {
+impl GpuRingBuffer {
     /// Create new GPU ring buffer.
     ///
     /// Note: Tensors are lazily allocated on first push.
@@ -1455,15 +1444,14 @@ impl<B: Backend> GpuRingBuffer<B> {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// use burn::backend::NdArray;
-    /// use burnme_rly::buffer::GpuRingBuffer;
+    ///     /// use burnme_rly::buffer::GpuRingBuffer;
     ///
-    /// let device = Default::default();
-    /// let buffer = GpuRingBuffer::<NdArray>::new(10_000, 4, &device);
+    /// let device = Device::flex().autodiff();
+    /// let buffer = GpuRingBuffer::new(10_000, 4, &device);
     /// assert_eq!(buffer.capacity(), 10_000);
     /// assert_eq!(buffer.len(), 0);
     /// ```
-    pub fn new(capacity: usize, state_dim: usize, device: &B::Device) -> Self {
+    pub fn new(capacity: usize, state_dim: usize, device: &Device) -> Self {
         assert!(capacity > 0, "GpuRingBuffer capacity must be > 0");
         assert!(state_dim > 0, "GpuRingBuffer state_dim must be > 0");
         Self {
@@ -1500,12 +1488,11 @@ impl<B: Backend> GpuRingBuffer<B> {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// use burn::backend::NdArray;
-    /// use burn::tensor::Tensor;
+    ///     /// use burn::tensor::Tensor;
     /// use burnme_rly::buffer::GpuRingBuffer;
     ///
-    /// let device = Default::default();
-    /// let mut buffer = GpuRingBuffer::<NdArray>::new(100, 4, &device);
+    /// let device = Device::flex().autodiff();
+    /// let mut buffer = GpuRingBuffer::new(100, 4, &device);
     ///
     /// let state = Tensor::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
     /// let next_state = Tensor::from_floats([[1.1, 2.1, 3.1, 4.1]], &device);
@@ -1515,10 +1502,10 @@ impl<B: Backend> GpuRingBuffer<B> {
     /// ```
     pub fn push(
         &mut self,
-        state: &Tensor<B, 2>, // [1, state_dim]
+        state: &Tensor<2>, // [1, state_dim]
         action: usize,
         reward: f32,
-        next_state: &Tensor<B, 2>, // [1, state_dim]
+        next_state: &Tensor<2>, // [1, state_dim]
         done: bool,
     ) {
         // Validate shapes
@@ -1558,7 +1545,7 @@ impl<B: Backend> GpuRingBuffer<B> {
             .map(|s| s.slice_assign([idx..idx + 1, 0..self.state_dim], next_state.clone()));
 
         // For scalars, we need to create tensors and assign
-        let action_tensor = Tensor::<B, 1, Int>::from_data(
+        let action_tensor = Tensor::<1, Int>::from_data(
             TensorData::new(vec![action as i32], [1]).convert::<i32>(),
             &self.device,
         );
@@ -1567,7 +1554,7 @@ impl<B: Backend> GpuRingBuffer<B> {
             a.slice_assign(idx..idx + 1, action_tensor)
         });
 
-        let reward_tensor = Tensor::<B, 1>::from_data(
+        let reward_tensor = Tensor::<1>::from_data(
             TensorData::new(vec![reward], [1]).convert::<f32>(),
             &self.device,
         );
@@ -1576,7 +1563,7 @@ impl<B: Backend> GpuRingBuffer<B> {
             .take()
             .map(|r| r.slice_assign(idx..idx + 1, reward_tensor));
 
-        let done_tensor = Tensor::<B, 1>::from_data(
+        let done_tensor = Tensor::<1>::from_data(
             TensorData::new(vec![if done { 1.0f32 } else { 0.0f32 }], [1]).convert::<f32>(),
             &self.device,
         );
@@ -1609,12 +1596,11 @@ impl<B: Backend> GpuRingBuffer<B> {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// use burn::backend::NdArray;
-    /// use burn::tensor::Tensor;
+    ///     /// use burn::tensor::Tensor;
     /// use burnme_rly::buffer::GpuRingBuffer;
     ///
-    /// let device = Default::default();
-    /// let mut buffer = GpuRingBuffer::<NdArray>::new(1000, 4, &device);
+    /// let device = Device::flex().autodiff();
+    /// let mut buffer = GpuRingBuffer::new(1000, 4, &device);
     ///
     /// let states = Tensor::from_floats([[1.0, 2.0, 3.0, 4.0]; 32], &device);
     /// let actions = Tensor::from_data(TensorData::new(vec![0i32; 32], [32]), &device);
@@ -1627,11 +1613,11 @@ impl<B: Backend> GpuRingBuffer<B> {
     /// ```
     pub fn push_batch(
         &mut self,
-        states: &Tensor<B, 2>,       // [batch_size, state_dim]
-        actions: &Tensor<B, 1, Int>, // [batch_size]
-        rewards: &Tensor<B, 1>,      // [batch_size]
-        next_states: &Tensor<B, 2>,  // [batch_size, state_dim]
-        dones: &Tensor<B, 1>,        // [batch_size]
+        states: &Tensor<2>,       // [batch_size, state_dim]
+        actions: &Tensor<1, Int>, // [batch_size]
+        rewards: &Tensor<1>,      // [batch_size]
+        next_states: &Tensor<2>,  // [batch_size, state_dim]
+        dones: &Tensor<1>,        // [batch_size]
     ) {
         let batch_size = states.dims()[0];
         if batch_size == 0 {
@@ -1725,12 +1711,11 @@ impl<B: Backend> GpuRingBuffer<B> {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// use burn::backend::NdArray;
-    /// use burn::tensor::Tensor;
+    ///     /// use burn::tensor::Tensor;
     /// use burnme_rly::buffer::GpuRingBuffer;
     ///
-    /// let device = Default::default();
-    /// let mut buffer = GpuRingBuffer::<NdArray>::new(1000, 4, &device);
+    /// let device = Device::flex().autodiff();
+    /// let mut buffer = GpuRingBuffer::new(1000, 4, &device);
     ///
     /// // Fill buffer
     /// for i in 0..100 {
@@ -1745,13 +1730,13 @@ impl<B: Backend> GpuRingBuffer<B> {
     ///     assert_eq!(batch.state_dim(), 4);
     /// }
     /// ```
-    pub fn sample(&self, batch_size: usize) -> Option<GpuTransitionBatch<B>> {
+    pub fn sample(&self, batch_size: usize) -> Option<GpuTransitionBatch> {
         if self.core.len() < batch_size {
             return None;
         }
 
         // GPU-native random index generation (no CPU->GPU copy)
-        let indices = Tensor::<B, 1, Int>::random(
+        let indices = Tensor::<1, Int>::random(
             [batch_size],
             Distribution::Uniform(0.0, self.core.len() as f64),
             &self.device,
@@ -1804,12 +1789,11 @@ impl<B: Backend> GpuRingBuffer<B> {
     /// Using the same seed with the same RNG will produce identical samples:
     ///
     /// ```rust,ignore
-    /// use burn::backend::NdArray;
-    /// use burnme_rly::buffer::GpuRingBuffer;
+    ///     /// use burnme_rly::buffer::GpuRingBuffer;
     /// use rand::{SeedableRng, rngs::StdRng};
     ///
-    /// let device = Default::default();
-    /// let buffer = GpuRingBuffer::<NdArray>::new(1000, 4, &device);
+    /// let device = Device::flex().autodiff();
+    /// let buffer = GpuRingBuffer::new(1000, 4, &device);
     /// // Fill buffer...
     ///
     /// // Same seed gives same samples
@@ -1825,7 +1809,7 @@ impl<B: Backend> GpuRingBuffer<B> {
         &self,
         batch_size: usize,
         rng: &mut R,
-    ) -> Option<GpuTransitionBatch<B>> {
+    ) -> Option<GpuTransitionBatch> {
         if self.core.len() < batch_size {
             return None;
         }
@@ -1837,7 +1821,7 @@ impl<B: Backend> GpuRingBuffer<B> {
             .collect();
 
         // Create indices tensor
-        let indices_tensor = Tensor::<B, 1, Int>::from_data(
+        let indices_tensor = Tensor::<1, Int>::from_data(
             TensorData::new(indices, [batch_size]).convert::<i32>(),
             &self.device,
         );
@@ -1907,19 +1891,19 @@ impl<B: Backend> GpuRingBuffer<B> {
 
         // Zero out tensor data to prevent stale data
         if let Some(ref mut s) = self.states {
-            *s = Tensor::<B, 2>::zeros([self.core.capacity(), self.state_dim], &self.device);
+            *s = Tensor::<2>::zeros([self.core.capacity(), self.state_dim], &self.device);
         }
         if let Some(ref mut ns) = self.next_states {
-            *ns = Tensor::<B, 2>::zeros([self.core.capacity(), self.state_dim], &self.device);
+            *ns = Tensor::<2>::zeros([self.core.capacity(), self.state_dim], &self.device);
         }
         if let Some(ref mut a) = self.actions {
-            *a = Tensor::<B, 1, Int>::zeros([self.core.capacity()], &self.device);
+            *a = Tensor::<1, Int>::zeros([self.core.capacity()], &self.device);
         }
         if let Some(ref mut r) = self.rewards {
-            *r = Tensor::<B, 1>::zeros([self.core.capacity()], &self.device);
+            *r = Tensor::<1>::zeros([self.core.capacity()], &self.device);
         }
         if let Some(ref mut d) = self.dones {
-            *d = Tensor::<B, 1>::zeros([self.core.capacity()], &self.device);
+            *d = Tensor::<1>::zeros([self.core.capacity()], &self.device);
         }
     }
 
@@ -2017,7 +2001,7 @@ impl<B: Backend> GpuRingBuffer<B> {
     }
 }
 
-impl<B: Backend> std::fmt::Debug for GpuRingBuffer<B> {
+impl std::fmt::Debug for GpuRingBuffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuRingBuffer")
             .field("capacity", &self.core.capacity())
@@ -2031,9 +2015,6 @@ impl<B: Backend> std::fmt::Debug for GpuRingBuffer<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
-
-    type TestBackend = NdArray;
 
     #[test]
     fn test_transition() {
@@ -2180,7 +2161,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_from_transitions() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let transitions = vec![
             Transition::new(vec![1.0, 2.0], 0, 0.5, vec![1.1, 2.1], false),
@@ -2188,8 +2169,7 @@ mod tests {
             Transition::new(vec![5.0, 6.0], 2, 1.0, vec![5.1, 6.1], false),
         ];
 
-        let batch =
-            TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 2, &device);
+        let batch = TensorTransitionBatch::from_transitions(&transitions, 2, &device);
 
         assert_eq!(batch.batch_size(), 3);
         assert_eq!(batch.state_dim(), 2);
@@ -2206,7 +2186,7 @@ mod tests {
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states");
         assert_eq!(states_data, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
 
@@ -2214,7 +2194,7 @@ mod tests {
             .actions
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .expect("Failed to convert actions");
         assert_eq!(actions_data, vec![0, 1, 2]);
 
@@ -2222,7 +2202,7 @@ mod tests {
             .rewards
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert rewards");
         assert!((rewards_data[0] - 0.5).abs() < 1e-5);
         assert!((rewards_data[1] - (-0.3)).abs() < 1e-5);
@@ -2232,14 +2212,14 @@ mod tests {
             .dones
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert dones");
         assert_eq!(dones_data, vec![0.0, 1.0, 0.0]);
     }
 
     #[test]
     fn test_tensor_transition_batch_padding() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Transitions with states smaller than state_dim
         let transitions = vec![
@@ -2247,8 +2227,7 @@ mod tests {
             Transition::new(vec![2.0], 1, -0.3, vec![2.1], true),
         ];
 
-        let batch =
-            TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 4, &device);
+        let batch = TensorTransitionBatch::from_transitions(&transitions, 4, &device);
 
         assert_eq!(batch.batch_size(), 2);
         assert_eq!(batch.state_dim(), 4); // Padded to 4
@@ -2258,14 +2237,14 @@ mod tests {
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states");
         assert_eq!(states_data, vec![1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
     fn test_tensor_transition_batch_truncation() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Transitions with states larger than state_dim
         let transitions = vec![
@@ -2285,8 +2264,7 @@ mod tests {
             ),
         ];
 
-        let batch =
-            TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 2, &device);
+        let batch = TensorTransitionBatch::from_transitions(&transitions, 2, &device);
 
         assert_eq!(batch.batch_size(), 2);
         assert_eq!(batch.state_dim(), 2); // Truncated to 2
@@ -2296,14 +2274,14 @@ mod tests {
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states");
         assert_eq!(states_data, vec![1.0, 2.0, 6.0, 7.0]);
     }
 
     #[test]
     fn test_cpu_ring_buffer_sample_batch_integration() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let mut buffer = CpuRingBuffer::new(1000);
 
         // Fill buffer
@@ -2319,8 +2297,7 @@ mod tests {
 
         // Sample and convert to batch
         if let Some(transitions) = buffer.sample(32) {
-            let batch =
-                TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 8, &device);
+            let batch = TensorTransitionBatch::from_transitions(&transitions, 8, &device);
 
             assert_eq!(batch.batch_size(), 32);
             assert_eq!(batch.state_dim(), 8);
@@ -2335,7 +2312,7 @@ mod tests {
     fn test_gather_operation_with_rank2_actions() {
         use burn::tensor::{Tensor, TensorData};
 
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Create Q-values tensor [batch_size, num_actions]
         // Each row represents Q-values for different actions
@@ -2345,7 +2322,7 @@ mod tests {
             7.0, 8.0, 9.0, // Sample 2: Q(s,0)=7, Q(s,1)=8, Q(s,2)=9
             10.0, 11.0, 12.0, // Sample 3: Q(s,0)=10, Q(s,1)=11, Q(s,2)=12
         ];
-        let q_values: Tensor<TestBackend, 2> = Tensor::from_data(
+        let q_values: Tensor<2> = Tensor::from_data(
             TensorData::new(q_values_data, [4, 3]).convert::<f32>(),
             &device,
         );
@@ -2353,7 +2330,7 @@ mod tests {
         // Create rank-2 actions tensor [batch_size, 1] for gather operation
         // Actions: [1, 2, 0, 1] - selecting different actions for each sample
         let actions_data = vec![1i32, 2, 0, 1];
-        let actions: Tensor<TestBackend, 2, Int> = Tensor::from_data(
+        let actions: Tensor<2, Int> = Tensor::from_data(
             TensorData::new(actions_data, [4, 1]).convert::<i32>(),
             &device,
         );
@@ -2373,7 +2350,7 @@ mod tests {
         let gathered_data: Vec<f32> = gathered
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert gathered values");
 
         assert!(
@@ -2402,7 +2379,7 @@ mod tests {
     fn test_tensor_batch_gather_compatibility() {
         use burn::tensor::{Tensor, TensorData};
 
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Create transitions with specific actions
         let transitions = vec![
@@ -2412,8 +2389,7 @@ mod tests {
         ];
 
         // Convert to tensor batch - actions should be rank-2 [3, 1]
-        let batch =
-            TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 2, &device);
+        let batch = TensorTransitionBatch::from_transitions(&transitions, 2, &device);
 
         // Verify actions tensor shape
         assert_eq!(batch.actions.dims(), [3, 1]);
@@ -2425,7 +2401,7 @@ mod tests {
             4.0, 5.0, 6.0, // Sample 1
             7.0, 8.0, 9.0, // Sample 2
         ];
-        let q_values: Tensor<TestBackend, 2> = Tensor::from_data(
+        let q_values: Tensor<2> = Tensor::from_data(
             TensorData::new(q_values_data, [3, 3]).convert::<f32>(),
             &device,
         );
@@ -2441,7 +2417,7 @@ mod tests {
         let gathered_data: Vec<f32> = gathered
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert gathered values");
 
         assert!(
@@ -2753,8 +2729,8 @@ mod tests {
     fn test_gpu_ring_buffer_sample_with_rng_reproducible() {
         use rand::{rngs::StdRng, SeedableRng};
 
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(1000, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(1000, 4, &device);
 
         // Fill buffer with distinct transitions
         for i in 0..500 {
@@ -2783,13 +2759,13 @@ mod tests {
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states1");
         let states2: Vec<f32> = batch2
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states2");
         assert_eq!(states1, states2);
 
@@ -2797,13 +2773,13 @@ mod tests {
             .actions
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .expect("Failed to convert actions1");
         let actions2: Vec<i32> = batch2
             .actions
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .expect("Failed to convert actions2");
         assert_eq!(actions1, actions2);
     }
@@ -2812,8 +2788,8 @@ mod tests {
     fn test_gpu_ring_buffer_sample_with_rng_different_seeds() {
         use rand::{rngs::StdRng, SeedableRng};
 
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(1000, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(1000, 4, &device);
 
         // Fill buffer with distinct transitions
         for i in 0..500 {
@@ -2842,13 +2818,13 @@ mod tests {
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states1");
         let states2: Vec<f32> = batch2
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states2");
 
         // Very unlikely to be identical with different seeds
@@ -2862,8 +2838,8 @@ mod tests {
     fn test_gpu_ring_buffer_sample_with_rng_insufficient_samples() {
         use rand::{rngs::StdRng, SeedableRng};
 
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Push only 5 transitions
         for i in 0..5 {
@@ -2887,8 +2863,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_creation() {
-        let device = Default::default();
-        let buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let buffer = GpuRingBuffer::new(100, 4, &device);
         assert_eq!(buffer.capacity(), 100);
         assert_eq!(buffer.len(), 0);
         assert!(buffer.is_empty());
@@ -2897,8 +2873,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_push() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Create sample tensors
         let state = Tensor::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
@@ -2913,8 +2889,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_sample() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Push multiple transitions
         for i in 0..50 {
@@ -2939,8 +2915,8 @@ mod tests {
     #[test]
     fn test_gpu_ring_buffer_circular() {
         // Test that buffer wraps around correctly
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(10, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(10, 4, &device);
 
         // Fill beyond capacity
         for i in 0..15 {
@@ -2961,8 +2937,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_clear() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Fill buffer
         for i in 0..50 {
@@ -2983,8 +2959,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_insufficient_samples() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Push only 5 transitions
         for i in 0..5 {
@@ -3003,8 +2979,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_sample_varied_results() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(1000, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(1000, 4, &device);
 
         // Fill buffer with distinct transitions
         for i in 0..500 {
@@ -3024,8 +3000,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_lazy_allocation() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Before first push, tensors are not allocated
         // (We can't directly test this, but we can verify it works after push)
@@ -3042,8 +3018,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_done_flags() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Push transitions with specific done flags
         let state = Tensor::from_floats([[1.0, 2.0, 3.0, 4.0]], &device);
@@ -3061,8 +3037,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_actions_int_type() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(100, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(100, 4, &device);
 
         // Push transitions with different actions
         for i in 0..10 {
@@ -3080,8 +3056,8 @@ mod tests {
 
     #[test]
     fn test_gpu_ring_buffer_capacity_boundary() {
-        let device = Default::default();
-        let mut buffer = GpuRingBuffer::<TestBackend>::new(10, 4, &device);
+        let device = Device::flex().autodiff();
+        let mut buffer = GpuRingBuffer::new(10, 4, &device);
 
         // Fill exactly to capacity
         for i in 0..10 {
@@ -3179,14 +3155,14 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_all_tensor_shapes() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let transitions = vec![
             Transition::new(vec![1.0, 2.0, 3.0], 0, 0.5, vec![1.1, 2.1, 3.1], false),
             Transition::new(vec![4.0, 5.0, 6.0], 1, -0.3, vec![4.1, 5.1, 6.1], true),
         ];
 
-        let batch = TensorTransitionBatch::<TestBackend>::from_transitions(
+        let batch = TensorTransitionBatch::from_transitions(
             &transitions,
             3, // state_dim
             &device,
@@ -3229,7 +3205,7 @@ mod tests {
 
     #[test]
     fn test_tensor_transition_batch_single_element_batch() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let transitions = vec![Transition::new(
             vec![7.0, 8.0],
@@ -3239,8 +3215,7 @@ mod tests {
             true,
         )];
 
-        let batch =
-            TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 2, &device);
+        let batch = TensorTransitionBatch::from_transitions(&transitions, 2, &device);
 
         // Verify single-element batch shapes
         assert_eq!(batch.batch_size(), 1);
@@ -3255,7 +3230,7 @@ mod tests {
             .states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert states");
         assert_eq!(states_data, vec![7.0, 8.0]);
 
@@ -3263,14 +3238,14 @@ mod tests {
             .dones
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert dones");
         assert_eq!(dones_data, vec![1.0]); // true -> 1.0
     }
 
     #[test]
     fn test_tensor_transition_batch_large_batch() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Create a larger batch
         let transitions: Vec<Transition> = (0..256)
@@ -3285,8 +3260,7 @@ mod tests {
             })
             .collect();
 
-        let batch =
-            TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, 64, &device);
+        let batch = TensorTransitionBatch::from_transitions(&transitions, 64, &device);
 
         // Verify large batch shapes
         assert_eq!(batch.batch_size(), 256);
@@ -3302,7 +3276,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_push_and_len() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
+        let mut buffer = HybridRingBuffer::new(100, 4);
         buffer.push(
             vec![1.0, 2.0, 3.0, 4.0],
             0,
@@ -3324,7 +3298,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_wraparound() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(10, 4);
+        let mut buffer = HybridRingBuffer::new(10, 4);
         for i in 0..20 {
             buffer.push(
                 vec![i as f32; 4],
@@ -3340,8 +3314,8 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_batch() {
-        let device = Default::default();
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(100, 4);
         for i in 0..50 {
             buffer.push(
                 vec![i as f32; 4],
@@ -3363,14 +3337,14 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_sample_none_when_empty() {
-        let device = Default::default();
-        let buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
+        let device = Device::flex().autodiff();
+        let buffer = HybridRingBuffer::new(100, 4);
         assert!(buffer.sample_batch(10, &device).is_none());
     }
 
     #[test]
     fn test_hybrid_buffer_clear() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
+        let mut buffer = HybridRingBuffer::new(100, 4);
         for i in 0..50 {
             buffer.push(
                 vec![i as f32; 4],
@@ -3388,7 +3362,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_fill_random() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
+        let mut buffer = HybridRingBuffer::new(100, 4);
         buffer.fill_random(50, 10, 4);
         assert_eq!(buffer.len(), 50);
         assert!(buffer.can_sample(32));
@@ -3396,7 +3370,7 @@ mod tests {
 
     #[test]
     fn test_hybrid_buffer_fill_random_caps_at_capacity() {
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(10, 4);
+        let mut buffer = HybridRingBuffer::new(10, 4);
         buffer.fill_random(50, 10, 4);
         assert_eq!(buffer.len(), 10); // Capped at capacity
         assert!(buffer.is_full());
@@ -3426,7 +3400,7 @@ mod tests {
     fn test_hybrid_ring_buffer_fill_stratified() {
         use crate::warmup::{WarmupConfig, WarmupStrategy};
 
-        let mut buffer = HybridRingBuffer::<TestBackend>::new(100, 20);
+        let mut buffer = HybridRingBuffer::new(100, 20);
         let config = WarmupConfig::new(10, 20).with_strategy(WarmupStrategy::stratified(10));
 
         buffer.fill_stratified(&config);

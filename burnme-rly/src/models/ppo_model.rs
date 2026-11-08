@@ -7,7 +7,7 @@
 use burn::module::Module;
 use burn::nn::{Linear, LinearConfig};
 use burn::tensor::activation::{log_softmax, relu, softmax};
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
 use burn::tensor::{Int, Tensor};
 
 #[derive(Clone, Debug)]
@@ -53,14 +53,14 @@ impl PpoModelConfig {
 }
 
 #[derive(Module, Debug)]
-pub struct PpoModel<B: Backend> {
-    shared_layers: Vec<Linear<B>>,
-    policy_head: Linear<B>,
-    value_head: Linear<B>,
+pub struct PpoModel {
+    shared_layers: Vec<Linear>,
+    policy_head: Linear,
+    value_head: Linear,
 }
 
-impl<B: Backend> PpoModel<B> {
-    pub fn new(config: PpoModelConfig, device: &B::Device) -> Self {
+impl PpoModel {
+    pub fn new(config: PpoModelConfig, device: &Device) -> Self {
         let mut shared_layers = Vec::new();
         let mut prev_dim = config.state_dim;
         for &hidden_dim in &config.hidden_layers {
@@ -81,7 +81,7 @@ impl<B: Backend> PpoModel<B> {
     /// Forward: returns (logits, value)
     /// - logits: [batch, action_dim] - action probabilities before softmax
     /// - value: [batch, 1] - state value estimate
-    pub fn forward(&self, input: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>) {
+    pub fn forward(&self, input: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
         let mut x = input;
         for layer in &self.shared_layers {
             x = relu(layer.forward(x));
@@ -106,29 +106,29 @@ impl<B: Backend> PpoModel<B> {
     /// - entropy: [batch] - policy entropy for each state
     pub fn evaluate_actions(
         &self,
-        states: Tensor<B, 2>,
-        actions: Tensor<B, 1, Int>,
-    ) -> (Tensor<B, 1>, Tensor<B, 1>, Tensor<B, 1>) {
+        states: Tensor<2>,
+        actions: Tensor<1, Int>,
+    ) -> (Tensor<1>, Tensor<1>, Tensor<1>) {
         let (logits, values) = self.forward(states);
 
         // Compute log_probs for taken actions
         let log_probs_full = log_softmax(logits.clone(), 1); // [batch, action_dim]
         let batch_size = actions.shape()[0];
         let actions_2d = actions.reshape([batch_size, 1]);
-        let log_probs: Tensor<B, 1> = log_probs_full.clone().gather(1, actions_2d).squeeze();
+        let log_probs: Tensor<1> = log_probs_full.clone().gather(1, actions_2d).squeeze();
 
         // Compute entropy: -sum(p * log_p)
         let probs = softmax(logits, 1);
-        let entropy: Tensor<B, 1> = -(probs * log_probs_full).sum_dim(1).squeeze();
+        let entropy: Tensor<1> = -(probs * log_probs_full).sum_dim(1).squeeze();
 
         // Squeeze values from [batch, 1] to [batch]
-        let values_squeezed: Tensor<B, 1> = values.squeeze();
+        let values_squeezed: Tensor<1> = values.squeeze();
 
         (log_probs, values_squeezed, entropy)
     }
 
     /// Select action using greedy selection (no exploration)
-    pub fn select_action(&self, state: Tensor<B, 2>) -> usize {
+    pub fn select_action(&self, state: Tensor<2>) -> usize {
         let (logits, _) = self.forward(state);
         let best_action = logits.argmax(1);
         let action_data = best_action.into_data().convert::<i32>();
@@ -139,7 +139,7 @@ impl<B: Backend> PpoModel<B> {
     }
 
     /// Select actions for a batch of states using greedy selection
-    pub fn select_action_batched(&self, states: Tensor<B, 2>) -> Vec<usize> {
+    pub fn select_action_batched(&self, states: Tensor<2>) -> Vec<usize> {
         let (logits, _) = self.forward(states);
         let best_actions = logits.argmax(1);
         let best_actions_data: Vec<i32> = best_actions
@@ -156,13 +156,12 @@ impl<B: Backend> PpoModel<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
 
     #[test]
     fn test_ppo_model_creation() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = PpoModelConfig::new(32, vec![64], 10);
-        let model: PpoModel<NdArray> = PpoModel::new(config, &device);
+        let model: PpoModel = PpoModel::new(config, &device);
         let (logits, value) = model.forward(Tensor::zeros([1, 32], &device));
         assert_eq!(logits.dims(), [1, 10]);
         assert_eq!(value.dims(), [1, 1]);
@@ -170,9 +169,9 @@ mod tests {
 
     #[test]
     fn test_ppo_model_batch() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = PpoModelConfig::new(16, vec![32, 64], 5);
-        let model: PpoModel<NdArray> = PpoModel::new(config, &device);
+        let model: PpoModel = PpoModel::new(config, &device);
         let (logits, value) = model.forward(Tensor::ones([4, 16], &device));
         assert_eq!(logits.dims(), [4, 5]);
         assert_eq!(value.dims(), [4, 1]);
@@ -180,9 +179,9 @@ mod tests {
 
     #[test]
     fn test_evaluate_actions() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = PpoModelConfig::new(10, vec![16], 4);
-        let model: PpoModel<NdArray> = PpoModel::new(config, &device);
+        let model: PpoModel = PpoModel::new(config, &device);
         let states = Tensor::ones([3, 10], &device);
         let actions = Tensor::from_data([0, 1, 2], &device);
         let (log_probs, values, entropy) = model.evaluate_actions(states, actions);
@@ -193,18 +192,18 @@ mod tests {
 
     #[test]
     fn test_select_action() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = PpoModelConfig::new(10, vec![16], 4);
-        let model: PpoModel<NdArray> = PpoModel::new(config, &device);
+        let model: PpoModel = PpoModel::new(config, &device);
         let action = model.select_action(Tensor::ones([1, 10], &device));
         assert!(action < 4);
     }
 
     #[test]
     fn test_select_action_batched() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = PpoModelConfig::new(10, vec![16], 4);
-        let model: PpoModel<NdArray> = PpoModel::new(config, &device);
+        let model: PpoModel = PpoModel::new(config, &device);
         let states = Tensor::ones([5, 10], &device);
         let actions = model.select_action_batched(states);
         assert_eq!(actions.len(), 5);

@@ -1,6 +1,5 @@
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::AdamConfig;
-use burn::tensor::backend::AutodiffBackend;
 
 /// Base configuration struct shared by all RL trainers
 #[derive(Debug, Clone)]
@@ -100,9 +99,7 @@ impl TrainerConfigBase {
     }
 
     /// Build Adam optimizer with standard RL hyperparameters.
-    pub fn build_adam<M: burn::module::AutodiffModule<B>, B: AutodiffBackend>(
-        &self,
-    ) -> burn::optim::adaptor::OptimizerAdaptor<burn::optim::Adam, M, B> {
+    pub fn build_adam<M: burn::module::Module>(&self) -> burn::optim::ModuleOptimizer {
         AdamConfig::new()
             .with_beta_1(0.9)
             .with_beta_2(0.999)

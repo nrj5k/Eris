@@ -17,14 +17,14 @@ use crate::training::checkpoint::{CheckpointMetadata, Checkpointable};
 /// while the enhanced features are used by the Q-network to determine
 /// the Q-values for actions.
 #[derive(Module, Debug)]
-pub struct ContextualBandit<B: Backend> {
+pub struct ContextualBandit {
     // Feature extraction layers
-    fc1: Linear<B>, // state_dim -> hidden_dim
-    fc2: Linear<B>, // hidden_dim -> hidden_dim * 2
+    fc1: Linear, // state_dim -> hidden_dim
+    fc2: Linear, // hidden_dim -> hidden_dim * 2
 
     // Output heads
-    feature_head: Linear<B>, // hidden_dim * 2 -> feature_dim
-    score_head: Linear<B>,   // hidden_dim * 2 -> 1
+    feature_head: Linear, // hidden_dim * 2 -> feature_dim
+    score_head: Linear,   // hidden_dim * 2 -> 1
 
     activation: Relu,
     sigmoid: Sigmoid,
@@ -75,7 +75,7 @@ impl ContextualBanditConfig {
         since = "0.2.0",
         note = "Use `eris::config::BanditConfig` with builder pattern instead"
     )]
-    pub fn init<B: Backend>(&self, device: &B::Device) -> ContextualBandit<B> {
+    pub fn init(&self, device: &Device) -> ContextualBandit {
         log::warn!(
             "ContextualBanditConfig is deprecated. Use eris::config::BanditConfig with builder pattern"
         );
@@ -101,7 +101,7 @@ impl ContextualBanditConfig {
     }
 }
 
-impl<B: Backend> ContextualBandit<B> {
+impl ContextualBandit {
     /// Forward pass for contextual bandit
     ///
     /// # Arguments
@@ -111,7 +111,7 @@ impl<B: Backend> ContextualBandit<B> {
     /// * (features, importance_score) where:
     ///   - features: [batch_size, feature_dim] - Enhanced features for Q-network
     ///   - importance_score: [batch_size, 1] - Importance score in [0, 1]
-    pub fn forward(&self, x: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>) {
+    pub fn forward(&self, x: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
         // Feature extraction
         let x = self.activation.forward(self.fc1.forward(x));
         let x = self.activation.forward(self.fc2.forward(x));
@@ -126,7 +126,7 @@ impl<B: Backend> ContextualBandit<B> {
     }
 }
 
-impl<B: Backend> Checkpointable<B> for ContextualBandit<B> {
+impl Checkpointable for ContextualBandit {
     fn checkpoint_name(&self) -> &str {
         "contextual_bandit"
     }
@@ -151,7 +151,7 @@ impl<B: Backend> Checkpointable<B> for ContextualBandit<B> {
         )
     }
 
-    fn model(&self) -> &impl Module<B> {
+    fn model(&self) -> &impl Module {
         self
     }
 }

@@ -1,3 +1,10 @@
+<!-- CHECKPOINT FORMAT (burn 0.22 migration, 2026-11-08): all
+     .mpk references below are historical (burn 0.21 MessagePack
+     recorder). The migrated code writes and reads burnpack .bpk
+     files (model.bpk, target_model.bpk, q_network.bpk, ...).
+     Legacy .mpk checkpoints cannot be read by burn 0.22 directly;
+     export via burn-store in a 0.21 project to migrate weights. -->
+
 # Eris Training Guide
 
 This guide provides comprehensive instructions for training and using the eris reinforcement learning system for multi-tier storage optimization.

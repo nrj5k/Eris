@@ -1,7 +1,6 @@
-use burn::module::AutodiffModule;
-use burn::optim::adaptor::OptimizerAdaptor;
-use burn::optim::{Adam, GradientsParams, Optimizer};
-use burn::tensor::backend::AutodiffBackend;
+use burn::optim::GradientsParams;
+use burn::optim::ModuleOptimizer;
+use burn::tensor::Device;
 use burn::tensor::{Int, Tensor};
 
 use crate::buffer::GpuRingBuffer;
@@ -14,7 +13,7 @@ use crate::trainers::base::{TrainerConfig, TrainerConfigBase};
 /// Trait for modules that can compute Q-values
 ///
 /// This extends AutodiffModule with a forward method for Q-value computation.
-pub trait QNetwork<B: AutodiffBackend>: AutodiffModule<B> {
+pub trait QNetwork: burn::module::Module {
     /// Forward pass returning Q-values
     ///
     /// # Arguments
@@ -22,7 +21,7 @@ pub trait QNetwork<B: AutodiffBackend>: AutodiffModule<B> {
     ///
     /// # Returns
     /// Q-values tensor \[batch_size, action_dim\]
-    fn forward_q(&self, states: Tensor<B, 2>) -> Tensor<B, 2>;
+    fn forward_q(&self, states: Tensor<2>) -> Tensor<2>;
 }
 
 /// Training hyperparameters for DQNTrainer
@@ -146,13 +145,13 @@ impl DQNTrainerConfig {
 }
 
 /// DQN Trainer with Double DQN and GPU-native operations
-pub struct DQNTrainer<B: AutodiffBackend, M: QNetwork<B>> {
+pub struct DQNTrainer<M: QNetwork> {
     /// Policy network (online)
     pub q_network: M,
     /// Target network (frozen copy)
     pub target_network: M,
     /// Experience replay buffer
-    pub buffer: GpuRingBuffer<B>,
+    pub buffer: GpuRingBuffer,
     /// Training configuration
     pub config: DQNTrainerConfig,
     /// Training step counter
@@ -160,35 +159,36 @@ pub struct DQNTrainer<B: AutodiffBackend, M: QNetwork<B>> {
     /// Current exploration rate
     pub epsilon: f32,
     /// Device for tensor operations
-    pub device: B::Device,
+    pub device: Device,
     /// Optimizer for training
-    pub optimizer: OptimizerAdaptor<Adam, M, B>,
+    pub optimizer: ModuleOptimizer,
     /// Async loss accumulation - avoids GPU→CPU sync every step (Metis optimization)
-    loss_accumulator: LossAccumulator<B>,
+    loss_accumulator: LossAccumulator,
     /// Whether warmup phase is complete
     pub warmup_complete: bool,
     /// Episode counter
     pub episode_count: usize,
 }
 
-impl<B: AutodiffBackend, M: QNetwork<B> + Clone> DQNTrainer<B, M> {
+impl<M: QNetwork + Clone> DQNTrainer<M> {
     /// Create a new DQN trainer
     pub fn new(
         q_network: M,
         state_dim: usize,
         config: DQNTrainerConfig,
-        device: B::Device,
+        device: Device,
     ) -> Result<Self, String> {
         config.validate()?;
 
-        // Materialize params before cloning the target network (burn 0.21
-        // lazy init — see MetisV2Policy::new for the full rationale).
-        let warm = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        // Materialize params before cloning the target network —
+        // training-state warm forward (see MetisV2Policy::new for the
+        // full rationale).
+        let warm = Tensor::<2>::zeros([1, state_dim], &device);
         let _ = q_network.forward_q(warm);
         let target_network = q_network.clone();
         let buffer = GpuRingBuffer::new(config.base.buffer_capacity, state_dim, &device);
 
-        let optimizer = config.base.build_adam::<M, B>();
+        let optimizer = config.base.build_adam::<M>();
 
         // Initialize loss accumulator (async loss - Metis optimization)
         let loss_accumulator = LossAccumulator::new(config.base.loss_sync_freq, &device);
@@ -209,23 +209,23 @@ impl<B: AutodiffBackend, M: QNetwork<B> + Clone> DQNTrainer<B, M> {
     }
 
     /// Forward pass through policy network
-    fn forward_q_values(&self, states: Tensor<B, 2>) -> Tensor<B, 2> {
+    fn forward_q_values(&self, states: Tensor<2>) -> Tensor<2> {
         self.q_network.forward_q(states)
     }
 
     /// Select best actions for next states (Double DQN)
-    fn select_best_actions(&self, next_states: Tensor<B, 2>) -> Tensor<B, 1, Int> {
+    fn select_best_actions(&self, next_states: Tensor<2>) -> Tensor<1, Int> {
         let next_q = self.q_network.forward_q(next_states);
         next_q.argmax(1).squeeze::<1>()
     }
 
     /// Forward pass through target network
-    fn forward_target_q(&self, next_states: Tensor<B, 2>) -> Tensor<B, 2> {
+    fn forward_target_q(&self, next_states: Tensor<2>) -> Tensor<2> {
         self.target_network.forward_q(next_states)
     }
 
     /// Backward pass and optimizer step
-    fn backward_and_step(&mut self, loss: Tensor<B, 1>) {
+    fn backward_and_step(&mut self, loss: Tensor<1>) {
         let grads = loss.backward();
         let grads_params = GradientsParams::from_grads(grads, &self.q_network);
 
@@ -370,8 +370,7 @@ impl<B: AutodiffBackend, M: QNetwork<B> + Clone> DQNTrainer<B, M> {
         episode: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let config = || self.q_network.clone();
-        let (loaded_model, metadata) =
-            load_checkpoint::<B, M>(directory, name, episode, &self.device, config)?;
+        let (loaded_model, metadata) = load_checkpoint(directory, name, episode, config)?;
         self.q_network = loaded_model;
         self.step_count = metadata.step_count;
         self.epsilon = metadata.epsilon;

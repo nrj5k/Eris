@@ -12,11 +12,10 @@
 use crate::buffer::{HybridRingBuffer, TensorTransitionBatch};
 use crate::models::metis_v2_model::MetisV2Model;
 use burn::grad_clipping::GradientClippingConfig;
-use burn::module::{AutodiffModule, Module};
-use burn::optim::adaptor::OptimizerAdaptor;
-use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
-use burn::tensor::backend::AutodiffBackend;
-use burn::tensor::{Distribution, Int, Tensor, TensorData};
+use burn::module::Module;
+use burn::optim::ModuleOptimizer;
+use burn::optim::{AdamConfig, GradientsParams};
+use burn::tensor::{Device, Distribution, Int, Tensor, TensorData};
 
 /// Configuration for MetisV2Policy
 #[derive(Debug, Clone)]
@@ -123,19 +122,15 @@ impl MetisV2Config {
     }
 }
 
-pub struct MetisV2Policy<B: AutodiffBackend>
-where
-    MetisV2Model<B>: burn::module::AutodiffModule<B, InnerModule = MetisV2Model<B::InnerBackend>>,
-    B::InnerBackend: burn::tensor::backend::Backend,
-{
+pub struct MetisV2Policy {
     /// Fused bandit + DQN model (flat, derived Module)
-    pub model: MetisV2Model<B>,
+    pub model: MetisV2Model,
     /// Frozen target copy
-    pub target_model: MetisV2Model<B>,
+    pub target_model: MetisV2Model,
     /// Adam optimizer with gradient clipping
-    pub optimizer: OptimizerAdaptor<Adam, MetisV2Model<B>, B>,
+    pub optimizer: ModuleOptimizer,
     /// Replay buffer (CPU-side storage)
-    pub buffer: HybridRingBuffer<B>,
+    pub buffer: HybridRingBuffer,
     /// Configuration
     pub config: MetisV2Config,
     /// Training step count
@@ -143,16 +138,12 @@ where
     /// Current exploration rate
     pub epsilon: f32,
     /// Device
-    pub device: B::Device,
+    pub device: Device,
     /// Warmup phase complete flag
     pub warmup_complete: bool,
 }
 
-impl<B: AutodiffBackend> MetisV2Policy<B>
-where
-    MetisV2Model<B>: burn::module::AutodiffModule<B, InnerModule = MetisV2Model<B::InnerBackend>>,
-    B::InnerBackend: burn::tensor::backend::Backend,
-{
+impl MetisV2Policy {
     /// Create a new MetisV2 policy around the fused model.
     ///
     /// # Arguments
@@ -160,30 +151,30 @@ where
     /// * `config` - Policy configuration
     /// * `device` - Compute device
     #[allow(dead_code)]
-    pub fn new(
-        model: MetisV2Model<B>,
-        config: MetisV2Config,
-        device: B::Device,
-    ) -> Result<Self, String> {
+    pub fn new(model: MetisV2Model, config: MetisV2Config, device: Device) -> Result<Self, String> {
         config.validate()?;
 
-        // Materialize params BEFORE cloning the target (burn 0.21 lazy
-        // init): the model arrives freshly constructed from the runner,
-        // and a clone of un-materialized params materializes the two
-        // copies independently — target would silently differ from online
-        // until the first hard update (review WP-2.1/R3; the same latent
-        // bug was found in DQN/Catcher where the target was an independent
-        // random init outright).
-        let warm = Tensor::<B, 2>::zeros([1, model.state_dim], &device);
-        let _ = model.valid().forward(warm.inner());
-        let target_model = model.clone();
+        // Materialize params BEFORE cloning the target. burn 0.22 keeps
+        // lazy param init but cloning now SHARES the initialization state
+        // (the 0.21 bug that made the two copies materialize
+        // independently is fixed upstream). The warm forward still runs —
+        // through the TRAINING model, so params materialize as
+        // gradient-tracking leaves on the autodiff device; materializing
+        // through a valid() snapshot instead would first materialize them
+        // in a non-autodiff context and the online model would never
+        // build a graph (Tensor::backward panics: "requires a tracked
+        // autodiff tensor").
+        let warm = Tensor::<2>::zeros([1, model.state_dim], &device);
+        let _ = model.forward(warm);
+        // The target is the non-autodiff snapshot: it is only ever read.
+        let target_model = model.valid();
         let optimizer = AdamConfig::new()
             .with_beta_1(0.9)
             .with_beta_2(0.999)
             .with_epsilon(1e-8)
             .with_grad_clipping(Some(GradientClippingConfig::Norm(config.max_gradient_norm)))
             .init();
-        let buffer = HybridRingBuffer::<B>::new(config.buffer_capacity, model.state_dim);
+        let buffer = HybridRingBuffer::new(config.buffer_capacity, model.state_dim);
         let epsilon = config.epsilon_start;
 
         Ok(Self {
@@ -218,7 +209,9 @@ where
                 .step_count
                 .is_multiple_of(self.config.target_update_freq)
         {
-            self.target_model = AutodiffModule::<B>::from_inner(self.model.valid());
+            // burn 0.22: valid() returns a same-type snapshot (autodiff off);
+            // no from_inner round-trip needed anymore.
+            self.target_model = self.model.valid();
         }
     }
 
@@ -236,7 +229,7 @@ where
     ///
     /// ONE autodiff graph per step (the training forward). Double-DQN action
     /// selection and target evaluation run on the inner (non-autodiff) backend.
-    pub fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    pub fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch) -> f32 {
         let batch_size = batch.states.shape()[0];
 
         // 1. Single fused forward: (features, importance, q_values).
@@ -253,14 +246,14 @@ where
         let best_actions = next_q_policy.argmax(1).reshape([batch_size, 1]);
 
         let next_q_target = self.target_model.valid().forward(next_states.inner()).2;
-        let max_next_q = Tensor::<B, 2>::from_inner(next_q_target.gather(1, best_actions));
+        let max_next_q = Tensor::<2>::from_inner(next_q_target.gather(1, best_actions));
 
         // 4. TD target: r + gamma * max_next_q * (1 - done)
         let rewards = batch.rewards.clone();
         let target_q = rewards.clone()
-            + Tensor::<B, 2>::full_like(&rewards, self.config.gamma)
+            + Tensor::<2>::full_like(&rewards, self.config.gamma)
                 * max_next_q
-                * (Tensor::<B, 2>::ones_like(&batch.dones) - batch.dones.clone());
+                * (Tensor::<2>::ones_like(&batch.dones) - batch.dones.clone());
 
         // 5. DQN loss: MSE
         let dqn_loss = (current_q - target_q).powf_scalar(2.0).mean();
@@ -269,7 +262,7 @@ where
         let min_reward = rewards.clone().min().reshape([1, 1]);
         let max_reward = rewards.clone().max().reshape([1, 1]);
         let reward_range = max_reward - min_reward.clone();
-        let eps = Tensor::<B, 2>::full([1, 1], 1e-8, &self.device);
+        let eps = Tensor::<2>::full([1, 1], 1e-8, &self.device);
         let normalized_rewards = (rewards.clone() - min_reward) / (reward_range + eps);
 
         let bandit_loss = (importance - normalized_rewards).powf_scalar(2.0).mean();
@@ -307,27 +300,23 @@ where
 // GpuTrainable Trait Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::traits::GpuTrainable<B, HybridRingBuffer<B>> for MetisV2Policy<B>
-where
-    MetisV2Model<B>: burn::module::AutodiffModule<B, InnerModule = MetisV2Model<B::InnerBackend>>,
-    B::InnerBackend: burn::tensor::backend::Backend,
-{
-    fn buffer_mut(&mut self) -> &mut HybridRingBuffer<B> {
+impl crate::traits::GpuTrainable<HybridRingBuffer> for MetisV2Policy {
+    fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.buffer
     }
 
-    fn buffer(&self) -> &HybridRingBuffer<B> {
+    fn buffer(&self) -> &HybridRingBuffer {
         &self.buffer
     }
 
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
         self.train_step_gpu_impl(batch)
     }
 
     fn train_step_gpu_native(
         &mut self,
         _steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
     ) -> Option<f32> {
         let batch_size = self.effective_batch_size();
         let batch = self.buffer.sample_batch(batch_size, device)?;
@@ -376,7 +365,7 @@ where
         self.config.warmup_batch_size
     }
 
-    fn device(&self) -> &B::Device {
+    fn device(&self) -> &Device {
         &self.device
     }
 
@@ -397,27 +386,23 @@ where
     }
 
     fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
-
-        // NOTE (burn 0.21 semantics): params initialize lazily on first
-        // val(). Every production save happens after training (params long
-        // materialized), so the file holds the trained weights; but saving
-        // a never-forwarded model would materialize the clone's params at
-        // the save-time RNG position — see the forward-equivalence
-        // round-trip test for the pinned details.
+        // NOTE (burn 0.22 semantics): params still initialize lazily, but
+        // cloning now SHARES the initialization state (fixed upstream in
+        // 0.22). Production saves happen after training (params long
+        // materialized), so the file holds the trained weights. See the
+        // forward-equivalence round-trip test for the pinned details.
         let checkpoint_dir = std::path::Path::new(path);
         std::fs::create_dir_all(checkpoint_dir)?;
 
-        // Save model
-        let model_path = checkpoint_dir.join("model.mpk");
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-        self.model.clone().save_file(&model_path, &recorder)?;
+        // Save model (burn 0.22: burnpack records; the .bpk extension is
+        // appended automatically and no recorder/precision settings exist
+        // anymore — the legacy .mpk format is not written or read).
+        self.model.clone().save_file(checkpoint_dir.join("model"))?;
 
         // Save target model
-        let target_path = checkpoint_dir.join("target_model.mpk");
         self.target_model
             .clone()
-            .save_file(&target_path, &recorder)?;
+            .save_file(checkpoint_dir.join("target_model"))?;
 
         // Save metadata
         use crate::Checkpointable as _;
@@ -429,24 +414,20 @@ where
     }
 
     fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
-
         let checkpoint_dir = std::path::Path::new(path);
 
-        // Load model
-        let model_path = checkpoint_dir.join("model.mpk");
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+        // Load model (burn 0.22 burnpack; weights are loaded onto the
+        // model's existing device — the .bpk extension is appended).
         self.model = self
             .model
             .clone()
-            .load_file(&model_path, &recorder, &self.device)?;
+            .try_load_file(checkpoint_dir.join("model"))?;
 
         // Load target model
-        let target_path = checkpoint_dir.join("target_model.mpk");
-        self.target_model =
-            self.target_model
-                .clone()
-                .load_file(&target_path, &recorder, &self.device)?;
+        self.target_model = self
+            .target_model
+            .clone()
+            .try_load_file(checkpoint_dir.join("target_model"))?;
 
         // Restore scalar training state if metadata exists.
         // Optimizer internal state is reset; a training step will rebuild
@@ -481,11 +462,7 @@ where
 // Checkpointable Trait Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::Checkpointable<B> for MetisV2Policy<B>
-where
-    MetisV2Model<B>: burn::module::AutodiffModule<B, InnerModule = MetisV2Model<B::InnerBackend>>,
-    B::InnerBackend: burn::tensor::backend::Backend,
-{
+impl crate::Checkpointable for MetisV2Policy {
     fn checkpoint_name(&self) -> &str {
         "metis_v2"
     }
@@ -503,7 +480,7 @@ where
         metadata
     }
 
-    fn model(&self) -> &impl burn::module::Module<B> {
+    fn model(&self) -> &impl burn::module::Module {
         &self.model
     }
 }
@@ -512,15 +489,11 @@ where
 // BatchedActionSelector Trait Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::traits::BatchedActionSelector<B> for MetisV2Policy<B>
-where
-    MetisV2Model<B>: burn::module::AutodiffModule<B, InnerModule = MetisV2Model<B::InnerBackend>>,
-    B::InnerBackend: burn::tensor::backend::Backend,
-{
+impl crate::traits::BatchedActionSelector for MetisV2Policy {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
-        device: &B::Device,
+        device: &Device,
         action_dim: usize,
         epsilon: f32,
     ) -> Vec<usize> {
@@ -535,34 +508,34 @@ where
             .flat_map(|obs| obs.iter().map(|&x| x as f32))
             .collect();
         let state_dim = observations[0].len();
-        let states: Tensor<B, 2> =
+        let states: Tensor<2> =
             Tensor::from_data(TensorData::new(obs_data, [batch_size, state_dim]), device);
 
         // Inference on the inner (non-autodiff) backend: no graph construction.
         let inner_model = self.model.valid();
         let inner_states = states.inner();
         let (_features, _importance, q_values) = inner_model.forward(inner_states);
-        let q_values = Tensor::<B, 2>::from_inner(q_values);
+        let q_values = Tensor::<2>::from_inner(q_values);
 
         // Epsilon-greedy selection using GPU-native approach
         let random_vals =
-            Tensor::<B, 1>::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
+            Tensor::<1>::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
 
         // Get greedy actions: argmax of Q-values
         let greedy_actions_2d = q_values.argmax(1); // [batch_size, 1]
-        let greedy_actions: Tensor<B, 1, Int> = greedy_actions_2d.reshape([batch_size]); // [batch_size]
+        let greedy_actions: Tensor<1, Int> = greedy_actions_2d.reshape([batch_size]); // [batch_size]
 
         // Generate random actions on GPU [batch_size] with values in [0, action_dim)
-        let random_float = Tensor::<B, 1>::random(
+        let random_float = Tensor::<1>::random(
             [batch_size],
             Distribution::Uniform(0.0, action_dim as f64),
             device,
         );
-        let random_actions: Tensor<B, 1, Int> = random_float.int(); // [batch_size]
+        let random_actions: Tensor<1, Int> = random_float.int(); // [batch_size]
 
         // Create explore mask: random_vals < epsilon
-        let explore_mask = random_vals.lower_elem(epsilon as f64); // Tensor<B, 1, Bool>
-        let explore_int: Tensor<B, 1, Int> = explore_mask.int(); // 1 for explore, 0 for exploit
+        let explore_mask = random_vals.lower_elem(epsilon as f64); // Tensor<1, Bool>
+        let explore_int: Tensor<1, Int> = explore_mask.int(); // 1 for explore, 0 for exploit
 
         // Select actions: where explore_int == 1, use random; else use greedy
         let selected = random_actions.mask_where(explore_int.equal_elem(0), greedy_actions);
@@ -579,32 +552,19 @@ mod tests {
     use super::*;
     use crate::traits::{BatchedActionSelector, GpuTrainable};
     use crate::warmup::train_step_with_warmup;
-    use burn::backend::autodiff::Autodiff;
-    use burn::backend::ndarray::NdArrayDevice;
-    use burn::backend::NdArray;
 
-    type TestBackend = Autodiff<NdArray>;
-
-    fn make_test_batch(device: &NdArrayDevice) -> TensorTransitionBatch<TestBackend> {
+    fn make_test_batch(device: &Device) -> TensorTransitionBatch {
         let batch_size = 4;
         let state_dim = 8;
-        let states = Tensor::<TestBackend, 2>::random(
-            [batch_size, state_dim],
-            Distribution::Default,
-            device,
-        );
-        let next_states = Tensor::<TestBackend, 2>::random(
-            [batch_size, state_dim],
-            Distribution::Default,
-            device,
-        );
-        let actions = Tensor::<TestBackend, 2, Int>::from_data(
+        let states = Tensor::<2>::random([batch_size, state_dim], Distribution::Default, device);
+        let next_states =
+            Tensor::<2>::random([batch_size, state_dim], Distribution::Default, device);
+        let actions = Tensor::<2, Int>::from_data(
             TensorData::new(vec![0i64, 1, 2, 0], [batch_size, 1]).convert::<i64>(),
             device,
         );
-        let rewards =
-            Tensor::<TestBackend, 2>::random([batch_size, 1], Distribution::Default, device);
-        let dones = Tensor::<TestBackend, 2>::zeros([batch_size, 1], device);
+        let rewards = Tensor::<2>::random([batch_size, 1], Distribution::Default, device);
+        let dones = Tensor::<2>::zeros([batch_size, 1], device);
 
         TensorTransitionBatch {
             states,
@@ -637,15 +597,15 @@ mod tests {
 
     #[test]
     fn test_train_step_finite_loss() {
-        let device = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let mut config = MetisV2Config::default();
         config.batch_size = 4;
         config.warmup_batch_size = 2;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
-        let batch = make_test_batch(&device);
+        let batch = make_test_batch(&device.clone());
 
         for _ in 0..3 {
             let loss = policy.train_step_gpu_impl(&batch);
@@ -656,13 +616,13 @@ mod tests {
 
     #[test]
     fn test_policy_creation_dims() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
         let expected_epsilon = config.epsilon_start;
         let expected_buffer_capacity = config.buffer_capacity;
 
-        let policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
         assert_eq!(policy.model.state_dim, 8);
         assert_eq!(policy.epsilon, expected_epsilon);
@@ -672,12 +632,12 @@ mod tests {
 
     #[test]
     fn test_invalid_config_rejected() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let mut config = MetisV2Config::default();
         config.bandit_loss_weight = -0.5;
 
-        let result = MetisV2Policy::<TestBackend>::new(model, config, device);
+        let result = MetisV2Policy::new(model, config, device.clone());
         assert!(result.is_err());
         let err = result.err().unwrap();
         assert!(!err.is_empty(), "validation error must be non-empty");
@@ -685,10 +645,10 @@ mod tests {
 
     #[test]
     fn test_select_actions_bounds() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
         let observations: Vec<Vec<f64>> = (0..8)
             .map(|i| (0..8).map(|j| ((i * 8 + j) as f64) / 64.0).collect())
@@ -709,14 +669,14 @@ mod tests {
 
     #[test]
     fn test_warmup_completion_flips() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let mut config = MetisV2Config::default();
         config.batch_size = 4;
         config.warmup_batch_size = 4;
         config.buffer_capacity = 16;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
         assert!(!policy.warmup_complete);
 
         let state = vec![0.0f32; 8];
@@ -728,34 +688,34 @@ mod tests {
         }
         assert_eq!(policy.buffer.len(), 4);
 
-        let batch = make_test_batch(&device);
+        let batch = make_test_batch(&device.clone());
         let _loss = policy.train_step_gpu_impl(&batch);
         assert!(policy.warmup_complete);
     }
 
     #[test]
     fn test_target_update_clones_model() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
         policy.step_count = policy.config.target_update_freq;
         policy.update_target_network();
 
-        let x = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+        let x = Tensor::<2>::zeros([1, 8], &device.clone());
         let model_q = policy.model.valid().forward(x.clone().inner()).2;
         let target_q = policy.target_model.valid().forward(x.inner()).2;
 
         let model_vec = model_q
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap();
         let target_vec = target_q
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap();
 
         assert_eq!(model_vec.len(), target_vec.len());
@@ -777,10 +737,10 @@ mod tests {
     /// random init) and IDENTICAL Q-values after it, for a fixed input.
     #[test]
     fn test_checkpoint_roundtrip_forward_equivalence() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
         // Materialize params BEFORE saving. Burn 0.21 initializes params
         // lazily (first val()): saving a never-forwarded model materializes
@@ -789,7 +749,7 @@ mod tests {
         // real forward. Production saves always happen after training
         // (params long materialized), so this is a test-order concern only
         // — pinned here so nobody reintroduces it silently.
-        let warm = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+        let warm = Tensor::<2>::zeros([1, 8], &device.clone());
         let _ = policy.model.valid().forward(warm.inner());
 
         let checkpoint_path = std::env::temp_dir().join("metis_v2_policy_roundtrip_fwd");
@@ -801,10 +761,7 @@ mod tests {
             .expect("save_checkpoint should succeed");
 
         // Fixed input; Q-values of the ORIGINAL policy.
-        let x = Tensor::<TestBackend, 2>::from_floats(
-            [[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]],
-            &device,
-        );
+        let x = Tensor::<2>::from_floats([[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]], &device);
         let q_original = policy
             .model
             .valid()
@@ -812,14 +769,13 @@ mod tests {
             .2
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap();
 
         // A fresh policy is an independent random init: outputs differ.
-        let fresh_model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let fresh_model = MetisV2Model::new(8, 4, 3, &device);
         let mut fresh_policy =
-            MetisV2Policy::<TestBackend>::new(fresh_model, MetisV2Config::default(), device)
-                .unwrap();
+            MetisV2Policy::new(fresh_model, MetisV2Config::default(), device).unwrap();
         let q_fresh_pre = fresh_policy
             .model
             .valid()
@@ -827,7 +783,7 @@ mod tests {
             .2
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap();
         assert_ne!(
             q_original, q_fresh_pre,
@@ -845,7 +801,7 @@ mod tests {
             .2
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap();
         assert_eq!(
             q_original, q_loaded,
@@ -855,10 +811,10 @@ mod tests {
 
     #[test]
     fn test_checkpoint_roundtrip() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
         let checkpoint_path = std::env::temp_dir().join("metis_v2_policy_test");
         let path_str = checkpoint_path.to_str().unwrap();
@@ -868,14 +824,14 @@ mod tests {
             .save_checkpoint(path_str)
             .expect("save_checkpoint should succeed");
 
-        assert!(checkpoint_path.join("model.mpk").exists());
-        assert!(checkpoint_path.join("target_model.mpk").exists());
+        assert!(checkpoint_path.join("model.bpk").exists());
+        assert!(checkpoint_path.join("target_model.bpk").exists());
         assert!(checkpoint_path.join("metadata.json").exists());
 
-        let fresh_model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let fresh_model = MetisV2Model::new(8, 4, 3, &device.clone());
         let fresh_config = MetisV2Config::default();
         let mut fresh_policy =
-            MetisV2Policy::<TestBackend>::new(fresh_model, fresh_config, device).unwrap();
+            MetisV2Policy::new(fresh_model, fresh_config, device.clone()).unwrap();
 
         // Mutate scalar state before saving so we can verify restoration.
         let saved_step_count = 42usize;
@@ -910,10 +866,10 @@ mod tests {
 
     #[test]
     fn test_save_checkpoint_populates_metadata() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let config = MetisV2Config::default();
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
         let checkpoint_path = std::env::temp_dir().join("metis_v2_policy_metadata_test");
         let path_str = checkpoint_path.to_str().unwrap();
@@ -959,14 +915,14 @@ mod tests {
 
     #[test]
     fn test_train_step_returns_true_loss_every_step() {
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let mut config = MetisV2Config::default();
         config.batch_size = 4;
         config.warmup_batch_size = 4;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
-        let batch = make_test_batch(&device);
+        let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
+        let batch = make_test_batch(&device.clone());
 
         for step in 0..6 {
             let loss = policy.train_step_gpu_impl(&batch);
@@ -986,15 +942,15 @@ mod tests {
         // directly stayed green while the coordinator entry path
         // (train_step_gpu_native via warmup::train_step_with_warmup) never
         // incremented. This test drives the REAL entry path.
-        let device: NdArrayDevice = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(8, 4, 3, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(8, 4, 3, &device);
         let mut config = MetisV2Config::default();
         config.batch_size = 4;
         config.warmup_batch_size = 4;
         config.buffer_capacity = 16;
         config.target_update_freq = 4;
 
-        let mut policy = MetisV2Policy::<TestBackend>::new(model, config, device).unwrap();
+        let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
         // Fill the buffer with 4 diverse transitions (state_dim = 8) so the
         // model actually learns and target updates become detectable.
@@ -1006,8 +962,8 @@ mod tests {
         assert_eq!(policy.buffer.len(), 4);
 
         // Helper: read deterministic target q-values on a zero input.
-        let target_q_snapshot = |policy: &MetisV2Policy<TestBackend>| {
-            let x = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+        let target_q_snapshot = |policy: &MetisV2Policy| {
+            let x = Tensor::<2>::zeros([1, 8], &device);
             policy
                 .target_model
                 .valid()
@@ -1015,7 +971,7 @@ mod tests {
                 .2
                 .into_data()
                 .convert::<f32>()
-                .to_vec::<f32>()
+                .try_to_vec::<f32>()
                 .unwrap()
         };
 

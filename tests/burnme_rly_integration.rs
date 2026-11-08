@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod integration_tests {
-    use burnme_rly::{should_train, DiscreteSpace, GpuTrainable, TrainingConfig, TrainingMetrics};
+    use burnme_rly::{should_train, DiscreteSpace, TrainingConfig, TrainingMetrics};
 
     #[test]
     fn test_types_are_accessible() {

@@ -16,9 +16,9 @@
 //! - Keep both during transition period
 
 use burn::grad_clipping::GradientClippingConfig;
-use burn::optim::adaptor::OptimizerAdaptor;
-use burn::optim::{Adam, AdamConfig, GradientsAccumulator, GradientsParams, Optimizer};
-use burn::tensor::backend::AutodiffBackend;
+use burn::optim::ModuleOptimizer;
+use burn::optim::{AdamConfig, GradientsAccumulator, GradientsParams};
+use burn::tensor::Device;
 use burn::tensor::{Int, Tensor, TensorData};
 use std::path::Path;
 
@@ -91,13 +91,13 @@ impl Default for TrainingConfig {
 /// - Target network for stability
 /// - Epsilon-greedy exploration
 /// - Gradient clipping for stability
-pub struct CombinedAgent<B: AutodiffBackend> {
+pub struct CombinedAgent {
     /// Policy network (online network)
-    pub model: CombinedModel<B>,
+    pub model: CombinedModel,
     /// Target network (frozen copy)
-    pub target_model: CombinedModel<B>,
+    pub target_model: CombinedModel,
     /// Experience replay buffer (hybrid CPU/GPU ring buffer for efficient sampling)
-    pub buffer: HybridRingBuffer<B>,
+    pub buffer: HybridRingBuffer,
     /// Training configuration
     pub config: TrainingConfig,
     /// Model configuration (needed for reload)
@@ -107,13 +107,13 @@ pub struct CombinedAgent<B: AutodiffBackend> {
     /// Training step counter
     pub step_count: usize,
     /// Device
-    pub device: B::Device,
+    pub device: Device,
     /// Accumulated gradients for gradient accumulation
-    accumulated_grads: GradientsAccumulator<CombinedModel<B>>,
+    accumulated_grads: GradientsAccumulator<CombinedModel>,
     /// Current accumulation step counter
     accumulation_counter: usize,
     /// Accumulated loss on GPU for async reporting
-    accumulated_loss: Tensor<B, 1>,
+    accumulated_loss: Tensor<1>,
     /// Number of losses accumulated
     accumulated_loss_count: usize,
     /// Frequency of loss sync to CPU (0 = sync every step)
@@ -123,10 +123,10 @@ pub struct CombinedAgent<B: AutodiffBackend> {
     /// Whether warmup phase is complete
     pub warmup_complete: bool,
     /// Cached Adam optimizer (reused across steps instead of re-created)
-    optimizer: OptimizerAdaptor<Adam, CombinedModel<B>, B>,
+    optimizer: ModuleOptimizer,
 }
 
-impl<B: AutodiffBackend> CombinedAgent<B> {
+impl CombinedAgent {
     /// Create new agent
     ///
     /// # Arguments
@@ -139,7 +139,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
     pub fn new(
         config: TrainingConfig,
         model_config: CombinedBanditDQNConfig,
-        device: B::Device,
+        device: Device,
     ) -> Self {
         #[cfg(all(feature = "profiling", debug_assertions))]
         let _init_span = span!("agent_init", 0);
@@ -187,7 +187,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
     ///
     /// # Returns
     /// Training loss as f32
-    pub fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    pub fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
         let batch_size = batch.states.dims()[0];
         if batch_size == 0 {
             tracing::warn!("train_step_gpu called with empty batch");
@@ -196,13 +196,13 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
         // Tensors are already on GPU - no conversion needed!
         // Actions are [batch_size, 1] Int tensor -> squeeze to [batch_size]
-        let actions: Tensor<B, 1, Int> = batch.actions.clone().squeeze(); // squeeze() creates new tensor
-                                                                          // Rewards are [batch_size, 1] -> squeeze to [batch_size]
-        let rewards: Tensor<B, 1> = batch.rewards.clone().squeeze(); // squeeze() creates new tensor
+        let actions: Tensor<1, Int> = batch.actions.clone().squeeze(); // squeeze() creates new tensor
+                                                                       // Rewards are [batch_size, 1] -> squeeze to [batch_size]
+        let rewards: Tensor<1> = batch.rewards.clone().squeeze(); // squeeze() creates new tensor
         let states = batch.states.clone(); // still needed - forward() takes ownership
         let next_states = batch.next_states.clone(); // still needed
                                                      // Dones are [batch_size, 1] -> squeeze to [batch_size]
-        let dones: Tensor<B, 1> = batch.dones.clone().squeeze(); // squeeze() creates new tensor
+        let dones: Tensor<1> = batch.dones.clone().squeeze(); // squeeze() creates new tensor
 
         // Forward pass through policy network (with gradients)
         let (_, _, q_values) = self.model.forward(states);
@@ -210,7 +210,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         // Gather Q-values for actions taken
         // actions is [batch_size], need to reshape to [batch_size, 1] for gather
         let actions_2d = actions.reshape([batch_size, 1]);
-        let q_selected: Tensor<B, 1> = q_values.gather(1, actions_2d).squeeze();
+        let q_selected: Tensor<1> = q_values.gather(1, actions_2d).squeeze();
 
         // Forward pass through target network (NO gradients)
         let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
@@ -219,9 +219,9 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         let max_next_q = target_q_values.max_dim(1).squeeze();
 
         // Compute TD target: r + gamma * max(Q') * (1 - done)
-        let ones = Tensor::<B, 1>::ones([batch_size], &self.device);
+        let ones = Tensor::<1>::ones([batch_size], &self.device);
         let not_done = ones - dones;
-        let gamma_tensor = Tensor::<B, 1>::full([batch_size], self.config.gamma, &self.device);
+        let gamma_tensor = Tensor::<1>::full([batch_size], self.config.gamma, &self.device);
         let targets = rewards + gamma_tensor * max_next_q * not_done;
 
         // MSE loss
@@ -298,17 +298,17 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
             // Tensors are already on GPU - no conversion needed!
             let states = batch.states;
-            let actions: Tensor<B, 1, Int> = batch.actions.squeeze();
-            let rewards: Tensor<B, 1> = batch.rewards.squeeze();
+            let actions: Tensor<1, Int> = batch.actions.squeeze();
+            let rewards: Tensor<1> = batch.rewards.squeeze();
             let next_states = batch.next_states;
-            let dones: Tensor<B, 1> = batch.dones.squeeze();
+            let dones: Tensor<1> = batch.dones.squeeze();
 
             // Forward pass through policy network (with gradients)
             let (_, _, q_values) = self.model.forward(states);
 
             // Gather Q-values for actions taken
             let actions_2d = actions.reshape([batch_size_actual, 1]);
-            let q_selected: Tensor<B, 1> = q_values.gather(1, actions_2d).squeeze();
+            let q_selected: Tensor<1> = q_values.gather(1, actions_2d).squeeze();
 
             // Forward pass through target network (NO gradients)
             let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
@@ -317,10 +317,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             let max_next_q = target_q_values.max_dim(1).squeeze();
 
             // Compute TD target: r + gamma * max(Q') * (1 - done)
-            let ones = Tensor::<B, 1>::ones([batch_size_actual], &self.device);
+            let ones = Tensor::<1>::ones([batch_size_actual], &self.device);
             let not_done = ones - dones;
             let gamma_tensor =
-                Tensor::<B, 1>::full([batch_size_actual], self.config.gamma, &self.device);
+                Tensor::<1>::full([batch_size_actual], self.config.gamma, &self.device);
             let targets = rewards + gamma_tensor * max_next_q * not_done;
 
             // MSE loss
@@ -358,7 +358,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
     /// Report loss asynchronously, only syncing to CPU every N steps.
     /// Returns the loss value if synced, None if accumulated on GPU.
-    pub fn report_loss_async(&mut self, loss: Tensor<B, 1>) -> Option<f32> {
+    pub fn report_loss_async(&mut self, loss: Tensor<1>) -> Option<f32> {
         // Accumulate loss on GPU
         self.accumulated_loss = self.accumulated_loss.clone() + loss.detach();
         self.accumulated_loss_count += 1;
@@ -429,38 +429,36 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             #[cfg(all(feature = "profiling", debug_assertions))]
             let _data_span = span!("data_prep", 0);
 
-            // Convert states: Vec<Vec<f32>> -> Tensor<B, 2>
+            // Convert states: Vec<Vec<f32>> -> Tensor<2>
             let states_flat: Vec<f32> = batch.states.iter().flatten().copied().collect();
             let states_data = TensorData::new(states_flat, [batch_size, state_dim]);
-            let states: Tensor<B, 2> =
-                Tensor::from_data(states_data.convert::<f32>(), &self.device);
+            let states: Tensor<2> = Tensor::from_data(states_data.convert::<f32>(), &self.device);
 
-            // Convert actions: Vec<usize> -> Tensor<B, 1, Int>
+            // Convert actions: Vec<usize> -> Tensor<1, Int>
             let actions_data: Vec<i32> = batch.actions.iter().map(|&a| a as i32).collect();
-            let actions: Tensor<B, 1, Int> = Tensor::from_data(
+            let actions: Tensor<1, Int> = Tensor::from_data(
                 TensorData::new(actions_data, [batch_size]).convert::<i32>(),
                 &self.device,
             );
 
-            // Convert rewards: Vec<f32> -> Tensor<B, 1>
+            // Convert rewards: Vec<f32> -> Tensor<1>
             let rewards_data = TensorData::new(batch.rewards.clone(), [batch_size]);
-            let rewards: Tensor<B, 1> =
-                Tensor::from_data(rewards_data.convert::<f32>(), &self.device);
+            let rewards: Tensor<1> = Tensor::from_data(rewards_data.convert::<f32>(), &self.device);
 
             // Convert next_states
             let next_states_flat: Vec<f32> = batch.next_states.iter().flatten().copied().collect();
             let next_states_data = TensorData::new(next_states_flat, [batch_size, state_dim]);
-            let next_states: Tensor<B, 2> =
+            let next_states: Tensor<2> =
                 Tensor::from_data(next_states_data.convert::<f32>(), &self.device);
 
-            // Convert dones: Vec<bool> -> Tensor<B, 1>
+            // Convert dones: Vec<bool> -> Tensor<1>
             let dones_float: Vec<f32> = batch
                 .dones
                 .iter()
                 .map(|&d| if d { 1.0 } else { 0.0 })
                 .collect();
             let dones_data = TensorData::new(dones_float, [batch_size]);
-            let dones: Tensor<B, 1> = Tensor::from_data(dones_data.convert::<f32>(), &self.device);
+            let dones: Tensor<1> = Tensor::from_data(dones_data.convert::<f32>(), &self.device);
 
             (states, actions, rewards, next_states, dones)
         };
@@ -485,12 +483,12 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
         // Compute TD target: r + gamma * max(Q') * (1 - done)
         // Create ones tensor and subtract dones
-        let ones = Tensor::<B, 1>::ones([batch_size], &self.device);
+        let ones = Tensor::<1>::ones([batch_size], &self.device);
         let not_done = ones - dones;
 
         // Convert gamma to tensor for broadcasting
-        let gamma_tensor = Tensor::<B, 1>::full([batch_size], self.config.gamma, &self.device);
-        let targets: Tensor<B, 1> = rewards + gamma_tensor * max_next_q * not_done;
+        let gamma_tensor = Tensor::<1>::full([batch_size], self.config.gamma, &self.device);
+        let targets: Tensor<1> = rewards + gamma_tensor * max_next_q * not_done;
 
         // MSE loss
         let diff = q_selected - targets;
@@ -531,7 +529,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
     }
 
     /// Compute loss without applying gradients (for accumulation)
-    fn compute_loss(&self, batch: TransitionBatch) -> Tensor<B, 1> {
+    fn compute_loss(&self, batch: TransitionBatch) -> Tensor<1> {
         if batch.states.is_empty() {
             tracing::warn!("compute_loss called with empty batch");
             return Tensor::zeros([1], &self.device);
@@ -542,38 +540,36 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
         // Data preparation
         let (states, actions, rewards, next_states, dones) = {
-            // Convert states: Vec<Vec<f32>> -> Tensor<B, 2>
+            // Convert states: Vec<Vec<f32>> -> Tensor<2>
             let states_flat: Vec<f32> = batch.states.iter().flatten().copied().collect();
             let states_data = TensorData::new(states_flat, [batch_size, state_dim]);
-            let states: Tensor<B, 2> =
-                Tensor::from_data(states_data.convert::<f32>(), &self.device);
+            let states: Tensor<2> = Tensor::from_data(states_data.convert::<f32>(), &self.device);
 
-            // Convert actions: Vec<usize> -> Tensor<B, 1, Int>
+            // Convert actions: Vec<usize> -> Tensor<1, Int>
             let actions_data: Vec<i32> = batch.actions.iter().map(|&a| a as i32).collect();
-            let actions: Tensor<B, 1, Int> = Tensor::from_data(
+            let actions: Tensor<1, Int> = Tensor::from_data(
                 TensorData::new(actions_data, [batch_size]).convert::<i32>(),
                 &self.device,
             );
 
-            // Convert rewards: Vec<f32> -> Tensor<B, 1>
+            // Convert rewards: Vec<f32> -> Tensor<1>
             let rewards_data = TensorData::new(batch.rewards.clone(), [batch_size]);
-            let rewards: Tensor<B, 1> =
-                Tensor::from_data(rewards_data.convert::<f32>(), &self.device);
+            let rewards: Tensor<1> = Tensor::from_data(rewards_data.convert::<f32>(), &self.device);
 
             // Convert next_states
             let next_states_flat: Vec<f32> = batch.next_states.iter().flatten().copied().collect();
             let next_states_data = TensorData::new(next_states_flat, [batch_size, state_dim]);
-            let next_states: Tensor<B, 2> =
+            let next_states: Tensor<2> =
                 Tensor::from_data(next_states_data.convert::<f32>(), &self.device);
 
-            // Convert dones: Vec<bool> -> Tensor<B, 1>
+            // Convert dones: Vec<bool> -> Tensor<1>
             let dones_float: Vec<f32> = batch
                 .dones
                 .iter()
                 .map(|&d| if d { 1.0 } else { 0.0 })
                 .collect();
             let dones_data = TensorData::new(dones_float, [batch_size]);
-            let dones: Tensor<B, 1> = Tensor::from_data(dones_data.convert::<f32>(), &self.device);
+            let dones: Tensor<1> = Tensor::from_data(dones_data.convert::<f32>(), &self.device);
 
             (states, actions, rewards, next_states, dones)
         };
@@ -602,10 +598,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         let max_next_q = max_next_q.detach();
 
         // Compute td target: r + gamma * max(Q') * (1 - done)
-        let ones = Tensor::<B, 1>::ones([batch_size], &self.device);
+        let ones = Tensor::<1>::ones([batch_size], &self.device);
         let not_done = ones - dones;
-        let gamma_tensor = Tensor::<B, 1>::full([batch_size], self.config.gamma, &self.device);
-        let targets: Tensor<B, 1> = rewards + gamma_tensor * max_next_q * not_done;
+        let gamma_tensor = Tensor::<1>::full([batch_size], self.config.gamma, &self.device);
+        let targets: Tensor<1> = rewards + gamma_tensor * max_next_q * not_done;
 
         // MSE loss
         let diff = q_selected - targets;
@@ -662,7 +658,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             // Scale loss by accumulation_steps for proper gradient averaging
             // Create a scalar tensor with the scale value for division
             let scale_value = accumulation_steps as f32;
-            let scale_tensor: Tensor<B, 1> = Tensor::from_data(
+            let scale_tensor: Tensor<1> = Tensor::from_data(
                 TensorData::new(vec![scale_value], [1]).convert::<f32>(),
                 &loss.device(),
             );
@@ -772,7 +768,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             avg_reward,
         );
 
-        crate::training::checkpoint::save_checkpoint::<B, _>(
+        crate::training::checkpoint::save_checkpoint(
             &self.model,
             directory,
             name,
@@ -782,7 +778,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
         // Also save target network (use underscore instead of dot for filename)
         let target_name = format!("{}_target", name);
-        crate::training::checkpoint::save_checkpoint::<B, _>(
+        crate::training::checkpoint::save_checkpoint(
             &self.target_model,
             directory,
             &target_name,
@@ -812,7 +808,7 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
         path: P,
         config: TrainingConfig,
         model_config: CombinedBanditDQNConfig,
-        device: B::Device,
+        device: Device,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         // Extract directory and name from path
         let directory = path.as_ref().parent().unwrap_or(Path::new("."));
@@ -823,13 +819,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             .unwrap_or("model");
 
         // Load policy network using Burn's recorder
-        let (model, metadata) = crate::training::checkpoint::load_checkpoint::<B, _>(
-            directory,
-            name,
-            0, // Use epoch 0 for single checkpoint
-            &device,
-            || model_config.init(&device),
-        )?;
+        let (model, metadata) =
+            crate::training::checkpoint::load_checkpoint(directory, name, 0, || {
+                model_config.init(&device)
+            })?;
 
         // Check dimension compatibility if checkpoint has dimension info
         // Expected dimensions from model_config
@@ -861,13 +854,10 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
 
         // Load target network (use underscore instead of dot for filename)
         let target_name = format!("{}_target", name);
-        let (target_model, _metadata) = crate::training::checkpoint::load_checkpoint::<B, _>(
-            directory,
-            &target_name,
-            0,
-            &device,
-            || model_config.init(&device),
-        )?;
+        let (target_model, _metadata) =
+            crate::training::checkpoint::load_checkpoint(directory, &target_name, 0, || {
+                model_config.init(&device)
+            })?;
 
         // Create hybrid buffer with state dimension from model config
         let state_dim = model_config.bandit.input_dim;
@@ -936,20 +926,14 @@ impl<B: AutodiffBackend> CombinedAgent<B> {
             .unwrap_or("model");
 
         // Load policy network using Burn's recorder
-        let (model, metadata) = load_checkpoint::<B, _>(
-            directory,
-            name,
-            0, // Use epoch 0 for single checkpoint
-            &self.device,
-            || self.model_config.init(&self.device),
-        )?;
+        let (model, metadata) =
+            load_checkpoint(directory, name, 0, || self.model_config.init(&self.device))?;
 
         // Load target network (use underscore instead of dot for filename)
         let target_name = format!("{}_target", name);
-        let (target_model, _metadata) =
-            load_checkpoint::<B, _>(directory, &target_name, 0, &self.device, || {
-                self.model_config.init(&self.device)
-            })?;
+        let (target_model, _metadata) = load_checkpoint(directory, &target_name, 0, || {
+            self.model_config.init(&self.device)
+        })?;
 
         // Update agent state
         self.model = model;

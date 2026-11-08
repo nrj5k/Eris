@@ -18,18 +18,18 @@ use burn::{
 /// the network to learn the value of states independently from the advantage
 /// of actions.
 #[derive(Module, Debug)]
-pub struct QNetwork<B: Backend> {
+pub struct QNetwork {
     // Shared feature extraction layers
-    fc1: Linear<B>,
-    fc2: Linear<B>,
+    fc1: Linear,
+    fc2: Linear,
 
     // Value stream: V(s)
-    value_fc1: Linear<B>,
-    value_fc2: Linear<B>,
+    value_fc1: Linear,
+    value_fc2: Linear,
 
     // Advantage stream: A(s, a)
-    advantage_fc1: Linear<B>,
-    advantage_fc2: Linear<B>,
+    advantage_fc1: Linear,
+    advantage_fc2: Linear,
 
     activation: Relu,
 
@@ -84,7 +84,7 @@ impl QNetworkConfig {
         since = "0.2.0",
         note = "Use `eris::config::DQNConfig` with builder pattern instead"
     )]
-    pub fn init<B: Backend>(&self, device: &B::Device) -> QNetwork<B> {
+    pub fn init(&self, device: &Device) -> QNetwork {
         log::warn!(
             "QNetworkConfig is deprecated. Use eris::config::DQNConfig with builder pattern"
         );
@@ -120,7 +120,7 @@ impl QNetworkConfig {
     }
 }
 
-impl<B: Backend> QNetwork<B> {
+impl QNetwork {
     /// Forward pass for Q-network with dueling architecture
     ///
     /// # Arguments
@@ -128,7 +128,7 @@ impl<B: Backend> QNetwork<B> {
     ///
     /// # Returns
     /// * Q-values of shape [batch_size, action_dim]
-    pub fn forward(&self, x: Tensor<B, 2>) -> Tensor<B, 2> {
+    pub fn forward(&self, x: Tensor<2>) -> Tensor<2> {
         // Shared feature extraction
         let x = self.activation.forward(self.fc1.forward(x));
         let x = self.activation.forward(self.fc2.forward(x));
@@ -149,7 +149,7 @@ impl<B: Backend> QNetwork<B> {
     }
 }
 
-impl<B: Backend> Checkpointable<B> for QNetwork<B> {
+impl Checkpointable for QNetwork {
     fn checkpoint_name(&self) -> &str {
         "q_network"
     }
@@ -172,7 +172,7 @@ impl<B: Backend> Checkpointable<B> for QNetwork<B> {
         metadata
     }
 
-    fn model(&self) -> &impl Module<B> {
+    fn model(&self) -> &impl Module {
         self
     }
 }

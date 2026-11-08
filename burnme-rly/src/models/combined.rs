@@ -2,7 +2,7 @@
 use burn::module::Module;
 use burn::nn::{Linear, LinearConfig};
 use burn::tensor::activation::relu;
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
 use burn::tensor::Tensor;
 use rand::RngExt;
 
@@ -67,17 +67,17 @@ impl CombinedModelConfig {
 }
 
 #[derive(Module, Debug)]
-pub struct CombinedModel<B: Backend> {
-    bandit_layers: Vec<Linear<B>>,
-    bandit_output: Linear<B>,
-    dqn_layers: Vec<Linear<B>>,
-    dqn_output: Linear<B>,
+pub struct CombinedModel {
+    bandit_layers: Vec<Linear>,
+    bandit_output: Linear,
+    dqn_layers: Vec<Linear>,
+    dqn_output: Linear,
     feature_dim: usize,
     action_dim: usize,
 }
 
-impl<B: Backend> CombinedModel<B> {
-    pub fn new(config: CombinedModelConfig, device: &B::Device) -> Self {
+impl CombinedModel {
+    pub fn new(config: CombinedModelConfig, device: &Device) -> Self {
         let mut bandit_layers = Vec::new();
         let mut prev_dim = config.state_dim;
         for &h in &config.bandit_hidden {
@@ -103,7 +103,7 @@ impl<B: Backend> CombinedModel<B> {
     }
 
     /// Forward: (features, importance, q_values)
-    pub fn forward(&self, states: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>, Tensor<B, 2>) {
+    pub fn forward(&self, states: Tensor<2>) -> (Tensor<2>, Tensor<2>, Tensor<2>) {
         let mut x = states;
         for layer in &self.bandit_layers {
             x = relu(layer.forward(x));
@@ -120,7 +120,7 @@ impl<B: Backend> CombinedModel<B> {
         (features, importance, q_values)
     }
 
-    pub fn select_action(&self, state: Tensor<B, 2>, epsilon: f32) -> usize {
+    pub fn select_action(&self, state: Tensor<2>, epsilon: f32) -> usize {
         let (_, _, q_values) = self.forward(state);
         let mut rng = rand::rng();
         if rng.random::<f32>() < epsilon {
@@ -143,7 +143,7 @@ impl<B: Backend> CombinedModel<B> {
     ///
     /// # Returns
     /// Vector of selected actions
-    pub fn select_action_batched(&self, states: Tensor<B, 2>, epsilon: f32) -> Vec<usize> {
+    pub fn select_action_batched(&self, states: Tensor<2>, epsilon: f32) -> Vec<usize> {
         let batch_size = states.dims()[0];
         let (_, _, q_values) = self.forward(states);
         let best_actions = q_values.argmax(1);
@@ -170,12 +170,11 @@ impl<B: Backend> CombinedModel<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
     #[test]
     fn test_combined_model_creation() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = CombinedModelConfig::new(32, vec![64], 20, vec![128], 10);
-        let model: CombinedModel<NdArray> = CombinedModel::new(config, &device);
+        let model: CombinedModel = CombinedModel::new(config, &device);
         let (f, i, q) = model.forward(Tensor::zeros([1, 32], &device));
         assert_eq!(f.dims(), [1, 20]);
         assert_eq!(i.dims(), [1, 1]);
@@ -183,9 +182,9 @@ mod tests {
     }
     #[test]
     fn test_combined_model_batch() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = CombinedModelConfig::new(16, vec![32], 8, vec![64], 5);
-        let model: CombinedModel<NdArray> = CombinedModel::new(config, &device);
+        let model: CombinedModel = CombinedModel::new(config, &device);
         let (f, i, q) = model.forward(Tensor::ones([4, 16], &device));
         assert_eq!(f.dims(), [4, 8]);
         assert_eq!(i.dims(), [4, 1]);
@@ -193,17 +192,17 @@ mod tests {
     }
     #[test]
     fn test_select_action() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = CombinedModelConfig::new(10, vec![16], 8, vec![32], 4);
-        let model: CombinedModel<NdArray> = CombinedModel::new(config, &device);
+        let model: CombinedModel = CombinedModel::new(config, &device);
         let action = model.select_action(Tensor::ones([1, 10], &device), 0.0);
         assert!(action < 4);
     }
     #[test]
     fn test_select_action_batched() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = CombinedModelConfig::new(10, vec![16], 8, vec![32], 4);
-        let model: CombinedModel<NdArray> = CombinedModel::new(config, &device);
+        let model: CombinedModel = CombinedModel::new(config, &device);
         let states = Tensor::ones([5, 10], &device);
         let actions = model.select_action_batched(states, 0.0);
         assert_eq!(actions.len(), 5);

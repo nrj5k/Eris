@@ -2,14 +2,11 @@
 //!
 //! Tests cover creation, action selection, training, and trait implementations
 
-use burn::backend::{Autodiff, NdArray};
 use eris::config::DQNConfig;
 use eris::policies::{
     Action, CachePolicy, DQNExplorerConfig, DQNPolicy, ExplorationConfig, PolicyType, ReplayPolicy,
     State, Transition,
 };
-
-type TestBackend = Autodiff<NdArray>;
 
 fn create_test_dqn_config() -> DQNConfig {
     DQNConfig::builder()
@@ -34,12 +31,12 @@ fn create_test_exploration_epsilon() -> ExplorationConfig {
 
 #[test]
 fn test_dqn_creation() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
 
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     assert_eq!(policy.action_dim(), 10, "Action dimension should be 10");
     assert_eq!(
@@ -56,7 +53,7 @@ fn test_dqn_creation() {
 
 #[test]
 fn test_dqn_with_config_builders() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
 
@@ -67,20 +64,20 @@ fn test_dqn_with_config_builders() {
         .with_batch_size(256)
         .with_buffer_capacity(5000);
 
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     assert_eq!(policy.batch_size(), 256, "Batch size should be customized");
 }
 
 #[test]
 fn test_dqn_with_exploration_strategies() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
 
     // Test with EpsilonGreedy
     let exploration_epsilon = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config.clone(), exploration_epsilon);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
     assert_eq!(policy.policy_type(), PolicyType::Dqn);
 
     // Test with ThompsonSampling
@@ -89,13 +86,13 @@ fn test_dqn_with_exploration_strategies() {
         prior_std: 1.0,
     };
     let config = DQNExplorerConfig::new(dqn_config.clone(), exploration_thompson);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
     assert_eq!(policy.policy_type(), PolicyType::Dqn);
 
     // Test with UCB
     let exploration_ucb = ExplorationConfig::UCB { c: 2.0 };
     let config = DQNExplorerConfig::new(dqn_config, exploration_ucb);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
     assert_eq!(policy.policy_type(), PolicyType::Dqn);
 }
 
@@ -105,11 +102,11 @@ fn test_dqn_with_exploration_strategies() {
 
 #[test]
 fn test_dqn_select_action() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     let state = State::Features(vec![1.0; 15]);
     let action = policy.select_action(&state);
@@ -124,7 +121,7 @@ fn test_dqn_select_action() {
 
 #[test]
 fn test_dqn_epsilon_greedy() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
 
     // Create policy with epsilon=0 (pure exploitation)
@@ -134,7 +131,7 @@ fn test_dqn_epsilon_greedy() {
         epsilon_decay: 0.99,
     };
     let config = DQNExplorerConfig::new(dqn_config, exploration);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     // Same state should produce same action (greedy)
     let state = State::Features(vec![1.0; 15]);
@@ -157,14 +154,14 @@ fn test_dqn_epsilon_greedy() {
 
 #[test]
 fn test_dqn_thompson_sampling() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = ExplorationConfig::ThompsonSampling {
         prior_mean: 0.0,
         prior_std: 1.0,
     };
     let config = DQNExplorerConfig::new(dqn_config, exploration);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     let state = State::Features(vec![0.5; 15]);
 
@@ -190,11 +187,11 @@ fn test_dqn_thompson_sampling() {
 
 #[test]
 fn test_dqn_train_step() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-    let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+    let mut policy = DQNPolicy::new(config, device);
 
     // Create training batch
     let batch: Vec<Transition> = (0..4)
@@ -215,11 +212,11 @@ fn test_dqn_train_step() {
 
 #[test]
 fn test_dqn_multiple_train_steps() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-    let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+    let mut policy = DQNPolicy::new(config, device);
 
     let mut losses = Vec::new();
 
@@ -263,11 +260,11 @@ fn test_dqn_multiple_train_steps() {
 
 #[test]
 fn test_cache_policy_impl() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     // Test select_action
     let state = State::Features(vec![1.0; 15]);
@@ -286,11 +283,11 @@ fn test_cache_policy_impl() {
 
 #[test]
 fn test_replay_policy_impl() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-    let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+    let mut policy = DQNPolicy::new(config, device);
 
     // Test train_step
     let batch: Vec<Transition> = (0..4)
@@ -315,11 +312,11 @@ fn test_replay_policy_impl() {
 
 #[test]
 fn test_policy_type() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config, exploration);
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     assert_eq!(policy.policy_type(), PolicyType::Dqn);
 }
@@ -330,7 +327,7 @@ fn test_policy_type() {
 
 #[test]
 fn test_dqn_different_hidden_layers() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     // Test with single hidden layer
     let dqn_config_single = DQNConfig::builder()
@@ -342,7 +339,7 @@ fn test_dqn_different_hidden_layers() {
 
     let exploration = create_test_exploration_epsilon();
     let config = DQNExplorerConfig::new(dqn_config_single, exploration.clone());
-    let policy = DQNPolicy::<TestBackend>::new(config, device);
+    let policy = DQNPolicy::new(config, device.clone());
 
     let state = State::Features(vec![1.0; 15]);
     let action = policy.select_action(&state);
@@ -357,7 +354,7 @@ fn test_dqn_different_hidden_layers() {
         .expect("Valid config");
 
     let config_deep = DQNExplorerConfig::new(dqn_config_deep, exploration);
-    let policy_deep = DQNPolicy::<TestBackend>::new(config_deep, device);
+    let policy_deep = DQNPolicy::new(config_deep, device.clone());
 
     let action_deep = policy_deep.select_action(&state);
     assert!(matches!(action_deep, Action::Discrete(_)));
@@ -369,7 +366,7 @@ fn test_dqn_different_hidden_layers() {
 
 #[test]
 fn test_dqn_exploration_param_management() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = create_test_dqn_config();
     let exploration = ExplorationConfig::EpsilonGreedy {
         epsilon_start: 0.8,
@@ -377,7 +374,7 @@ fn test_dqn_exploration_param_management() {
         epsilon_decay: 0.99,
     };
     let config = DQNExplorerConfig::new(dqn_config, exploration);
-    let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+    let mut policy = DQNPolicy::new(config, device);
 
     // Check initial exploration parameter
     let initial = policy.get_exploration_param();

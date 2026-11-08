@@ -3,9 +3,9 @@
 //! Implements PPO with clipped surrogate loss for stable policy optimization.
 //! Uses on-policy learning with a rollout buffer instead of experience replay.
 
-use burn::optim::adaptor::OptimizerAdaptor;
-use burn::optim::{Adam, GradientsParams, Optimizer};
-use burn::tensor::backend::AutodiffBackend;
+use burn::optim::GradientsParams;
+use burn::optim::ModuleOptimizer;
+use burn::tensor::Device;
 use burn::tensor::Tensor;
 
 use crate::buffer::CpuRingBuffer;
@@ -162,11 +162,11 @@ impl PpoTrainerConfig {
 /// Uses two models:
 /// - `model`: Current policy (updated every step)
 /// - `old_model`: Frozen policy from last update (used for importance ratio)
-pub struct PpoTrainer<B: AutodiffBackend> {
+pub struct PpoTrainer {
     /// Current policy network
-    pub model: PpoModel<B>,
+    pub model: PpoModel,
     /// Frozen policy network (copy from last update)
-    pub old_model: PpoModel<B>,
+    pub old_model: PpoModel,
     /// Rollout buffer (on-policy, cleared after each update)
     pub buffer: CpuRingBuffer,
     /// Training configuration
@@ -174,9 +174,9 @@ pub struct PpoTrainer<B: AutodiffBackend> {
     /// Training step counter
     pub step_count: usize,
     /// Device for tensor operations
-    pub device: B::Device,
+    pub device: Device,
     /// Optimizer for training
-    pub optimizer: OptimizerAdaptor<Adam, PpoModel<B>, B>,
+    pub optimizer: ModuleOptimizer,
     /// Whether warmup phase is complete
     pub warmup_complete: bool,
     /// State dimension (stored for batch conversion)
@@ -184,16 +184,16 @@ pub struct PpoTrainer<B: AutodiffBackend> {
     /// Episode counter
     pub episode_count: usize,
     /// Async loss accumulation - avoids GPU→CPU sync every step
-    pub loss_accumulator: LossAccumulator<B>,
+    pub loss_accumulator: LossAccumulator,
 }
 
-impl<B: AutodiffBackend> PpoTrainer<B> {
+impl PpoTrainer {
     /// Create a new PPO trainer
     pub fn new(
         state_dim: usize,
         action_dim: usize,
         config: PpoTrainerConfig,
-        device: B::Device,
+        device: Device,
     ) -> Result<Self, String> {
         config.validate()?;
 
@@ -202,7 +202,7 @@ impl<B: AutodiffBackend> PpoTrainer<B> {
         let model = PpoModel::new(model_config, &device);
         let old_model = model.clone(); // Start with identical copy
 
-        let optimizer = config.base.build_adam::<PpoModel<B>, B>();
+        let optimizer = config.base.build_adam::<PpoModel>();
 
         let loss_accumulator = LossAccumulator::new(config.loss_sync_freq(), &device);
 
@@ -232,13 +232,13 @@ impl<B: AutodiffBackend> PpoTrainer<B> {
     /// * `entropy` - Policy entropy for exploration bonus
     fn compute_ppo_loss(
         &self,
-        log_probs: Tensor<B, 1>,
-        old_log_probs: Tensor<B, 1>,
-        advantages: Tensor<B, 1>,
-        values: Tensor<B, 1>,
-        returns: Tensor<B, 1>,
-        entropy: Tensor<B, 1>,
-    ) -> Tensor<B, 1> {
+        log_probs: Tensor<1>,
+        old_log_probs: Tensor<1>,
+        advantages: Tensor<1>,
+        values: Tensor<1>,
+        returns: Tensor<1>,
+        entropy: Tensor<1>,
+    ) -> Tensor<1> {
         // Importance ratio: π_new / π_old
         let ratio = (log_probs - old_log_probs).exp();
 
@@ -304,7 +304,7 @@ impl<B: AutodiffBackend> PpoTrainer<B> {
             let dones_1d = batch.dones.clone().reshape([batch.batch_size()]);
             let rewards_1d = batch.rewards.clone().reshape([batch.batch_size()]);
 
-            let not_dones = Tensor::<B, 1>::ones_like(&dones_1d) - dones_1d;
+            let not_dones = Tensor::<1>::ones_like(&dones_1d) - dones_1d;
             let returns = rewards_1d.clone() + self.config.base.gamma * next_values * not_dones;
             let advantages = returns.clone() - values.clone();
 
@@ -387,8 +387,7 @@ impl<B: AutodiffBackend> PpoTrainer<B> {
         episode: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let config = || self.model.clone();
-        let (loaded_model, metadata) =
-            load_checkpoint::<B, PpoModel<B>>(directory, name, episode, &self.device, config)?;
+        let (loaded_model, metadata) = load_checkpoint(directory, name, episode, config)?;
         self.model = loaded_model;
         self.old_model = self.model.clone();
         self.step_count = metadata.step_count;

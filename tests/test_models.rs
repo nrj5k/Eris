@@ -1,4 +1,3 @@
-use burn::backend::NdArray;
 use burn::tensor::Tensor;
 
 use eris::models::{
@@ -6,8 +5,6 @@ use eris::models::{
 };
 use eris::tier::Tier;
 use eris::TierConfig; // Old TierConfig from config_old
-
-type Backend = NdArray;
 
 fn create_test_tier(id: u32, capacity: f64, name: &str) -> Tier {
     Tier::new(TierConfig {
@@ -21,12 +18,12 @@ fn create_test_tier(id: u32, capacity: f64, name: &str) -> Tier {
 
 #[test]
 fn test_qnetwork_forward() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = QNetworkConfig::new(20, 128, 10);
-    let qnetwork = config.init::<Backend>(&device);
+    let qnetwork = config.init(&device);
 
     // Input: [batch_size=1, input_dim=20]
-    let input = Tensor::<Backend, 2>::zeros([1, 20], &device);
+    let input = Tensor::<2>::zeros([1, 20], &device);
 
     let output = qnetwork.forward(input);
 
@@ -36,7 +33,7 @@ fn test_qnetwork_forward() {
     // Check values are finite
     let values: Vec<f32> = output
         .into_data()
-        .to_vec()
+        .try_to_vec::<f32>()
         .expect("Failed to convert to vec");
     for v in &values {
         assert!(v.is_finite(), "Value {} should be finite", v);
@@ -45,12 +42,12 @@ fn test_qnetwork_forward() {
 
 #[test]
 fn test_contextual_bandit_forward() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = ContextualBanditConfig::new(10, 64, 20);
-    let bandit = config.init::<Backend>(&device);
+    let bandit = config.init(&device);
 
     // Input: [batch_size=1, state_dim=10]
-    let input = Tensor::<Backend, 2>::zeros([1, 10], &device);
+    let input = Tensor::<2>::zeros([1, 10], &device);
 
     let (features, importance) = bandit.forward(input);
 
@@ -63,7 +60,7 @@ fn test_contextual_bandit_forward() {
     // Importance should be in [0, 1] (sigmoid)
     let importance_vec: Vec<f32> = importance
         .into_data()
-        .to_vec()
+        .try_to_vec::<f32>()
         .expect("Failed to convert importance to vec");
     let importance_val = importance_vec[0];
     assert!(
@@ -75,12 +72,12 @@ fn test_contextual_bandit_forward() {
 
 #[test]
 fn test_combined_model_forward() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = CombinedModelConfig::new(10, 20, 128, 10);
-    let combined = config.init::<Backend>(&device);
+    let combined = config.init(&device);
 
     // Input: [batch_size=1, state_dim=10]
-    let input = Tensor::<Backend, 2>::zeros([1, 10], &device);
+    let input = Tensor::<2>::zeros([1, 10], &device);
 
     let (features, importance, q_values) = combined.forward(input);
 
@@ -115,18 +112,18 @@ fn test_action_encoding_decoding() {
 
 #[test]
 fn test_qnetwork_dueling_architecture() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = QNetworkConfig::new(20, 128, 10);
-    let qnetwork = config.init::<Backend>(&device);
+    let qnetwork = config.init(&device);
 
     // Same input should produce different Q-values for different actions
-    let input = Tensor::<Backend, 2>::ones([1, 20], &device);
+    let input = Tensor::<2>::ones([1, 20], &device);
     let q_values = qnetwork.forward(input);
 
     // Convert to vector
     let values: Vec<f32> = q_values
         .into_data()
-        .to_vec()
+        .try_to_vec::<f32>()
         .expect("Failed to convert to vec");
 
     // At least some values should be different (dueling architecture should create differences)
@@ -140,12 +137,12 @@ fn test_qnetwork_dueling_architecture() {
 
 #[test]
 fn test_qnetwork_batch_processing() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = QNetworkConfig::new(20, 128, 10);
-    let qnetwork = config.init::<Backend>(&device);
+    let qnetwork = config.init(&device);
 
     // Test with batch size of 3
-    let input = Tensor::<Backend, 2>::zeros([3, 20], &device);
+    let input = Tensor::<2>::zeros([3, 20], &device);
     let output = qnetwork.forward(input);
 
     // Output: [batch_size=3, action_dim=10]
@@ -154,12 +151,12 @@ fn test_qnetwork_batch_processing() {
 
 #[test]
 fn test_bandit_batch_processing() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = ContextualBanditConfig::new(10, 64, 20);
-    let bandit = config.init::<Backend>(&device);
+    let bandit = config.init(&device);
 
     // Test with batch size of 4
-    let input = Tensor::<Backend, 2>::zeros([4, 10], &device);
+    let input = Tensor::<2>::zeros([4, 10], &device);
     let (features, importance) = bandit.forward(input);
 
     assert_eq!(features.dims(), [4, 20]);
@@ -168,12 +165,12 @@ fn test_bandit_batch_processing() {
 
 #[test]
 fn test_combined_model_batch_processing() {
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = CombinedModelConfig::new(10, 20, 128, 10);
-    let combined = config.init::<Backend>(&device);
+    let combined = config.init(&device);
 
     // Test with batch size of 5
-    let input = Tensor::<Backend, 2>::zeros([5, 10], &device);
+    let input = Tensor::<2>::zeros([5, 10], &device);
     let (features, importance, q_values) = combined.forward(input);
 
     assert_eq!(features.dims(), [5, 20]);

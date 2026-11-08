@@ -3,7 +3,7 @@
 //! This module provides GPU-optimized helper functions that are used
 //! across multiple policies (DQN, Catcher, etc.) to avoid code duplication.
 
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
 
 /// Convert observations to batched tensor on GPU device.
@@ -25,10 +25,7 @@ use burn::tensor::{Distribution, Int, Tensor, TensorData};
 /// assert_eq!(tensor.dims(), [2, 2]);
 /// ```
 #[inline]
-pub fn observations_to_tensor<B: AutodiffBackend>(
-    observations: &[Vec<f64>],
-    device: &B::Device,
-) -> Tensor<B, 2> {
+pub fn observations_to_tensor(observations: &[Vec<f64>], device: &Device) -> Tensor<2> {
     let batch_size = observations.len();
     if batch_size == 0 {
         return Tensor::zeros([0, 0], device);
@@ -68,30 +65,30 @@ pub fn observations_to_tensor<B: AutodiffBackend>(
 /// let actions = epsilon_greedy_select(q_values, 10, 0.1, &device);
 /// ```
 #[inline]
-pub fn epsilon_greedy_select<B: AutodiffBackend>(
-    q_values: Tensor<B, 2>,
+pub fn epsilon_greedy_select(
+    q_values: Tensor<2>,
     action_dim: usize,
     epsilon: f32,
-    device: &B::Device,
+    device: &Device,
 ) -> Vec<usize> {
     let batch_size = q_values.shape()[0];
 
     // Generate random actions for exploration [batch_size]
-    let random_float = Tensor::<B, 1>::random(
+    let random_float = Tensor::<1>::random(
         [batch_size],
         Distribution::Uniform(0.0, action_dim as f64),
         device,
     );
-    let random_actions: Tensor<B, 1, Int> = random_float.int();
+    let random_actions: Tensor<1, Int> = random_float.int();
 
     // Get greedy actions (argmax Q-values) - shape [batch_size, 1]
-    let greedy_actions_2d: Tensor<B, 2, Int> = q_values.argmax(1);
+    let greedy_actions_2d: Tensor<2, Int> = q_values.argmax(1);
 
     // Reshape to [batch_size]
-    let greedy_actions: Tensor<B, 1, Int> = greedy_actions_2d.reshape([batch_size]);
+    let greedy_actions: Tensor<1, Int> = greedy_actions_2d.reshape([batch_size]);
 
     // Generate random values for epsilon-greedy decision
-    let random_vals: Tensor<B, 1> =
+    let random_vals: Tensor<1> =
         Tensor::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
 
     // Create explore mask: random_vals < epsilon (Bool tensor)
@@ -119,31 +116,28 @@ pub fn epsilon_greedy_select<B: AutodiffBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::{Autodiff, NdArray};
 
     #[test]
     fn test_observations_to_tensor() {
-        type TestBackend = Autodiff<NdArray>;
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let observations = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
 
-        let tensor = observations_to_tensor::<TestBackend>(&observations, &device);
+        let tensor = observations_to_tensor(&observations, &device);
 
         assert_eq!(tensor.dims(), [2, 3]);
     }
 
     #[test]
     fn test_epsilon_greedy_select() {
-        type TestBackend = Autodiff<NdArray>;
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Create Q-values that strongly favor action 2
         let q_data = TensorData::new(vec![0.1f32, 0.2, 0.9, 0.1, 0.3, 0.8], [2, 3]);
-        let q_values: Tensor<TestBackend, 2> = Tensor::from_data(q_data.convert::<f32>(), &device);
+        let q_values: Tensor<2> = Tensor::from_data(q_data.convert::<f32>(), &device);
 
         // With epsilon=0.0, should always select greedy (action 2)
-        let actions = epsilon_greedy_select::<TestBackend>(q_values, 3, 0.0, &device);
+        let actions = epsilon_greedy_select(q_values, 3, 0.0, &device);
 
         assert_eq!(actions.len(), 2);
         // Both should select action 2 (index 2) with epsilon=0.0
@@ -153,11 +147,10 @@ mod tests {
 
     #[test]
     fn test_observations_to_tensor_empty() {
-        type TestBackend = Autodiff<NdArray>;
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let observations: Vec<Vec<f64>> = vec![];
-        let tensor = observations_to_tensor::<TestBackend>(&observations, &device);
+        let tensor = observations_to_tensor(&observations, &device);
 
         assert_eq!(tensor.dims(), [0, 0]);
     }

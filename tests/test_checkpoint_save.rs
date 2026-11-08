@@ -1,6 +1,5 @@
 //! Test checkpoint saving for both policy and target models
 
-use burn::backend::{Autodiff, NdArray};
 use eris::model::ErisDefaults;
 use eris::training::{CombinedAgent, TrainingConfig};
 use tempfile::TempDir;
@@ -18,15 +17,14 @@ fn test_checkpoint_saves_both_models() {
     println!("Checkpoint path: {:?}", checkpoint_path);
 
     // Setup
-    type Backend = Autodiff<NdArray>;
-    let device = burn::backend::ndarray::NdArrayDevice::Cpu;
+    let device = burn::tensor::Device::flex();
     let training_config = TrainingConfig::default();
 
     // Use ErisDefaults for model config
     let model_config = ErisDefaults::storage_tier_model(10, 3);
 
     // Create agent
-    let agent = CombinedAgent::<Backend>::new(training_config, model_config, device);
+    let agent = CombinedAgent::new(training_config, model_config, device);
 
     // Save checkpoint with detailed error handling
     match agent.save_checkpoint(&checkpoint_path, 0, 0.0) {
@@ -45,8 +43,8 @@ fn test_checkpoint_saves_both_models() {
     }
 
     // Verify both .mpk files exist
-    let policy_mp = temp_dir.path().join("model-0.mpk");
-    let target_mp = temp_dir.path().join("model_target-0.mpk"); // Changed from model.target to model_target
+    let policy_mp = temp_dir.path().join("model-0.bpk");
+    let target_mp = temp_dir.path().join("model_target-0.bpk");
     let policy_json = temp_dir.path().join("model-0.json");
     let target_json = temp_dir.path().join("model_target-0.json"); // Changed from model.target to model_target
 
@@ -92,16 +90,18 @@ fn test_checkpoint_saves_both_models() {
 /// save->load succeeds and restores the schedule state.
 #[test]
 fn test_checkpoint_save_load_roundtrip() {
-    type Backend = Autodiff<NdArray>;
-    let device = burn::backend::ndarray::NdArrayDevice::Cpu;
+    let device = burn::tensor::Device::flex();
     let training_config = TrainingConfig::default();
     let model_config = ErisDefaults::storage_tier_model(10, 3);
 
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
     let checkpoint_path = temp_dir.path().join("model");
 
-    let mut agent =
-        CombinedAgent::<Backend>::new(training_config.clone(), model_config.clone(), device);
+    let mut agent = CombinedAgent::new(
+        training_config.clone(),
+        model_config.clone(),
+        device.clone(),
+    );
     // Distinct schedule state so the restore is observable.
     agent.epsilon = 0.42;
     agent.step_count = 7;
@@ -113,11 +113,11 @@ fn test_checkpoint_save_load_roundtrip() {
         .save_checkpoint(&checkpoint_path, 0, 0.5)
         .expect("save_checkpoint should succeed");
 
-    let loaded = CombinedAgent::<Backend>::load_checkpoint(
+    let loaded = CombinedAgent::load_checkpoint(
         &checkpoint_path,
         training_config,
         model_config,
-        device,
+        device.clone(),
     )
     .expect(
         "load_checkpoint must succeed against the same config that saved it \

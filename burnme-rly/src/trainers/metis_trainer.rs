@@ -2,9 +2,9 @@
 //!
 //! Implements joint training with loss = DQN loss + bandit_weight * bandit_loss
 
-use burn::optim::adaptor::OptimizerAdaptor;
-use burn::optim::{Adam, GradientsParams, Optimizer};
-use burn::tensor::backend::AutodiffBackend;
+use burn::optim::GradientsParams;
+use burn::optim::ModuleOptimizer;
+use burn::tensor::Device;
 use burn::tensor::Tensor;
 
 use crate::buffer::{GpuRingBuffer, GpuTransitionBatch};
@@ -135,38 +135,39 @@ impl MetisTrainerConfig {
 }
 
 /// Metis Trainer - Combined DQN + Contextual Bandit
-pub struct MetisTrainer<B: AutodiffBackend> {
-    pub model: CombinedModel<B>,
-    pub target_model: CombinedModel<B>,
-    pub buffer: GpuRingBuffer<B>,
+pub struct MetisTrainer {
+    pub model: CombinedModel,
+    pub target_model: CombinedModel,
+    pub buffer: GpuRingBuffer,
     pub config: MetisTrainerConfig,
     pub step_count: usize,
     pub epsilon: f32,
-    pub device: B::Device,
-    pub optimizer: OptimizerAdaptor<Adam, CombinedModel<B>, B>,
+    pub device: Device,
+    pub optimizer: ModuleOptimizer,
     /// Async loss accumulation - avoids GPU→CPU sync every step
-    loss_accumulator: crate::loss::LossAccumulator<B>,
+    loss_accumulator: crate::loss::LossAccumulator,
     pub warmup_complete: bool,
 }
 
-impl<B: AutodiffBackend> MetisTrainer<B> {
+impl MetisTrainer {
     /// Create new Metis trainer
     pub fn new(
-        model: CombinedModel<B>,
+        model: CombinedModel,
         state_dim: usize,
         config: MetisTrainerConfig,
-        device: B::Device,
+        device: Device,
     ) -> Result<Self, String> {
         config.validate()?;
 
-        // Materialize params before cloning the target model (burn 0.21
-        // lazy init — see MetisV2Policy::new for the full rationale).
-        let warm = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        // Materialize params before cloning the target model —
+        // training-state warm forward (see MetisV2Policy::new for the
+        // full rationale).
+        let warm = Tensor::<2>::zeros([1, state_dim], &device);
         let _ = model.forward(warm);
         let target_model = model.clone();
         let buffer = GpuRingBuffer::new(config.buffer_capacity(), state_dim, &device);
 
-        let optimizer = config.base.build_adam::<CombinedModel<B>, B>();
+        let optimizer = config.base.build_adam::<CombinedModel>();
 
         Ok(Self {
             model,
@@ -194,24 +195,24 @@ impl<B: AutodiffBackend> MetisTrainer<B> {
     }
 
     /// Sample batch from buffer
-    fn sample_batch(&self) -> Option<GpuTransitionBatch<B>> {
+    fn sample_batch(&self) -> Option<GpuTransitionBatch> {
         self.buffer.sample(self.effective_batch_size())
     }
 
     /// Compute bandit loss (MSE between importance and normalized rewards)
     fn compute_bandit_loss(
         &self,
-        importance: &Tensor<B, 2>,
-        rewards: &Tensor<B, 1>,
+        importance: &Tensor<2>,
+        rewards: &Tensor<1>,
         batch_size: usize,
-    ) -> Tensor<B, 1> {
+    ) -> Tensor<1> {
         // Min-max normalization to [0, 1]
         // Clone once for stats (min/max), clone once for 2d reshape
         let rewards_stats = rewards.clone();
         let min_reward = rewards_stats.clone().min().reshape([1, 1]);
         let max_reward = rewards_stats.max().reshape([1, 1]);
         let range = max_reward.clone() - min_reward.clone();
-        let epsilon = Tensor::<B, 2>::full([1, 1], 1e-8, &self.device);
+        let epsilon = Tensor::<2>::full([1, 1], 1e-8, &self.device);
 
         let rewards_2d = rewards.clone().reshape([batch_size, 1]);
         let normalized_rewards = (rewards_2d - min_reward) / (range + epsilon);
@@ -221,11 +222,7 @@ impl<B: AutodiffBackend> MetisTrainer<B> {
     }
 
     /// Compute joint loss: DQN loss + bandit_weight * bandit_loss
-    fn compute_joint_loss(
-        &self,
-        dqn_loss: &Tensor<B, 1>,
-        bandit_loss: &Tensor<B, 1>,
-    ) -> Tensor<B, 1> {
+    fn compute_joint_loss(&self, dqn_loss: &Tensor<1>, bandit_loss: &Tensor<1>) -> Tensor<1> {
         let weighted_bandit = bandit_loss.clone() * self.config.bandit_loss_weight;
         dqn_loss.clone() + weighted_bandit
     }
@@ -339,8 +336,7 @@ impl<B: AutodiffBackend> MetisTrainer<B> {
         episode: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let config = || self.model.clone();
-        let (loaded_model, metadata) =
-            load_checkpoint::<B, CombinedModel<B>>(directory, name, episode, &self.device, config)?;
+        let (loaded_model, metadata) = load_checkpoint(directory, name, episode, config)?;
         self.model = loaded_model;
         self.step_count = metadata.step_count;
         self.epsilon = metadata.epsilon;
@@ -356,9 +352,6 @@ impl<B: AutodiffBackend> MetisTrainer<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::{Autodiff, NdArray};
-
-    type TestBackend = Autodiff<NdArray>;
 
     #[test]
     fn test_metis_config_defaults() {
@@ -377,10 +370,7 @@ mod tests {
 
     #[test]
     fn test_metis_trainer_creation() {
-        use burn::backend::{Autodiff, NdArray};
-        type TestBackend = Autodiff<NdArray>;
-
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = MetisTrainerConfig::default();
         let model_config = crate::models::CombinedModelConfig::new(
             10,       // state_dim
@@ -391,7 +381,7 @@ mod tests {
         );
         let model = CombinedModel::new(model_config, &device);
 
-        let _trainer = MetisTrainer::<TestBackend>::new(model, 10, config, device).unwrap();
+        let _trainer = MetisTrainer::new(model, 10, config, device).unwrap();
     }
 
     #[test]
@@ -445,19 +435,19 @@ mod tests {
 
     #[test]
     fn test_warmup_initial_state() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = MetisTrainerConfig::default();
         let model = CombinedModel::new(
             crate::models::CombinedModelConfig::new(10, vec![16], 8, vec![32], 4),
             &device,
         );
-        let trainer = MetisTrainer::<TestBackend>::new(model, 10, config, device).unwrap();
+        let trainer = MetisTrainer::new(model, 10, config, device).unwrap();
         assert!(!trainer.warmup_complete);
     }
 
     #[test]
     fn test_effective_batch_size_during_warmup() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = MetisTrainerConfig::default()
             .with_batch_size(2048)
             .with_warmup_batch_size(256)
@@ -466,13 +456,13 @@ mod tests {
             crate::models::CombinedModelConfig::new(10, vec![16], 8, vec![32], 4),
             &device,
         );
-        let trainer = MetisTrainer::<TestBackend>::new(model, 10, config, device).unwrap();
+        let trainer = MetisTrainer::new(model, 10, config, device).unwrap();
         assert_eq!(trainer.effective_batch_size(), 256);
     }
 
     #[test]
     fn test_effective_batch_size_after_warmup() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = MetisTrainerConfig::default()
             .with_batch_size(2048)
             .with_warmup_batch_size(256)
@@ -481,7 +471,7 @@ mod tests {
             crate::models::CombinedModelConfig::new(10, vec![16], 8, vec![32], 4),
             &device,
         );
-        let mut trainer = MetisTrainer::<TestBackend>::new(model, 10, config, device).unwrap();
+        let mut trainer = MetisTrainer::new(model, 10, config, device).unwrap();
         trainer.warmup_complete = true;
         assert_eq!(trainer.effective_batch_size(), 2048);
     }

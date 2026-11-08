@@ -1,3 +1,4 @@
+use burn::tensor::Device;
 use std::time::Instant;
 
 /// Simple timing struct (KISS)
@@ -35,6 +36,6 @@ macro_rules! time_if_slow {
 }
 
 /// Print GPU backend info (simple)
-pub fn log_backend_info<B: burn::tensor::backend::Backend>(_: &B::Device) {
+pub fn log_backend_info(_: &Device) {
     log::info!("Using Burn backend for training");
 }

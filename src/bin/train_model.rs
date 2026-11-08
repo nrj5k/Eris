@@ -414,7 +414,7 @@ fn main() {
     }
 
     // Parse backend selection at runtime
-    let device = match Device::from_str(&args.backend) {
+    let device = match eris::device::device_from_backend(&args.backend) {
         Some(d) => d,
         None => {
             eprintln!("Error: Unknown backend '{}'", args.backend);
@@ -422,7 +422,10 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("Using backend: {}", device.name());
+    println!(
+        "Using backend: {}",
+        eris::device::backend_name(&args.backend)
+    );
 
     // GPU DIAGNOSTIC: Verify compiled backend features
     tracing::debug!("GPU DIAGNOSTIC: Compiled features:");
@@ -439,29 +442,9 @@ fn main() {
     #[cfg(not(feature = "cpu"))]
     tracing::info!("  cpu feature: DISABLED");
 
-    // GPU DIAGNOSTIC: Show which Device variant was selected at runtime
-    match &device {
-        #[cfg(feature = "cuda")]
-        Device::Cuda(ref dev) => tracing::debug!(
-            "GPU DIAGNOSTIC: Device::Cuda variant selected - CUDA device: {:?}",
-            dev
-        ),
-        #[cfg(feature = "wgpu")]
-        Device::Wgpu(ref dev) => tracing::debug!(
-            "GPU DIAGNOSTIC: Device::Wgpu variant selected - WGPU device: {:?}",
-            dev
-        ),
-        #[cfg(feature = "cpu")]
-        Device::Cpu(ref dev) => tracing::debug!(
-            "GPU DIAGNOSTIC: Device::Cpu variant selected - CPU device: {:?}",
-            dev
-        ),
-        #[cfg(feature = "rocm")]
-        Device::Rocm(ref dev) => tracing::debug!(
-            "GPU DIAGNOSTIC: Device::Rocm variant selected - ROCm device: {:?}",
-            dev
-        ),
-    }
+    // GPU DIAGNOSTIC: show the selected runtime device (burn 0.22: one
+    // runtime Device type; the variant is visible via its Debug repr).
+    tracing::debug!("GPU DIAGNOSTIC: selected runtime device: {:?}", device);
 
     let model_name = format!("{:?}", args.model).to_lowercase();
     tracing::debug!("Training Model: {}", model_name);
@@ -469,7 +452,7 @@ fn main() {
     tracing::debug!("Max steps: {}", args.max_steps);
     tracing::debug!("Batch size: {}", args.batch_size);
     tracing::debug!("Learning rate: {}", args.learning_rate);
-    tracing::debug!("Backend: {} ✓", device.name());
+    tracing::debug!("Backend: {} ✓", eris::device::backend_name(&args.backend));
     // tracing::debug!();
 
     // Spawn training in a thread with increased stack size (512MB for Burn)
@@ -516,8 +499,8 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
 
     // Check if using MetisV2 (fused model via burnme-rly)
     if matches!(args.model, ModelType::MetisV2) {
-        return dispatch_training!(device, args.seed, |B, dev| {
-            run_metis_v2_training::<B>(args, dev, create_exploration_config(args))
+        return dispatch_training!(device, args.seed, |dev| {
+            run_metis_v2_training(args, dev, create_exploration_config(args))
         });
     }
 
@@ -527,26 +510,24 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     // Check if using Catcher (DDPG - requires backend)
     if matches!(args.model, ModelType::Catcher) {
         // Dispatch to Catcher training with appropriate backend
-        return dispatch_training!(device, args.seed, |B, dev| run_catcher_training::<B>(
-            args, dev
-        ));
+        return dispatch_training!(device, args.seed, |dev| run_catcher_training(args, dev));
     }
 
     // Check if using DQN (requires backend)
     if matches!(args.model, ModelType::Dqn) {
-        return dispatch_training!(device, args.seed, |B, dev| {
+        return dispatch_training!(device, args.seed, |dev| {
             #[cfg(feature = "cuda")]
-            if is_gpu_backend::<B>() {
+            if is_gpu_backend(&dev) {
                 tracing::trace!("DQN CUDA PATH ACTIVE");
             }
-            run_dqn_training::<B>(args, dev, exploration.clone())
+            run_dqn_training(args, dev, exploration.clone())
         });
     }
 
     // Check if using Bandit (requires backend)
     if matches!(args.model, ModelType::Bandit) {
-        return dispatch_training!(device, args.seed, |B, dev| {
-            run_bandit_coordinator_training::<B>(args, dev, exploration.clone())
+        return dispatch_training!(device, args.seed, |dev| {
+            run_bandit_coordinator_training(args, dev, exploration.clone())
         });
     }
 
@@ -554,12 +535,10 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
     if args.num_envs > 1 {
         println!("Using parallel environments: {}", args.num_envs);
         // Dispatch to VecEnv training with appropriate backend
-        dispatch_training!(device, args.seed, |B, dev| run_training_vecenv::<B>(
-            args, dev
-        ))
+        dispatch_training!(device, args.seed, |dev| run_training_vecenv(args, dev))
     } else {
         // Use original single-env training
-        dispatch_training!(device, args.seed, |B, dev| run_training::<B>(args, dev))
+        dispatch_training!(device, args.seed, |dev| run_training(args, dev))
     }
 }
 
@@ -572,10 +551,7 @@ fn train_model_generic(args: &Args, device: Device) -> Result<(), String> {
 /// MultiThreadDataLoader Integration:
 /// This function uses Burn's MultiThreadDataLoader for efficient batch processing.
 /// Burn automatically handles prefetching in background threads, maximizing GPU utilization.
-fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
-    args: &Args,
-    device: B::Device,
-) -> Result<(), String> {
+fn run_training_vecenv(args: &Args, device: Device) -> Result<(), String> {
     eris::training::set_sampling_seed_for_run(args.seed);
     // Validate num_envs to prevent division by zero
     if args.num_envs == 0 {
@@ -621,7 +597,7 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
     let action_dim = vec_env.action_space().n;
 
     // Setup Metis agent (single agent controls all envs)
-    let mut agent = setup_combined_agent::<B>(args, state_dim, action_dim, &device)
+    let mut agent = setup_combined_agent(args, state_dim, action_dim, &device)
         .map_err(|e| format!("Agent setup failed: {}", e))?;
 
     println!("Training with {} parallel environments", args.num_envs);
@@ -788,9 +764,9 @@ fn run_training_vecenv<B: burn::tensor::backend::AutodiffBackend>(
 // ============================================================================
 
 /// Train MetisV2 policy (fused model via burnme-rly)
-fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
+fn run_metis_v2_training(
     args: &Args,
-    device: B::Device,
+    device: Device,
     _exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
     eris::training::set_sampling_seed_for_run(args.seed);
@@ -862,7 +838,7 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
     // Fused MetisV2 model: bandit (state->64->128->feature 20 + score) + dueling DQN (20->128s->V/A)
     // 66,784 parameters at (state_dim=32, feature_dim=20, action_dim=10)
     const METIS_FEATURE_DIM: usize = 20;
-    let model = MetisV2Model::<B>::new(state_dim, METIS_FEATURE_DIM, action_dim, &device);
+    let model = MetisV2Model::new(state_dim, METIS_FEATURE_DIM, action_dim, &device);
 
     let metis_config = MetisV2Config::default()
         .with_bandit_loss_weight(0.5)
@@ -1066,10 +1042,10 @@ fn run_metis_v2_training<B: burn::tensor::backend::AutodiffBackend>(
 ///
 /// The epsilon-greedy decision is made PER-ENVIRONMENT after getting all Q-values.
 #[allow(dead_code)]
-fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
-    agent: &CombinedAgent<B>,
+fn select_actions_batched(
+    agent: &CombinedAgent,
     observations: &[Vec<f64>],
-    device: &B::Device,
+    device: &Device,
     action_dim: usize,
     epsilon: f32,
 ) -> Vec<usize> {
@@ -1090,7 +1066,7 @@ fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
         .collect();
 
     let states_data = TensorData::new(states_flat, [batch_size, state_dim]);
-    let states_tensor: Tensor<B, 2> = Tensor::from_data(states_data.convert::<f32>(), device);
+    let states_tensor: Tensor<2> = Tensor::from_data(states_data.convert::<f32>(), device);
 
     // Step 2: SINGLE forward pass for ALL environments
     let (_, _, q_values) = agent.model.forward(states_tensor);
@@ -1143,10 +1119,10 @@ fn select_actions_batched<B: burn::tensor::backend::AutodiffBackend>(
 /// until the final Vec<usize> result is needed.
 ///
 /// All tensors are 1D [batch_size] for consistent shape handling.
-fn select_actions_batched_gpu<B: burn::tensor::backend::AutodiffBackend>(
-    agent: &CombinedAgent<B>,
+fn select_actions_batched_gpu(
+    agent: &CombinedAgent,
     observations: &[Vec<f64>],
-    device: &B::Device,
+    device: &Device,
     action_dim: usize,
     epsilon: f32,
 ) -> Vec<usize> {
@@ -1165,29 +1141,29 @@ fn select_actions_batched_gpu<B: burn::tensor::backend::AutodiffBackend>(
         .collect();
 
     let states_data = TensorData::new(states_flat, [batch_size, state_dim]);
-    let states_tensor: Tensor<B, 2> = Tensor::from_data(states_data.convert::<f32>(), device);
+    let states_tensor: Tensor<2> = Tensor::from_data(states_data.convert::<f32>(), device);
 
     // Step 2: SINGLE forward pass for ALL environments (GPU)
     let (_, _, q_values) = agent.model.forward(states_tensor);
 
     // Step 3: Generate random actions on GPU [batch_size] with values in [0, action_dim)
-    let random_float = Tensor::<B, 1>::random(
+    let random_float = Tensor::<1>::random(
         [batch_size],
         Distribution::Uniform(0.0, action_dim as f64),
         device,
     );
-    let random_actions: Tensor<B, 1, Int> = random_float.int(); // [batch_size]
+    let random_actions: Tensor<1, Int> = random_float.int(); // [batch_size]
 
     // Step 4: Get greedy actions on GPU using argmax, then reshape to 1D
     let greedy_actions_2d = q_values.clone().argmax(1); // [batch_size, 1]
-    let greedy_actions: Tensor<B, 1, Int> = greedy_actions_2d.reshape([batch_size]); // [batch_size]
+    let greedy_actions: Tensor<1, Int> = greedy_actions_2d.reshape([batch_size]); // [batch_size]
 
     // Step 5: Generate random values [0,1] for epsilon-greedy decision
-    let random_vals = Tensor::<B, 1>::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
+    let random_vals = Tensor::<1>::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
 
     // Step 6: Create explore mask: random_vals < epsilon
-    let explore_mask = random_vals.lower_elem(epsilon as f64); // Tensor<B, 1, Bool>
-    let explore_int: Tensor<B, 1, Int> = explore_mask.int(); // 1 for explore, 0 for exploit [batch_size]
+    let explore_mask = random_vals.lower_elem(epsilon as f64); // Tensor<1, Bool>
+    let explore_int: Tensor<1, Int> = explore_mask.int(); // 1 for explore, 0 for exploit [batch_size]
 
     // Step 7: Select actions using mask_where
     // mask_where: where condition == 0, use second arg; else use first arg
@@ -1206,10 +1182,7 @@ fn select_actions_batched_gpu<B: burn::tensor::backend::AutodiffBackend>(
 // ============================================================================
 
 /// Train Metis (single environment).
-fn run_training<B: burn::tensor::backend::AutodiffBackend>(
-    args: &Args,
-    device: B::Device,
-) -> Result<(), String> {
+fn run_training(args: &Args, device: Device) -> Result<(), String> {
     eris::training::set_sampling_seed_for_run(args.seed);
     use eris::env::Environment;
     use eris::env::IOBufferEnv;
@@ -1242,7 +1215,7 @@ fn run_training<B: burn::tensor::backend::AutodiffBackend>(
     eprintln!("DEBUG: state_dim={}, action_dim={}", state_dim, action_dim);
 
     // Setup Metis agent
-    let mut agent = setup_combined_agent::<B>(args, state_dim, action_dim, &device)
+    let mut agent = setup_combined_agent(args, state_dim, action_dim, &device)
         .map_err(|e| format!("Combined setup failed: {}", e))?;
 
     println!("Starting training for {} episodes...", args.episodes);
@@ -1321,7 +1294,7 @@ fn run_training<B: burn::tensor::backend::AutodiffBackend>(
             let checkpoint_path = format!("checkpoints/metis_episode_{}", episode + 1);
             save_checkpoint(&agent, &checkpoint_path, episode + 1, avg_reward as f32)
                 .map_err(|e| format!("Failed to save checkpoint: {}", e))?;
-            tracing::info!("  [STAGE:SAVE] Saved checkpoint: {}.mpk", checkpoint_path);
+            tracing::info!("  [STAGE:SAVE] Saved checkpoint: {}.bpk", checkpoint_path);
         }
     }
 
@@ -1347,8 +1320,8 @@ fn run_training<B: burn::tensor::backend::AutodiffBackend>(
 // ============================================================================
 
 /// Select action using epsilon-greedy policy.
-fn select_action<B: burn::tensor::backend::AutodiffBackend>(
-    agent: &CombinedAgent<B>,
+fn select_action(
+    agent: &CombinedAgent,
     state: &[f64],
     env: &eris::env::IOBufferEnv,
     epsilon: f32,
@@ -1372,7 +1345,7 @@ fn select_action<B: burn::tensor::backend::AutodiffBackend>(
     // Convert state to tensor and get Q-values from model
     let state_f32: Vec<f32> = state.iter().map(|&x| x as f32).collect();
     let state_data = TensorData::new(state_f32.clone(), [1, state_f32.len()]);
-    let state_tensor: Tensor<B, 2> = Tensor::from_data(state_data.convert::<f32>(), &agent.device);
+    let state_tensor: Tensor<2> = Tensor::from_data(state_data.convert::<f32>(), &agent.device);
 
     // Create TierSelector for action mapping
     let tier_configs = match Config::from_file(config_path) {
@@ -1399,12 +1372,12 @@ fn select_action<B: burn::tensor::backend::AutodiffBackend>(
 // METIS AGENT SETUP
 // ============================================================================
 
-fn setup_combined_agent<B: burn::tensor::backend::AutodiffBackend>(
+fn setup_combined_agent(
     args: &Args,
     state_dim: usize,
     action_dim: usize,
-    device: &B::Device,
-) -> Result<CombinedAgent<B>, Box<dyn std::error::Error>> {
+    device: &Device,
+) -> Result<CombinedAgent, Box<dyn std::error::Error>> {
     use eris::config::{BanditConfig, CombinedBanditDQNConfig, DQNConfig};
     use eris::training::TrainingConfig;
 
@@ -1444,7 +1417,7 @@ fn setup_combined_agent<B: burn::tensor::backend::AutodiffBackend>(
         warmup_batch_size: args.warmup_batch_size,
     };
 
-    let agent = CombinedAgent::<B>::new(training_config, model_config, device.clone());
+    let agent = CombinedAgent::new(training_config, model_config, device.clone());
 
     println!("Combined agent ready!");
     println!("  State dim: {}", state_dim);
@@ -1458,8 +1431,8 @@ fn setup_combined_agent<B: burn::tensor::backend::AutodiffBackend>(
 // CHECKPOINT SAVING
 // ============================================================================
 
-fn save_checkpoint<B: burn::tensor::backend::AutodiffBackend>(
-    agent: &CombinedAgent<B>,
+fn save_checkpoint(
+    agent: &CombinedAgent,
     path: &str,
     episode: usize,
     avg_reward: f32,
@@ -1477,10 +1450,7 @@ fn save_checkpoint<B: burn::tensor::backend::AutodiffBackend>(
 // ============================================================================
 
 /// Train Catcher policy (DDPG Actor-Critic with continuous actions) using VecEnv and GpuTrainingCoordinator.
-fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
-    args: &Args,
-    device: B::Device,
-) -> Result<(), String> {
+fn run_catcher_training(args: &Args, device: Device) -> Result<(), String> {
     eris::training::set_sampling_seed_for_run(args.seed);
     use burnme_rly::coordinator::GpuTrainingCoordinator;
     use eris::env::VecEnv;
@@ -1533,7 +1503,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     println!("Action dim: {}", action_dim);
 
     // Create Catcher policy with custom buffer capacity and dimensions from environment
-    let mut policy = CatcherPolicy::<B>::with_config(
+    let mut policy = CatcherPolicy::with_config(
         device.clone(),
         args.buffer_capacity,
         state_dim,              // from environment observation space
@@ -1594,7 +1564,7 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
     // Run training using coordinator
     let start_time = std::time::Instant::now();
     let metrics = coordinator
-        .run_training::<CatcherPolicy<B>, VecEnv, B, _>(
+        .run_training::<CatcherPolicy, VecEnv, _>(
             &mut policy,
             &mut vec_env,
             &device,
@@ -1741,9 +1711,9 @@ fn run_catcher_training<B: burn::tensor::backend::AutodiffBackend>(
 // ============================================================================
 
 /// Train DQN policy (standalone DQN without bandit) using VecEnv and GpuTrainingCoordinator.
-fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
+fn run_dqn_training(
     args: &Args,
-    device: B::Device,
+    device: Device,
     exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
     eris::training::set_sampling_seed_for_run(args.seed);
@@ -1843,7 +1813,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
         .with_warmup_batch_size(args.warmup_batch_size);
 
     // Create DQN policy
-    let mut policy = DQNPolicy::<B>::new(dqn_explorer_config, device.clone());
+    let mut policy = DQNPolicy::new(dqn_explorer_config, device.clone());
 
     println!("DQN policy initialized!");
     println!(
@@ -1854,7 +1824,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     );
 
     // Log backend information using utility function
-    log_backend_info::<B>("run_dqn_training", &device);
+    log_backend_info("run_dqn_training", &device);
 
     // Create training coordinator with configuration
     let training_config = burnme_rly::coordinator::TrainingConfig::new(
@@ -1890,12 +1860,7 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
     // Run training using coordinator (like Metis)
     let start_time = std::time::Instant::now();
     let metrics = coordinator
-        .run_training::<DQNPolicy<B>, VecEnv, B, _>(
-            &mut policy,
-            &mut vec_env,
-            &device,
-            "checkpoints/dqn",
-        )
+        .run_training::<DQNPolicy, VecEnv, _>(&mut policy, &mut vec_env, &device, "checkpoints/dqn")
         .map_err(|e| format!("Training failed: {}", e))?;
     let elapsed = start_time.elapsed();
 
@@ -2034,9 +1999,9 @@ fn run_dqn_training<B: burn::tensor::backend::AutodiffBackend>(
 // ============================================================================
 
 /// Train Bandit policy (standalone contextual bandit without DQN) using VecEnv and GpuTrainingCoordinator.
-fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
+fn run_bandit_coordinator_training(
     args: &Args,
-    device: B::Device,
+    device: Device,
     exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
     eris::training::set_sampling_seed_for_run(args.seed);
@@ -2136,7 +2101,7 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
             .with_warmup_batch_size(args.warmup_batch_size);
 
     // Create bandit policy
-    let mut policy = BanditPolicy::<B>::new(policy_config, &device);
+    let mut policy = BanditPolicy::new(policy_config, &device);
 
     println!("Bandit policy initialized!");
     println!(
@@ -2147,7 +2112,7 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
     );
 
     // Log backend information using utility function
-    log_backend_info::<B>("run_bandit_coordinator_training", &device);
+    log_backend_info("run_bandit_coordinator_training", &device);
 
     // Create training coordinator with configuration
     let training_config = burnme_rly::coordinator::TrainingConfig::new(
@@ -2183,7 +2148,7 @@ fn run_bandit_coordinator_training<B: burn::tensor::backend::AutodiffBackend>(
     // Run training using coordinator (like DQN)
     let start_time = std::time::Instant::now();
     let metrics = coordinator
-        .run_training::<BanditPolicy<B>, VecEnv, B, _>(
+        .run_training::<BanditPolicy, VecEnv, _>(
             &mut policy,
             &mut vec_env,
             &device,

@@ -10,13 +10,25 @@ license = "GPL-3.0-or-later"
 
 [features]
 default = ["wgpu", "parallel", "spirv"]
-# Backend features (mutually exclusive - choose ONE)
-# CPU backend (no GPU)
-cpu = ["burn/ndarray", "burn/train", "burn/dataset"]
+# Backend features. burn 0.22 has no default execution backend: each feature
+# compiles in the runtime Device constructors the CLI can select (the
+# --backend flag maps to Device::flex()/wgpu()/cuda()/rocm()). cpu maps to
+# burn's `flex` backend — burn's NdArray backend is deprecated in 0.22 and
+# `Device::flex()` is its recommended pure-Rust CPU replacement.
+cpu = [
+  "burn/flex",
+  "burn/autodiff",
+  "burn/optim",
+  "burn/std",
+  "burn/train",
+  "burn/dataset",
+]
 # GPU backends
 wgpu = [
   "burn/wgpu",
   "burn/autodiff",
+  "burn/optim",
+  "burn/std",
   "burn/train",
   "burn/dataset",
   "burn/fusion",
@@ -24,6 +36,8 @@ wgpu = [
 cuda = [
   "burn/cuda",
   "burn/autodiff",
+  "burn/optim",
+  "burn/std",
   "burn/train",
   "burn/dataset",
   "burn/fusion",
@@ -31,6 +45,8 @@ cuda = [
 rocm = [
   "burn/rocm",
   "burn/autodiff",
+  "burn/optim",
+  "burn/std",
   "burn/train",
   "burn/dataset",
   "burn/fusion",
@@ -48,7 +64,7 @@ spirv = ["wgpu", "burn/ir"]
 [dependencies]
 burnme-rly = { path = "burnme-rly" }
 postcard = { version = "1.1", features = ["alloc", "use-crc"] }
-burn = { version = "0.21", default-features = false }
+burn = { version = "0.22.1", default-features = false }
 chrono = "0.4.44"
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3.4"

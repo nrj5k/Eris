@@ -1,46 +1,36 @@
-//! Device creation module for GPU/CPU backend selection
+//! Device creation module for GPU/CPU backend selection.
+//!
+//! burn 0.22 selects backends at RUNTIME through `burn::tensor::Device`
+//! (the compile-time backend generics are gone), so this module is now a
+//! thin CLI-mapping layer: `--backend cpu|wgpu|cuda|rocm` selects a
+//! runtime `Device` constructor from the backends compiled in via the
+//! cargo features.
 
-/// Runtime device selection enum
-#[derive(Clone, Debug)]
-pub enum Device {
-    #[cfg(feature = "cpu")]
-    Cpu(burn::backend::ndarray::NdArrayDevice),
-    #[cfg(feature = "wgpu")]
-    Wgpu(burn::backend::wgpu::WgpuDevice),
-    #[cfg(feature = "cuda")]
-    Cuda(burn::backend::cuda::CudaDevice),
-    #[cfg(feature = "rocm")]
-    Rocm(burn::backend::rocm::RocmDevice),
+pub use burn::tensor::Device;
+
+/// Create a runtime device from a CLI backend string.
+pub fn device_from_backend(s: &str) -> Option<Device> {
+    match s.to_lowercase().as_str() {
+        #[cfg(feature = "cpu")]
+        "cpu" => Some(Device::flex()),
+        #[cfg(feature = "wgpu")]
+        "wgpu" | "gpu" => Some(Device::wgpu(Default::default())),
+        #[cfg(feature = "cuda")]
+        "cuda" => Some(Device::cuda(0)),
+        #[cfg(feature = "rocm")]
+        "rocm" => Some(Device::rocm(0)),
+        _ => None,
+    }
 }
 
-impl Device {
-    /// Create device from string (for CLI argument parsing)
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            #[cfg(feature = "cpu")]
-            "cpu" => Some(Device::Cpu(burn::backend::ndarray::NdArrayDevice::default())),
-            #[cfg(feature = "wgpu")]
-            "wgpu" | "gpu" => Some(Device::Wgpu(burn::backend::wgpu::WgpuDevice::default())),
-            #[cfg(feature = "cuda")]
-            "cuda" => Some(Device::Cuda(burn::backend::cuda::CudaDevice::default())),
-            #[cfg(feature = "rocm")]
-            "rocm" => Some(Device::Rocm(burn::backend::rocm::RocmDevice::default())),
-            _ => None,
-        }
-    }
-
-    /// Get device name as string
-    pub fn name(&self) -> &'static str {
-        match self {
-            #[cfg(feature = "cpu")]
-            Device::Cpu(_) => "cpu",
-            #[cfg(feature = "wgpu")]
-            Device::Wgpu(_) => "wgpu",
-            #[cfg(feature = "cuda")]
-            Device::Cuda(_) => "cuda",
-            #[cfg(feature = "rocm")]
-            Device::Rocm(_) => "rocm",
-        }
+/// Get the canonical backend name for a CLI backend string.
+pub fn backend_name(s: &str) -> &'static str {
+    match s.to_lowercase().as_str() {
+        "cpu" | "ndarray" => "cpu",
+        "gpu" | "wgpu" => "wgpu",
+        "cuda" | "nvidia" => "cuda",
+        "rocm" | "amd" => "rocm",
+        _ => "unknown",
     }
 }
 

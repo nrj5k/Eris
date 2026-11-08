@@ -5,7 +5,6 @@
 
 use std::path::Path;
 
-use burn::backend::NdArray;
 use burn::tensor::{Tensor, TensorData};
 use clap::Parser;
 use tracing::Level;
@@ -130,8 +129,8 @@ fn run_test(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let state_dim = env.observation_space().dim();
     let action_dim = env.action_space().n;
 
-    // Initialize NdArray device (NOT Autodiff)
-    let device = burn::backend::ndarray::NdArrayDevice::Cpu;
+    // Initialize the CPU device (NOT autodiff — inference only)
+    let device = burn::tensor::Device::flex();
 
     // Initialize model on HEAP to avoid stack overflow
     // Burn models create large stack-allocated structures during init
@@ -150,7 +149,7 @@ fn run_test(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
 
     // Test forward pass
     println!("\nTesting model forward pass...");
-    let test_input = Tensor::<NdArray, 2>::zeros([1, state_dim], &device);
+    let test_input = Tensor::<2>::zeros([1, state_dim], &device);
     let forward_result = model.forward(test_input);
     let features = forward_result.0;
     let importance = forward_result.1;
@@ -178,10 +177,8 @@ fn run_test(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             .for_each(|(dst, &src)| *dst = src as f32);
 
         // Create tensor from pre-allocated buffer (clone is necessary for reuse pattern)
-        let obs_tensor = Tensor::<NdArray, 2>::from_data(
-            TensorData::new(obs_buf.clone(), [1, state_dim]),
-            &device,
-        );
+        let obs_tensor =
+            Tensor::<2>::from_data(TensorData::new(obs_buf.clone(), [1, state_dim]), &device);
 
         let forward_result = model.forward(obs_tensor);
         let q_values = forward_result.2;

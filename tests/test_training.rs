@@ -10,7 +10,6 @@
 // - Backward compatibility during transition
 // - Target network updates work correctly
 
-use burn::backend::{Autodiff, NdArray};
 use eris::training::{
     create_dummy_transition, fill_buffer, CheckpointMetadata, CombinedAgent, MockEnv, ReplayBuffer,
     TrainingConfig, Transition,
@@ -151,12 +150,10 @@ fn test_transition_batch() {
 // NEW TESTS FOR CRITICAL FIXES
 // ==============================================================================
 
-type TestBackend = Autodiff<NdArray>;
-
-fn create_test_agent() -> CombinedAgent<TestBackend> {
+fn create_test_agent() -> CombinedAgent {
     use eris::model::ErisDefaults;
 
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let config = TrainingConfig::default();
     // Dynamic dimensions from environment
     let env = MockEnv::new(100);

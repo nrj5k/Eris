@@ -1,5 +1,6 @@
 use burn::data::dataloader::batcher::Batcher;
-use burn::tensor::{backend::Backend, Int, Tensor, TensorData};
+use burn::tensor::Device;
+use burn::tensor::{Int, Tensor, TensorData};
 
 use crate::training::Transition;
 
@@ -14,8 +15,8 @@ pub use burnme_rly::buffer::TensorTransitionBatch;
 #[derive(Clone, Default)]
 pub struct TransitionBatcher;
 
-impl<B: Backend> Batcher<B, Transition, TensorTransitionBatch<B>> for TransitionBatcher {
-    fn batch(&self, items: Vec<Transition>, device: &B::Device) -> TensorTransitionBatch<B> {
+impl Batcher<Transition, TensorTransitionBatch> for TransitionBatcher {
+    fn batch(&self, items: Vec<Transition>, device: &Device) -> TensorTransitionBatch {
         let batch_size = items.len();
 
         // Handle empty batch case
@@ -24,7 +25,7 @@ impl<B: Backend> Batcher<B, Transition, TensorTransitionBatch<B>> for Transition
                 TensorData::new(Vec::<f32>::new(), [0, 0]).convert::<f32>(),
                 device,
             );
-            let actions_tensor = Tensor::<B, 2, Int>::from_data(
+            let actions_tensor = Tensor::<2, Int>::from_data(
                 TensorData::new(Vec::<i32>::new(), [0, 1]).convert::<i32>(),
                 device,
             );
@@ -107,12 +108,9 @@ impl<B: Backend> Batcher<B, Transition, TensorTransitionBatch<B>> for Transition
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
 
-    type TestBackend = NdArray;
-
-    fn get_test_device() -> <TestBackend as burn::tensor::backend::BackendTypes>::Device {
-        Default::default()
+    fn get_test_device() -> burn::tensor::Device {
+        burn::tensor::Device::flex().autodiff()
     }
 
     fn create_test_transitions() -> Vec<Transition> {
@@ -141,7 +139,7 @@ mod tests {
 
         let transitions = create_test_transitions();
 
-        let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
+        let batch: TensorTransitionBatch = batcher.batch(transitions, &device);
 
         // Check shapes
         assert_eq!(batch.states.dims(), [2, 32]);
@@ -173,20 +171,20 @@ mod tests {
             },
         ];
 
-        let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
+        let batch: TensorTransitionBatch = batcher.batch(transitions, &device);
 
         // Check tensor data
         let states_data = batch.states.to_data();
-        assert_eq!(states_data.shape.as_slice(), &[2_usize, 3]);
+        assert_eq!(states_data.shape().as_slice(), &[2_usize, 3]);
 
         let actions_data = batch.actions.to_data();
-        assert_eq!(actions_data.shape.as_slice(), &[2_usize, 1]);
+        assert_eq!(actions_data.shape().as_slice(), &[2_usize, 1]);
 
         let rewards_data = batch.rewards.to_data();
-        assert_eq!(rewards_data.shape.as_slice(), &[2_usize, 1]);
+        assert_eq!(rewards_data.shape().as_slice(), &[2_usize, 1]);
 
         let dones_data = batch.dones.to_data();
-        assert_eq!(dones_data.shape.as_slice(), &[2_usize, 1]);
+        assert_eq!(dones_data.shape().as_slice(), &[2_usize, 1]);
     }
 
     #[test]
@@ -202,7 +200,7 @@ mod tests {
             done: true,
         }];
 
-        let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
+        let batch: TensorTransitionBatch = batcher.batch(transitions, &device);
 
         // Batch size of 1 should still work
         assert_eq!(batch.states.dims(), [1, 5]);
@@ -230,7 +228,7 @@ mod tests {
             })
             .collect();
 
-        let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
+        let batch: TensorTransitionBatch = batcher.batch(transitions, &device);
 
         assert_eq!(batch.states.dims(), [batch_size, state_dim]);
         assert_eq!(batch.actions.dims(), [batch_size, 1]);
@@ -261,10 +259,10 @@ mod tests {
             },
         ];
 
-        let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
+        let batch: TensorTransitionBatch = batcher.batch(transitions, &device);
 
         let dones_data = batch.dones.to_data();
-        assert_eq!(dones_data.shape.as_slice(), &[2_usize, 1]);
+        assert_eq!(dones_data.shape().as_slice(), &[2_usize, 1]);
 
         // Verify done tensor was created successfully
         // The actual conversion from bool to f32 (0.0 or 1.0) is done correctly
@@ -277,7 +275,7 @@ mod tests {
 
         let transitions: Vec<Transition> = vec![];
 
-        let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
+        let batch: TensorTransitionBatch = batcher.batch(transitions, &device);
 
         // Empty batch should still create tensors with correct shape [0, dims]
         assert_eq!(batch.states.dims(), [0, 0]);
@@ -304,7 +302,7 @@ mod tests {
                 })
                 .collect();
 
-            let batch: TensorTransitionBatch<TestBackend> = batcher.batch(transitions, &device);
+            let batch: TensorTransitionBatch = batcher.batch(transitions, &device);
 
             assert_eq!(batch.states.dims(), [4, *state_dim]);
             assert_eq!(batch.next_states.dims(), [4, *state_dim]);
