@@ -1,8 +1,9 @@
 # CI for eris. Blocking gate: the full test suite (unit + integration +
 # doctests) — the review found the suite red on HEAD with nothing to catch
 # it (REVIEW WP-0.5). clippy and fmt run advisory (continue-on-error) until
-# the P3 debt removal lands and the warning count is brought down; flip
-# `continue-on-error` to false after that.
+# the P3 debt removal lands and the warning count is brought down. fmt was
+# promoted to blocking once P3 landed (tree is format-clean); clippy stays
+# advisory until the remaining accepted style lints are triaged.
 #
 # Tests are CPU-only (NdArray backends); the default feature set (wgpu,
 # parallel, spirv) matches what developers run locally. GPU runners are not
@@ -48,10 +49,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets 2>&1 | tail -5
 
   fmt:
-    name: Formatting (advisory until P3)
+    name: Formatting
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
