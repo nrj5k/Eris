@@ -16,9 +16,8 @@
 //! # Example
 //! ```rust,ignore
 //! use burn_itransformer::{ITransformer, ITransformerConfig};
-//! use burn::backend::NdArray;
+//! use burn::tensor::Device;
 //!
-//! type Backend = NdArray;
 //!
 //! let config = ITransformerConfig::new()
 //!     .with_lookback_len(96)
@@ -28,8 +27,8 @@
 //!     .with_n_heads(8)
 //!     .with_n_layers(4);
 //!
-//! let device = Default::default();
-//! let model = config.init::<Backend>(&device);
+//! let device = Device::flex().autodiff();
+//! let model = config.init::<>(&device);
 //! ```
 
 pub mod config;
@@ -44,4 +43,3 @@ pub use model::ITransformer;
 
 // Re-export Burn items commonly needed
 pub use burn::module::Module;
-pub use burn::tensor::backend::Backend;

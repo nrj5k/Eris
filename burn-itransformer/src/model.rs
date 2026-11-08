@@ -23,29 +23,24 @@ use crate::layers::{RevIN, VariateEmbedding};
 /// 5. Prediction head: project to prediction horizon
 /// 6. RevIN denormalization (optional)
 #[derive(Module, Debug)]
-pub struct ITransformer<B: Backend> {
+pub struct ITransformer {
     /// Reversible Instance Normalization
-    #[module]
-    pub revin: RevIN<B>,
+    pub revin: RevIN,
 
     /// Variate embedding layer
-    #[module]
-    pub embedding: VariateEmbedding<B>,
+    pub embedding: VariateEmbedding,
 
     /// Transformer encoder
-    #[module]
-    pub encoder: TransformerEncoder<B>,
+    pub encoder: TransformerEncoder,
 
     /// Layer normalization
-    #[module]
-    pub norm: LayerNorm<B>,
+    pub norm: LayerNorm,
 
     /// Dropout
     pub dropout: Dropout,
 
     /// Prediction head: d_model → pred_len
-    #[module]
-    pub head: Linear<B>,
+    pub head: Linear,
 
     /// Whether to use RevIN
     pub use_revin: bool,
@@ -55,7 +50,7 @@ pub struct ITransformer<B: Backend> {
     pub pred_len: usize,
 }
 
-impl<B: Backend> ITransformer<B> {
+impl ITransformer {
     /// Forward pass through iTransformer
     ///
     /// # Arguments
@@ -63,7 +58,7 @@ impl<B: Backend> ITransformer<B> {
     ///
     /// # Returns
     /// * Output tensor [batch, pred_len, num_variates]
-    pub fn forward(&self, x: Tensor<B, 3>) -> Tensor<B, 3> {
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
         let [batch, _lookback, num_variates] = x.dims();
 
         // Step 1: RevIN normalize (store stats for denormalization)

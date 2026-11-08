@@ -20,9 +20,9 @@ pub struct VariateEmbeddingConfig {
 
 /// Embeds each variate as a token
 #[derive(Module, Debug)]
-pub struct VariateEmbedding<B: Backend> {
+pub struct VariateEmbedding {
     /// Linear projection: lookback_len → d_model
-    projection: Linear<B>,
+    projection: Linear,
 
     /// Configuration constants
     lookback_len: usize,
@@ -31,7 +31,7 @@ pub struct VariateEmbedding<B: Backend> {
 
 impl VariateEmbeddingConfig {
     /// Initialize the embedding layer
-    pub fn init<B: Backend>(&self, device: &B::Device) -> VariateEmbedding<B> {
+    pub fn init(&self, device: &Device) -> VariateEmbedding {
         let projection = LinearConfig::new(self.lookback_len, self.d_model)
             .with_bias(true)
             .init(device);
@@ -44,11 +44,11 @@ impl VariateEmbeddingConfig {
     }
 }
 
-impl<B: Backend> VariateEmbedding<B> {
+impl VariateEmbedding {
     /// Forward pass
     /// Input: [batch, variates, lookback] - note the transpose! Each variate is a token
     /// Output: [batch, variates, d_model] - embedded tokens
-    pub fn forward(&self, x: Tensor<B, 3>) -> Tensor<B, 3> {
+    pub fn forward(&self, x: Tensor<3>) -> Tensor<3> {
         let [_batch, _variates, lookback] = x.dims();
 
         // Verify input shape
@@ -77,18 +77,15 @@ impl<B: Backend> VariateEmbedding<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
-
-    type TestBackend = NdArray;
 
     #[test]
     fn test_variate_embedding_shape() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = VariateEmbeddingConfig::new(96, 512);
-        let embedding: VariateEmbedding<TestBackend> = config.init(&device);
+        let embedding: VariateEmbedding = config.init(&device);
 
         // Create input [batch=2, variates=137, lookback=96]
-        let input = Tensor::<TestBackend, 3>::zeros([2, 137, 96], &device);
+        let input = Tensor::<3>::zeros([2, 137, 96], &device);
         let output = embedding.forward(input);
 
         // Check output shape
@@ -97,11 +94,11 @@ mod tests {
 
     #[test]
     fn test_variate_embedding_single_variate() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = VariateEmbeddingConfig::new(24, 64);
-        let embedding: VariateEmbedding<TestBackend> = config.init(&device);
+        let embedding: VariateEmbedding = config.init(&device);
 
-        let input = Tensor::<TestBackend, 3>::zeros([1, 1, 24], &device);
+        let input = Tensor::<3>::zeros([1, 1, 24], &device);
         let output = embedding.forward(input);
 
         assert_eq!(output.dims(), [1, 1, 64]);

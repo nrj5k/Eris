@@ -6,7 +6,7 @@
 use burn::config::Config;
 use burn::nn::transformer::TransformerEncoderConfig;
 use burn::nn::{DropoutConfig, LayerNormConfig, LinearConfig};
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
 
 use crate::layers::{RevIN, VariateEmbeddingConfig};
 use crate::model::ITransformer;
@@ -61,9 +61,9 @@ pub struct ITransformerConfig {
 
 impl ITransformerConfig {
     /// Initialize the iTransformer model
-    pub fn init<B: Backend>(&self, device: &B::Device) -> ITransformer<B> {
+    pub fn init(&self, device: &Device) -> ITransformer {
         // Create RevIN layer
-        let revin = RevIN::<B>::new(
+        let revin = RevIN::new(
             self.num_variates,
             self.use_revin && self.revin_affine != 0.0,
             1e-5,
@@ -72,7 +72,7 @@ impl ITransformerConfig {
 
         // Create variate embedding
         let embedding_config = VariateEmbeddingConfig::new(self.lookback_len, self.d_model);
-        let embedding = embedding_config.init::<B>(device);
+        let embedding = embedding_config.init(device);
 
         // Create transformer encoder
         let encoder_config =

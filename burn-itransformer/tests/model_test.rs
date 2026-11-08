@@ -1,15 +1,12 @@
 //! Integration tests for iTransformer model
 
-use burn::backend::{Autodiff, NdArray};
+use burn::tensor::Device;
 use burn::tensor::{Distribution, Tensor};
 use burn_itransformer::ITransformerConfig;
 
-type TestBackend = NdArray;
-type TestAutodiff = Autodiff<TestBackend>;
-
 #[test]
 fn test_itransformer_forward_pass() {
-    let device = Default::default();
+    let device = Device::flex().autodiff();
 
     let config = ITransformerConfig::new()
         .with_lookback_len(96)
@@ -19,11 +16,10 @@ fn test_itransformer_forward_pass() {
         .with_n_heads(4)
         .with_n_layers(2);
 
-    let model = config.init::<TestBackend>(&device);
+    let model = config.init(&device);
 
     // Create input [batch=2, lookback=96, variates=10]
-    let input =
-        Tensor::<TestBackend, 3>::random([2, 96, 10], Distribution::Normal(0.0, 1.0), &device);
+    let input = Tensor::<3>::random([2, 96, 10], Distribution::Normal(0.0, 1.0), &device);
 
     let output = model.forward(input);
 
@@ -33,7 +29,7 @@ fn test_itransformer_forward_pass() {
 
 #[test]
 fn test_itransformer_gradient_flow() {
-    let device = Default::default();
+    let device = Device::flex().autodiff();
 
     let config = ITransformerConfig::new()
         .with_lookback_len(48)
@@ -43,15 +39,14 @@ fn test_itransformer_gradient_flow() {
         .with_n_heads(4)
         .with_n_layers(2);
 
-    let model = config.init::<TestAutodiff>(&device);
+    let model = config.init(&device);
 
     // Forward pass
-    let input =
-        Tensor::<TestAutodiff, 3>::random([1, 48, 5], Distribution::Normal(0.0, 1.0), &device);
+    let input = Tensor::<3>::random([1, 48, 5], Distribution::Normal(0.0, 1.0), &device);
     let output = model.forward(input);
 
     // Compute loss (MSE against zeros)
-    let target = Tensor::<TestAutodiff, 3>::zeros([1, 12, 5], &device);
+    let target = Tensor::<3>::zeros([1, 12, 5], &device);
     let loss = output.sub(target).powf_scalar(2.0).mean();
 
     // Backward pass - should not panic
@@ -62,7 +57,7 @@ fn test_itransformer_gradient_flow() {
 
 #[test]
 fn test_itransformer_different_configs() {
-    let device = Default::default();
+    let device = Device::flex().autodiff();
 
     // Test with different prediction lengths
     for pred_len in [12, 24, 48, 96].iter() {
@@ -74,8 +69,8 @@ fn test_itransformer_different_configs() {
             .with_n_heads(4)
             .with_n_layers(1);
 
-        let model = config.init::<TestBackend>(&device);
-        let input = Tensor::<TestBackend, 3>::zeros([1, 96, 8], &device);
+        let model = config.init(&device);
+        let input = Tensor::<3>::zeros([1, 96, 8], &device);
         let output = model.forward(input);
 
         assert_eq!(output.dims(), [1, *pred_len, 8]);

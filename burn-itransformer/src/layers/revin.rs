@@ -10,7 +10,7 @@ use burn::prelude::*;
 
 /// Reversible Instance Normalization
 #[derive(Module, Debug)]
-pub struct RevIN<B: Backend> {
+pub struct RevIN {
     /// Number of variates (channels)
     num_variates: usize,
 
@@ -18,20 +18,18 @@ pub struct RevIN<B: Backend> {
     affine: bool,
 
     /// Learnable scale parameter (γ)
-    #[module]
-    scale: Option<Param<Tensor<B, 2>>>, // [num_variates, 1]
+    scale: Option<Param<Tensor<2>>>, // [num_variates, 1]
 
     /// Learnable bias parameter (β)
-    #[module]
-    bias: Option<Param<Tensor<B, 2>>>, // [num_variates, 1]
+    bias: Option<Param<Tensor<2>>>, // [num_variates, 1]
 
     /// Epsilon for numerical stability
     eps: f64,
 }
 
-impl<B: Backend> RevIN<B> {
+impl RevIN {
     /// Create new RevIN layer
-    pub fn new(num_variates: usize, affine: bool, eps: f64, device: &B::Device) -> Self {
+    pub fn new(num_variates: usize, affine: bool, eps: f64, device: &Device) -> Self {
         let scale = if affine {
             let init = Initializer::Ones;
             Some(init.init([num_variates, 1], device))
@@ -58,7 +56,7 @@ impl<B: Backend> RevIN<B> {
     /// Normalize input: compute mean/std over time dim, normalize
     /// Input: [batch, time, variates]
     /// Output: (normalized, mean, std) - mean/std needed for denormalization
-    pub fn normalize(&self, x: Tensor<B, 3>) -> (Tensor<B, 3>, Tensor<B, 2>, Tensor<B, 2>) {
+    pub fn normalize(&self, x: Tensor<3>) -> (Tensor<3>, Tensor<2>, Tensor<2>) {
         let [batch, time, variates] = x.dims();
 
         // Compute mean over time dimension (dim=1), then reshape to [batch, variates]
@@ -106,12 +104,7 @@ impl<B: Backend> RevIN<B> {
     /// Denormalize: reverse the normalization using stored statistics
     /// Input: (normalized, mean, std)
     /// Output: [batch, time, variates]
-    pub fn denormalize(
-        &self,
-        x: Tensor<B, 3>,
-        mean: Tensor<B, 2>,
-        std: Tensor<B, 2>,
-    ) -> Tensor<B, 3> {
+    pub fn denormalize(&self, x: Tensor<3>, mean: Tensor<2>, std: Tensor<2>) -> Tensor<3> {
         let [batch, time, variates] = x.dims();
 
         // Reverse affine if enabled
@@ -147,14 +140,11 @@ impl<B: Backend> RevIN<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
-
-    type TestBackend = NdArray;
 
     #[test]
     fn test_revin_normalize_denormalize() {
-        let device = Default::default();
-        let revin = RevIN::<TestBackend>::new(3, false, 1e-5, &device);
+        let device = Device::flex().autodiff();
+        let revin = RevIN::new(3, false, 1e-5, &device);
 
         // Create test input [batch=1, time=4, variates=3]
         let input_data = TensorData::from([[

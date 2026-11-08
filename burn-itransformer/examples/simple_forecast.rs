@@ -3,7 +3,7 @@
 //! This example demonstrates basic usage of the iTransformer model
 //! for multivariate time series forecasting.
 
-use burn::backend::NdArray;
+use burn::tensor::Device;
 use burn::tensor::{Distribution, Tensor};
 use burn_itransformer::ITransformerConfig;
 
@@ -12,8 +12,7 @@ fn main() {
     println!("=====================================\n");
 
     // Use CPU backend
-    type Backend = NdArray;
-    let device = Default::default();
+    let device = Device::flex();
 
     // Configure model
     println!("Creating iTransformer configuration...");
@@ -38,13 +37,13 @@ fn main() {
 
     // Initialize model
     println!("Initializing model...");
-    let model = config.init::<Backend>(&device);
+    let model = config.init(&device);
     println!("  Model initialized on {:?}\n", device);
 
     // Create synthetic time series data
     println!("Generating synthetic time series...");
     let batch_size = 2;
-    let input = Tensor::<Backend, 3>::random(
+    let input = Tensor::<3>::random(
         [batch_size, config.lookback_len, config.num_variates],
         Distribution::Normal(0.0, 1.0),
         &device,

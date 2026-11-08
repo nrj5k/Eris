@@ -7,23 +7,20 @@ use burn::prelude::*;
 /// Transpose the last two dimensions of a 3D tensor
 /// Input: [..., dim1, dim2]
 /// Output: [..., dim2, dim1]
-pub fn transpose_last_two<B: Backend>(x: Tensor<B, 3>) -> Tensor<B, 3> {
+pub fn transpose_last_two(x: Tensor<3>) -> Tensor<3> {
     x.swap_dims(1, 2)
 }
 
 /// Permute dimensions of a 3D tensor
 /// Generic version for arbitrary permutations
-pub fn permute_3d<B: Backend>(x: Tensor<B, 3>, dims: [usize; 3]) -> Tensor<B, 3> {
+pub fn permute_3d(x: Tensor<3>, dims: [usize; 3]) -> Tensor<3> {
     x.permute(dims)
 }
 
 /// Normalize input for RevIN (compute mean/std over time dim)
 /// Input: [batch, time, variates]
 /// Returns: (normalized, mean, std)
-pub fn normalize_per_instance<B: Backend>(
-    x: Tensor<B, 3>,
-    eps: f64,
-) -> (Tensor<B, 3>, Tensor<B, 2>, Tensor<B, 2>) {
+pub fn normalize_per_instance(x: Tensor<3>, eps: f64) -> (Tensor<3>, Tensor<2>, Tensor<2>) {
     let [batch, _time, variates] = x.dims();
 
     // Mean over time dimension (dim=1) - result is [batch, 1, variates]
@@ -45,11 +42,7 @@ pub fn normalize_per_instance<B: Backend>(
 /// Denormalize using stored statistics
 /// Input: normalized [batch, time, variates], mean [batch, variates], std [batch, variates]
 /// Output: [batch, time, variates]
-pub fn denormalize_per_instance<B: Backend>(
-    x: Tensor<B, 3>,
-    mean: Tensor<B, 2>,
-    std: Tensor<B, 2>,
-) -> Tensor<B, 3> {
+pub fn denormalize_per_instance(x: Tensor<3>, mean: Tensor<2>, std: Tensor<2>) -> Tensor<3> {
     let [batch, _time, variates] = x.dims();
 
     let mean_expanded = mean.reshape([batch, 1, variates]);
@@ -61,7 +54,7 @@ pub fn denormalize_per_instance<B: Backend>(
 /// Split predictions for multiple prediction horizons
 /// Input: [batch, variates, total_pred_len]
 /// Output: Vec of tensors [batch, variates, pred_len_i] for each horizon
-pub fn split_predictions<B: Backend>(x: Tensor<B, 3>, pred_lengths: &[usize]) -> Vec<Tensor<B, 3>> {
+pub fn split_predictions(x: Tensor<3>, pred_lengths: &[usize]) -> Vec<Tensor<3>> {
     let total_len: usize = pred_lengths.iter().sum();
     let [batch, variates, actual_len] = x.dims();
 
@@ -87,22 +80,19 @@ pub fn split_predictions<B: Backend>(x: Tensor<B, 3>, pred_lengths: &[usize]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
-
-    type TestBackend = NdArray;
 
     #[test]
     fn test_transpose_last_two() {
-        let device = Default::default();
-        let x = Tensor::<TestBackend, 3>::zeros([2, 3, 4], &device);
+        let device = Device::flex().autodiff();
+        let x = Tensor::<3>::zeros([2, 3, 4], &device);
         let y = transpose_last_two(x);
         assert_eq!(y.dims(), [2, 4, 3]);
     }
 
     #[test]
     fn test_normalize_denormalize_roundtrip() {
-        let device = Default::default();
-        let x = Tensor::<TestBackend, 3>::random(
+        let device = Device::flex().autodiff();
+        let x = Tensor::<3>::random(
             [2, 10, 5],
             burn::tensor::Distribution::Normal(0.0, 1.0),
             &device,
@@ -124,8 +114,8 @@ mod tests {
 
     #[test]
     fn test_split_predictions() {
-        let device = Default::default();
-        let x = Tensor::<TestBackend, 3>::zeros([2, 5, 12], &device);
+        let device = Device::flex().autodiff();
+        let x = Tensor::<3>::zeros([2, 5, 12], &device);
         let splits = split_predictions(x, &[3, 4, 5]);
 
         assert_eq!(splits.len(), 3);
