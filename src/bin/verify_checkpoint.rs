@@ -6,17 +6,13 @@
 
 use std::path::PathBuf;
 
-use burn::backend::NdArray;
 use burn::module::{Module, ModuleVisitor, Param};
-use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
 use burn::tensor::Tensor;
 use burnme_rly::models::metis_v2_model::MetisV2Model;
 use clap::{Parser, ValueEnum};
 
 use eris::config::DQNConfig;
 use eris::models::QNetwork;
-
-type Backend = NdArray;
 
 #[derive(Parser)]
 #[command(name = "verify_checkpoint")]
@@ -41,8 +37,8 @@ struct ShapeVisitor {
     lines: Vec<String>,
 }
 
-impl ModuleVisitor<Backend> for ShapeVisitor {
-    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<Backend, D>>) {
+impl ModuleVisitor for ShapeVisitor {
+    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
         let shape = param.shape();
         self.lines
             .push(format!("{}: {:?}", param.id, shape.dims::<D>()));
@@ -54,13 +50,13 @@ struct ParamCollector {
     error: Option<String>,
 }
 
-impl ModuleVisitor<Backend> for ParamCollector {
-    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<Backend, D>>) {
+impl ModuleVisitor for ParamCollector {
+    fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
         if self.error.is_some() {
             return;
         }
         let data = param.val().into_data();
-        match data.into_vec::<f32>() {
+        match data.try_into_vec::<f32>() {
             Ok(vec) => self.params.push(vec),
             Err(err) => self.error = Some(format!("failed to read f32 parameter data: {err}")),
         }
@@ -73,7 +69,7 @@ fn print_metadata(path: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-fn print_model_report<M: Module<Backend>>(
+fn print_model_report<M: Module>(
     model: &M,
     target: &M,
     model_name: &str,
@@ -129,10 +125,10 @@ fn print_model_report<M: Module<Backend>>(
 
 fn verify_metis_v2(
     path: &std::path::Path,
-    device: &burn::backend::ndarray::NdArrayDevice,
+    device: &burn::tensor::Device,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let model_path = path.join("model.mpk");
-    let target_path = path.join("target_model.mpk");
+    let model_path = path.join("model");
+    let target_path = path.join("target_model");
     let meta_path = path.join("metadata.json");
 
     for p in [&model_path, &target_path, &meta_path] {
@@ -144,23 +140,21 @@ fn verify_metis_v2(
 
     print_metadata(&meta_path)?;
 
-    let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+    let model = MetisV2Model::new(32, 20, 10, device);
+    let model = model.try_load_file(&model_path)?;
 
-    let model = MetisV2Model::<Backend>::new(32, 20, 10, device);
-    let model = model.clone().load_file(&model_path, &recorder, device)?;
-
-    let target = MetisV2Model::<Backend>::new(32, 20, 10, device);
-    let target = target.clone().load_file(&target_path, &recorder, device)?;
+    let target = MetisV2Model::new(32, 20, 10, device);
+    let target = target.try_load_file(&target_path)?;
 
     print_model_report(&model, &target, "MetisV2")
 }
 
 fn verify_dqn(
     path: &std::path::Path,
-    device: &burn::backend::ndarray::NdArrayDevice,
+    device: &burn::tensor::Device,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let model_path = path.join("q_network.mpk");
-    let target_path = path.join("target_network.mpk");
+    let model_path = path.join("q_network");
+    let target_path = path.join("target_network");
     let meta_path = path.join("metadata.json");
 
     for p in [&model_path, &target_path, &meta_path] {
@@ -171,8 +165,6 @@ fn verify_dqn(
     }
 
     print_metadata(&meta_path)?;
-
-    let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
 
     let dqn_config = DQNConfig::builder()
         .input_dim(32)
@@ -181,20 +173,20 @@ fn verify_dqn(
         .dueling(true)
         .build()?;
 
-    let model: QNetwork<Backend> = dqn_config.init(device);
-    let model = model.clone().load_file(&model_path, &recorder, device);
+    let model: QNetwork = dqn_config.init(device);
+    let model = model.try_load_file(&model_path);
 
-    let target: QNetwork<Backend> = dqn_config.init(device);
-    let target = target.clone().load_file(&target_path, &recorder, device);
+    let target: QNetwork = dqn_config.init(device);
+    let target = target.try_load_file(&target_path);
 
     match (model, target) {
         (Ok(model), Ok(target)) => print_model_report(&model, &target, "DQN"),
         (Err(err), _) => {
-            eprintln!("ERROR: failed to load q_network.mpk into current QNetwork");
+            eprintln!("ERROR: failed to load q_network.bpk into current QNetwork");
             Err(format!("{err}").into())
         }
         (_, Err(err)) => {
-            eprintln!("ERROR: failed to load target_network.mpk into current QNetwork");
+            eprintln!("ERROR: failed to load target_network.bpk into current QNetwork");
             Err(format!("{err}").into())
         }
     }
@@ -203,7 +195,8 @@ fn verify_dqn(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
-    let device = burn::backend::ndarray::NdArrayDevice::Cpu;
+    // CPU verification device (burn 0.22: flex is the pure-Rust CPU backend).
+    let device = burn::tensor::Device::flex();
 
     match args.policy {
         Policy::MetisV2 => verify_metis_v2(&args.path, &device),

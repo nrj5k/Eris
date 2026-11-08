@@ -8,10 +8,9 @@
 //! cargo bench --bench batch_size_sweep
 //! ```
 
-use burn::backend::{Autodiff, NdArray};
 use burn::module::Module;
 use burn::nn::{Linear, LinearConfig};
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use burnme_rly::{
     buffer::Transition,
     trainers::{DQNTrainer, DQNTrainerConfig, QNetwork},
@@ -19,17 +18,15 @@ use burnme_rly::{
 use rand::RngExt;
 use std::time::Instant;
 
-type TestBackend = Autodiff<NdArray>;
-
 /// Simple Q-network for benchmarking
 #[derive(Module, Debug)]
-struct BenchmarkQNetwork<B: burn::tensor::backend::Backend> {
-    layers: Vec<Linear<B>>,
-    output: Linear<B>,
+struct BenchmarkQNetwork {
+    layers: Vec<Linear>,
+    output: Linear,
 }
 
-impl<B: burn::tensor::backend::Backend> BenchmarkQNetwork<B> {
-    fn new(state_dim: usize, action_dim: usize, device: &B::Device) -> Self {
+impl BenchmarkQNetwork {
+    fn new(state_dim: usize, action_dim: usize, device: &Device) -> Self {
         let mut layers = Vec::new();
         let mut prev_dim = state_dim;
         let hidden_dims = vec![64, 64];
@@ -45,8 +42,8 @@ impl<B: burn::tensor::backend::Backend> BenchmarkQNetwork<B> {
     }
 }
 
-impl<B: burn::tensor::backend::Backend> BenchmarkQNetwork<B> {
-    fn forward_inner(&self, input: burn::tensor::Tensor<B, 2>) -> burn::tensor::Tensor<B, 2> {
+impl BenchmarkQNetwork {
+    fn forward_inner(&self, input: burn::tensor::Tensor<2>) -> burn::tensor::Tensor<2> {
         let mut x = input;
         for layer in &self.layers {
             x = burn::tensor::activation::relu(layer.forward(x));
@@ -55,8 +52,8 @@ impl<B: burn::tensor::backend::Backend> BenchmarkQNetwork<B> {
     }
 }
 
-impl<B: AutodiffBackend> QNetwork<B> for BenchmarkQNetwork<B> {
-    fn forward_q(&self, states: burn::tensor::Tensor<B, 2>) -> burn::tensor::Tensor<B, 2> {
+impl QNetwork for BenchmarkQNetwork {
+    fn forward_q(&self, states: burn::tensor::Tensor<2>) -> burn::tensor::Tensor<2> {
         self.forward_inner(states)
     }
 }
@@ -94,7 +91,7 @@ fn benchmark_batch_size(batch_size: usize) -> f64 {
     let buffer_capacity = batch_size * 4; // Need enough buffer for sampling
 
     // Create Q-network
-    let q_network = BenchmarkQNetwork::<TestBackend>::new(state_dim, action_dim, device);
+    let q_network = BenchmarkQNetwork::new(state_dim, action_dim, device);
 
     // Create trainer
     let config = DQNTrainerConfig::default()
@@ -102,10 +99,8 @@ fn benchmark_batch_size(batch_size: usize) -> f64 {
         .with_buffer_capacity(buffer_capacity)
         .with_loss_sync_freq(1); // Sync every step for accurate timing
 
-    let mut trainer = DQNTrainer::<TestBackend, BenchmarkQNetwork<TestBackend>>::new(
-        q_network, state_dim, config, *device,
-    )
-    .expect("Failed to create trainer");
+    let mut trainer = DQNTrainer::new(q_network, state_dim, config, device.clone())
+        .expect("Failed to create trainer");
 
     // Fill buffer with test data
     let transitions = create_test_transitions(buffer_capacity, state_dim, action_dim);
@@ -115,11 +110,11 @@ fn benchmark_batch_size(batch_size: usize) -> f64 {
     for t in &transitions {
         let state_data: Vec<f32> = t.state.clone();
         let next_state_data: Vec<f32> = t.next_state.clone();
-        let state_tensor: Tensor<TestBackend, 2> = Tensor::from_data(
+        let state_tensor: Tensor<2> = Tensor::from_data(
             burn::tensor::TensorData::new(state_data, [1, state_dim]).convert::<f32>(),
             device,
         );
-        let next_state_tensor: Tensor<TestBackend, 2> = Tensor::from_data(
+        let next_state_tensor: Tensor<2> = Tensor::from_data(
             burn::tensor::TensorData::new(next_state_data, [1, state_dim]).convert::<f32>(),
             device,
         );

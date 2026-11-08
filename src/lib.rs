@@ -134,7 +134,7 @@ pub use features::{hotness_score, AccessRecord, AccessTracker, BlobFeatures, Hot
 pub use model::{Activation, ErisDefaults};
 pub use models::{
     decode_action, encode_action, CombinedModel, CombinedModelConfig, ContextualBandit,
-    ContextualBanditConfig, MetisModel, MetisModelExt, QNetwork, QNetworkConfig,
+    ContextualBanditConfig, QNetwork, QNetworkConfig,
 };
 
 // Space types

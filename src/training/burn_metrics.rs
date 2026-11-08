@@ -3,7 +3,7 @@
 //! This module provides custom metrics that integrate with Burn's metric system
 //! for automatic progress tracking and logging during training.
 
-use burn::tensor::backend::Backend;
+use burn::tensor::TensorReadError;
 use burn::train::metric::{Metric, MetricMetadata, Numeric, NumericEntry, SerializedEntry};
 use std::sync::Arc;
 
@@ -30,16 +30,16 @@ pub struct RewardInput {
 /// let mut metric = RewardMetric::new();
 /// let input = RewardInput { reward: 50.0 };
 /// // Burn 0.21 MetricMetadata has no Default; build a minimal one.
+/// // burn 0.22 MetricMetadata: single global progress (unit field added).
 /// let metadata = MetricMetadata {
-///     progress: Progress { items_processed: 1, items_total: 1 },
-///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     progress: Progress { items_processed: 1, items_total: 1, unit: Some("items".to_string()) },
 ///     iteration: Some(0),
 ///     lr: None,
 /// };
 ///
-/// metric.update(&input, &metadata);
+/// metric.update(&input, &metadata).unwrap();
 /// match metric.value() {
-///     NumericEntry::Value(avg) => assert!(avg > 0.0),
+///     Some(NumericEntry::Value(avg)) => assert!(avg > 0.0),
 ///     _ => panic!("expected a numeric value"),
 /// }
 /// ```
@@ -71,7 +71,11 @@ impl Metric for RewardMetric {
         Arc::new("Reward".to_string())
     }
 
-    fn update(&mut self, input: &Self::Input, _metadata: &MetricMetadata) -> SerializedEntry {
+    fn update(
+        &mut self,
+        input: &Self::Input,
+        _metadata: &MetricMetadata,
+    ) -> Result<SerializedEntry, TensorReadError> {
         self.sum += input.reward;
         self.count += 1;
 
@@ -82,7 +86,19 @@ impl Metric for RewardMetric {
         };
 
         let formatted = format!("{:.2}", avg);
-        SerializedEntry::new(formatted.clone(), formatted)
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
+    }
+
+    fn compute(&mut self) -> Result<SerializedEntry, TensorReadError> {
+        // Epoch value: the current running average (these metrics are
+        // defined continuously; there is no separate epoch aggregate).
+        let avg = if self.count > 0 {
+            self.sum / self.count as f32
+        } else {
+            0.0
+        };
+        let formatted = format!("{:.2}", avg);
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
     }
 
     fn clear(&mut self) {
@@ -92,17 +108,22 @@ impl Metric for RewardMetric {
 }
 
 impl Numeric for RewardMetric {
-    fn value(&self) -> NumericEntry {
+    fn value(&self) -> Option<NumericEntry> {
         let avg = if self.count > 0 {
             self.sum / self.count as f32
         } else {
             0.0
         };
-        NumericEntry::Value(avg as f64)
+        Some(NumericEntry::Value(avg as f64))
     }
 
-    fn running_value(&self) -> NumericEntry {
+    fn running_value(&self) -> Option<NumericEntry> {
         self.value()
+    }
+
+    fn final_value(&self) -> NumericEntry {
+        self.value()
+            .expect("value is always defined for this metric")
     }
 }
 
@@ -128,16 +149,16 @@ pub struct EpsilonInput {
 ///
 /// let mut metric = EpsilonMetric::new();
 /// let input = EpsilonInput { epsilon: 0.95 };
+/// // burn 0.22 MetricMetadata: single global progress (unit field added).
 /// let metadata = MetricMetadata {
-///     progress: Progress { items_processed: 1, items_total: 1 },
-///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     progress: Progress { items_processed: 1, items_total: 1, unit: Some("items".to_string()) },
 ///     iteration: Some(0),
 ///     lr: None,
 /// };
 ///
 /// metric.update(&input, &metadata);
 /// match metric.value() {
-///     NumericEntry::Value(eps) => assert!(eps > 0.9),
+///     Some(NumericEntry::Value(eps)) => assert!(eps > 0.9),
 ///     _ => panic!("expected a numeric value"),
 /// }
 /// ```
@@ -167,10 +188,19 @@ impl Metric for EpsilonMetric {
         Arc::new("Epsilon".to_string())
     }
 
-    fn update(&mut self, input: &Self::Input, _metadata: &MetricMetadata) -> SerializedEntry {
+    fn update(
+        &mut self,
+        input: &Self::Input,
+        _metadata: &MetricMetadata,
+    ) -> Result<SerializedEntry, TensorReadError> {
         self.current = input.epsilon;
         let formatted = format!("{:.3}", self.current);
-        SerializedEntry::new(formatted.clone(), formatted)
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
+    }
+
+    fn compute(&mut self) -> Result<SerializedEntry, TensorReadError> {
+        let formatted = format!("{:.3}", self.current);
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
     }
 
     fn clear(&mut self) {
@@ -179,12 +209,17 @@ impl Metric for EpsilonMetric {
 }
 
 impl Numeric for EpsilonMetric {
-    fn value(&self) -> NumericEntry {
-        NumericEntry::Value(self.current as f64)
+    fn value(&self) -> Option<NumericEntry> {
+        Some(NumericEntry::Value(self.current as f64))
     }
 
-    fn running_value(&self) -> NumericEntry {
+    fn running_value(&self) -> Option<NumericEntry> {
         self.value()
+    }
+
+    fn final_value(&self) -> NumericEntry {
+        self.value()
+            .expect("value is always defined for this metric")
     }
 }
 
@@ -212,16 +247,16 @@ pub struct TierUtilizationInput {
 /// let input = TierUtilizationInput {
 ///     tier_utilizations: vec![0.7, 0.9, 0.5],
 /// };
+/// // burn 0.22 MetricMetadata: single global progress (unit field added).
 /// let metadata = MetricMetadata {
-///     progress: Progress { items_processed: 1, items_total: 1 },
-///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     progress: Progress { items_processed: 1, items_total: 1, unit: Some("items".to_string()) },
 ///     iteration: Some(0),
 ///     lr: None,
 /// };
 ///
-/// metric.update(&input, &metadata);
+/// metric.update(&input, &metadata).unwrap();
 /// match metric.value() {
-///     NumericEntry::Value(avg) => assert!(avg > 0.0),
+///     Some(NumericEntry::Value(avg)) => assert!(avg > 0.0),
 ///     _ => panic!("expected a numeric value"),
 /// }
 /// ```
@@ -253,7 +288,11 @@ impl Metric for TierUtilizationMetric {
         Arc::new("TierUtilization".to_string())
     }
 
-    fn update(&mut self, input: &Self::Input, _metadata: &MetricMetadata) -> SerializedEntry {
+    fn update(
+        &mut self,
+        input: &Self::Input,
+        _metadata: &MetricMetadata,
+    ) -> Result<SerializedEntry, TensorReadError> {
         if !input.tier_utilizations.is_empty() {
             let avg: f32 =
                 input.tier_utilizations.iter().sum::<f32>() / input.tier_utilizations.len() as f32;
@@ -262,11 +301,21 @@ impl Metric for TierUtilizationMetric {
 
             let running_avg = self.sum / self.count as f32;
             let formatted = format!("{:.2}%", running_avg * 100.0);
-            SerializedEntry::new(formatted.clone(), formatted)
+            Ok(SerializedEntry::new(formatted.clone(), formatted))
         } else {
             let formatted = "0.00%".to_string();
-            SerializedEntry::new(formatted.clone(), formatted)
+            Ok(SerializedEntry::new(formatted.clone(), formatted))
         }
+    }
+
+    fn compute(&mut self) -> Result<SerializedEntry, TensorReadError> {
+        let avg = if self.count > 0 {
+            self.sum / self.count as f32
+        } else {
+            0.0
+        };
+        let formatted = format!("{:.2}%", avg * 100.0);
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
     }
 
     fn clear(&mut self) {
@@ -276,17 +325,22 @@ impl Metric for TierUtilizationMetric {
 }
 
 impl Numeric for TierUtilizationMetric {
-    fn value(&self) -> NumericEntry {
+    fn value(&self) -> Option<NumericEntry> {
         let avg = if self.count > 0 {
             self.sum / self.count as f32
         } else {
             0.0
         };
-        NumericEntry::Value(avg as f64)
+        Some(NumericEntry::Value(avg as f64))
     }
 
-    fn running_value(&self) -> NumericEntry {
+    fn running_value(&self) -> Option<NumericEntry> {
         self.value()
+    }
+
+    fn final_value(&self) -> NumericEntry {
+        self.value()
+            .expect("value is always defined for this metric")
     }
 }
 
@@ -294,20 +348,15 @@ impl Numeric for TierUtilizationMetric {
 ///
 /// Contains mean Q-value from training step.
 #[derive(Debug, Clone)]
-pub struct MeanQInput<B: Backend> {
+pub struct MeanQInput {
     /// Mean Q-value
     pub mean_q: f32,
-    /// Phantom data for backend
-    _backend: std::marker::PhantomData<B>,
 }
 
-impl<B: Backend> MeanQInput<B> {
+impl MeanQInput {
     /// Create a new MeanQInput.
     pub fn new(mean_q: f32) -> Self {
-        Self {
-            mean_q,
-            _backend: std::marker::PhantomData,
-        }
+        Self { mean_q }
     }
 }
 
@@ -320,60 +369,57 @@ impl<B: Backend> MeanQInput<B> {
 ///
 /// ```
 /// use eris::training::burn_metrics::{MeanQMetric, MeanQInput};
-/// use burn::backend::NdArray;
 /// use burn::data::dataloader::Progress;
 /// use burn::train::metric::{Metric, MetricMetadata, Numeric, NumericEntry};
 ///
-/// let mut metric = MeanQMetric::<NdArray>::new();
+/// let mut metric = MeanQMetric::new();
 /// let input = MeanQInput::new(15.5);
+/// // burn 0.22 MetricMetadata: single global progress (unit field added).
 /// let metadata = MetricMetadata {
-///     progress: Progress { items_processed: 1, items_total: 1 },
-///     global_progress: Progress { items_processed: 0, items_total: 1 },
+///     progress: Progress { items_processed: 1, items_total: 1, unit: Some("items".to_string()) },
 ///     iteration: Some(0),
 ///     lr: None,
 /// };
 ///
 /// metric.update(&input, &metadata);
 /// match metric.value() {
-///     NumericEntry::Value(mean_q) => assert!(mean_q > 0.0),
+///     Some(NumericEntry::Value(mean_q)) => assert!(mean_q > 0.0),
 ///     _ => panic!("expected a numeric value"),
 /// }
 /// ```
 #[derive(Debug, Clone)]
-pub struct MeanQMetric<B: Backend> {
+pub struct MeanQMetric {
     /// Running sum of mean Q-values
     sum: f32,
     /// Number of updates
     count: usize,
-    /// Phantom data for backend type
-    _backend: std::marker::PhantomData<B>,
 }
 
-impl<B: Backend> Default for MeanQMetric<B> {
+impl Default for MeanQMetric {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<B: Backend> MeanQMetric<B> {
+impl MeanQMetric {
     /// Create a new mean Q-value metric.
     pub fn new() -> Self {
-        Self {
-            sum: 0.0,
-            count: 0,
-            _backend: std::marker::PhantomData,
-        }
+        Self { sum: 0.0, count: 0 }
     }
 }
 
-impl<B: Backend> Metric for MeanQMetric<B> {
-    type Input = MeanQInput<B>;
+impl Metric for MeanQMetric {
+    type Input = MeanQInput;
 
     fn name(&self) -> Arc<String> {
         Arc::new("MeanQ".to_string())
     }
 
-    fn update(&mut self, input: &Self::Input, _metadata: &MetricMetadata) -> SerializedEntry {
+    fn update(
+        &mut self,
+        input: &Self::Input,
+        _metadata: &MetricMetadata,
+    ) -> Result<SerializedEntry, TensorReadError> {
         self.sum += input.mean_q;
         self.count += 1;
 
@@ -384,7 +430,19 @@ impl<B: Backend> Metric for MeanQMetric<B> {
         };
 
         let formatted = format!("{:.2}", avg);
-        SerializedEntry::new(formatted.clone(), formatted)
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
+    }
+
+    fn compute(&mut self) -> Result<SerializedEntry, TensorReadError> {
+        // Epoch value: the current running average (these metrics are
+        // defined continuously; there is no separate epoch aggregate).
+        let avg = if self.count > 0 {
+            self.sum / self.count as f32
+        } else {
+            0.0
+        };
+        let formatted = format!("{:.2}", avg);
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
     }
 
     fn clear(&mut self) {
@@ -393,18 +451,23 @@ impl<B: Backend> Metric for MeanQMetric<B> {
     }
 }
 
-impl<B: Backend> Numeric for MeanQMetric<B> {
-    fn value(&self) -> NumericEntry {
+impl Numeric for MeanQMetric {
+    fn value(&self) -> Option<NumericEntry> {
         let avg = if self.count > 0 {
             self.sum / self.count as f32
         } else {
             0.0
         };
-        NumericEntry::Value(avg as f64)
+        Some(NumericEntry::Value(avg as f64))
     }
 
-    fn running_value(&self) -> NumericEntry {
+    fn running_value(&self) -> Option<NumericEntry> {
         self.value()
+    }
+
+    fn final_value(&self) -> NumericEntry {
+        self.value()
+            .expect("value is always defined for this metric")
     }
 }
 
@@ -471,7 +534,11 @@ impl Metric for TierMetric {
         Arc::new("TierUtilization".to_string())
     }
 
-    fn update(&mut self, input: &Self::Input, _metadata: &MetricMetadata) -> SerializedEntry {
+    fn update(
+        &mut self,
+        input: &Self::Input,
+        _metadata: &MetricMetadata,
+    ) -> Result<SerializedEntry, TensorReadError> {
         // Initialize tier names on first update
         if self.tier_names.is_empty() && !input.tier_names.is_empty() {
             self.tier_names = input.tier_names.clone();
@@ -508,7 +575,17 @@ impl Metric for TierMetric {
             formatted.push_str(&format!("{} {} {:.0}%\n", name, bar, utilization * 100.0));
         }
 
-        SerializedEntry::new(formatted.clone(), formatted)
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
+    }
+
+    fn compute(&mut self) -> Result<SerializedEntry, TensorReadError> {
+        let avg: f32 = if self.tier_averages.is_empty() {
+            0.0
+        } else {
+            self.tier_averages.iter().sum::<f32>() / self.tier_averages.len() as f32
+        };
+        let formatted = format!("{:.0}%", avg * 100.0);
+        Ok(SerializedEntry::new(formatted.clone(), formatted))
     }
 
     fn clear(&mut self) {
@@ -518,16 +595,21 @@ impl Metric for TierMetric {
 }
 
 impl Numeric for TierMetric {
-    fn value(&self) -> NumericEntry {
+    fn value(&self) -> Option<NumericEntry> {
         if self.tier_averages.is_empty() {
-            return NumericEntry::Value(0.0);
+            return Some(NumericEntry::Value(0.0));
         }
         let avg: f32 = self.tier_averages.iter().sum::<f32>() / self.tier_averages.len() as f32;
-        NumericEntry::Value(avg as f64)
+        Some(NumericEntry::Value(avg as f64))
     }
 
-    fn running_value(&self) -> NumericEntry {
+    fn running_value(&self) -> Option<NumericEntry> {
         self.value()
+    }
+
+    fn final_value(&self) -> NumericEntry {
+        self.value()
+            .expect("value is always defined for this metric")
     }
 }
 
@@ -538,15 +620,12 @@ mod tests {
 
     /// Helper to create a minimal metadata for tests
     fn dummy_metadata() -> MetricMetadata {
-        // Burn 0.21 uses progress + global_progress (both Progress type) and Option<usize> iteration
+        // Burn 0.22: single global progress with a unit label.
         MetricMetadata {
             progress: Progress {
                 items_processed: 1,
                 items_total: 1,
-            },
-            global_progress: Progress {
-                items_processed: 0,
-                items_total: 1,
+                unit: Some("items".to_string()),
             },
             iteration: Some(0),
             lr: None,
@@ -559,13 +638,19 @@ mod tests {
 
         // Track some rewards
         let metadata = dummy_metadata();
-        metric.update(&RewardInput { reward: 10.0 }, &metadata);
-        metric.update(&RewardInput { reward: 20.0 }, &metadata);
-        metric.update(&RewardInput { reward: 30.0 }, &metadata);
+        metric
+            .update(&RewardInput { reward: 10.0 }, &metadata)
+            .unwrap();
+        metric
+            .update(&RewardInput { reward: 20.0 }, &metadata)
+            .unwrap();
+        metric
+            .update(&RewardInput { reward: 30.0 }, &metadata)
+            .unwrap();
 
         // Average should be 20.0
         match metric.value() {
-            NumericEntry::Value(avg) => assert!((avg - 20.0).abs() < 0.01),
+            Some(NumericEntry::Value(avg)) => assert!((avg - 20.0).abs() < 0.01),
             _ => panic!("Expected Value variant"),
         }
     }
@@ -575,13 +660,15 @@ mod tests {
         let mut metric = RewardMetric::new();
 
         let metadata = dummy_metadata();
-        metric.update(&RewardInput { reward: 100.0 }, &metadata);
+        metric
+            .update(&RewardInput { reward: 100.0 }, &metadata)
+            .unwrap();
 
         metric.clear();
 
         // After clear, average should be 0.0
         match metric.value() {
-            NumericEntry::Value(avg) => assert!((avg - 0.0).abs() < 0.01),
+            Some(NumericEntry::Value(avg)) => assert!((avg - 0.0).abs() < 0.01),
             _ => panic!("Expected Value variant"),
         }
     }
@@ -591,17 +678,21 @@ mod tests {
         let mut metric = EpsilonMetric::new();
 
         let metadata = dummy_metadata();
-        metric.update(&EpsilonInput { epsilon: 0.95 }, &metadata);
+        metric
+            .update(&EpsilonInput { epsilon: 0.95 }, &metadata)
+            .unwrap();
 
         match metric.value() {
-            NumericEntry::Value(eps) => assert!((eps - 0.95).abs() < 0.01),
+            Some(NumericEntry::Value(eps)) => assert!((eps - 0.95).abs() < 0.01),
             _ => panic!("Expected Value variant"),
         }
 
-        metric.update(&EpsilonInput { epsilon: 0.90 }, &metadata);
+        metric
+            .update(&EpsilonInput { epsilon: 0.90 }, &metadata)
+            .unwrap();
 
         match metric.value() {
-            NumericEntry::Value(eps) => assert!((eps - 0.90).abs() < 0.01),
+            Some(NumericEntry::Value(eps)) => assert!((eps - 0.90).abs() < 0.01),
             _ => panic!("Expected Value variant"),
         }
     }
@@ -611,33 +702,33 @@ mod tests {
         let mut metric = TierUtilizationMetric::new();
 
         let metadata = dummy_metadata();
-        metric.update(
-            &TierUtilizationInput {
-                tier_utilizations: vec![0.5, 1.0, 0.5],
-            },
-            &metadata,
-        );
+        metric
+            .update(
+                &TierUtilizationInput {
+                    tier_utilizations: vec![0.5, 1.0, 0.5],
+                },
+                &metadata,
+            )
+            .unwrap();
 
         // Average should be (0.5 + 1.0 + 0.5) / 3 = 0.667
         match metric.value() {
-            NumericEntry::Value(avg) => assert!((avg - 0.667).abs() < 0.01),
+            Some(NumericEntry::Value(avg)) => assert!((avg - 0.667).abs() < 0.01),
             _ => panic!("Expected Value variant"),
         }
     }
 
     #[test]
     fn test_mean_q_metric() {
-        use burn::backend::NdArray;
-
-        let mut metric = MeanQMetric::<NdArray>::new();
+        let mut metric = MeanQMetric::new();
 
         let metadata = dummy_metadata();
-        metric.update(&MeanQInput::new(15.0), &metadata);
-        metric.update(&MeanQInput::new(25.0), &metadata);
+        metric.update(&MeanQInput::new(15.0), &metadata).unwrap();
+        metric.update(&MeanQInput::new(25.0), &metadata).unwrap();
 
         // Average should be 20.0
         match metric.value() {
-            NumericEntry::Value(avg) => assert!((avg - 20.0).abs() < 0.01),
+            Some(NumericEntry::Value(avg)) => assert!((avg - 20.0).abs() < 0.01),
             _ => panic!("Expected Value variant"),
         }
     }

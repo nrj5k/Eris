@@ -85,7 +85,6 @@
 //! };
 //! ```
 
-use burn::tensor::backend::Backend;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
 use serde::{Deserialize, Serialize};
 
@@ -93,7 +92,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Exploration strategies determine how an agent selects actions during training
 /// to balance exploration (trying new actions) and exploitation (using known good actions).
-pub trait ExplorationStrategy<B: Backend>: Send + Sync {
+pub trait ExplorationStrategy: Send + Sync {
     /// Select an action based on Q-values and exploration strategy.
     ///
     /// # Arguments
@@ -102,7 +101,7 @@ pub trait ExplorationStrategy<B: Backend>: Send + Sync {
     ///
     /// # Returns
     /// Selected action indices of shape [batch_size] as Int tensor
-    fn select_action(&self, q_values: &Tensor<B, 2>, action_dim: usize) -> Tensor<B, 2, Int>;
+    fn select_action(&self, q_values: &Tensor<2>, action_dim: usize) -> Tensor<2, Int>;
 
     /// Update the strategy with the action taken and reward received.
     ///
@@ -119,7 +118,7 @@ pub trait ExplorationStrategy<B: Backend>: Send + Sync {
     fn decay(&mut self);
 
     /// Clone the strategy into a boxed trait object.
-    fn clone_box(&self) -> Box<dyn ExplorationStrategy<B>>;
+    fn clone_box(&self) -> Box<dyn ExplorationStrategy>;
 
     /// Get the current exploration parameter value.
     ///
@@ -132,7 +131,7 @@ pub trait ExplorationStrategy<B: Backend>: Send + Sync {
     fn set_param(&mut self, value: f32);
 }
 
-impl<B: Backend> Clone for Box<dyn ExplorationStrategy<B>> {
+impl Clone for Box<dyn ExplorationStrategy> {
     fn clone(&self) -> Self {
         self.clone_box()
     }
@@ -181,7 +180,7 @@ impl ExplorationConfig {
     ///
     /// # Returns
     /// Boxed exploration strategy
-    pub fn build<B: Backend>(&self, action_dim: usize) -> Box<dyn ExplorationStrategy<B>> {
+    pub fn build(&self, action_dim: usize) -> Box<dyn ExplorationStrategy> {
         match self {
             ExplorationConfig::EpsilonGreedy {
                 epsilon_start,
@@ -262,18 +261,18 @@ impl std::fmt::Debug for EpsilonGreedy {
     }
 }
 
-impl<B: Backend> ExplorationStrategy<B> for EpsilonGreedy {
-    fn select_action(&self, q_values: &Tensor<B, 2>, action_dim: usize) -> Tensor<B, 2, Int> {
+impl ExplorationStrategy for EpsilonGreedy {
+    fn select_action(&self, q_values: &Tensor<2>, action_dim: usize) -> Tensor<2, Int> {
         let batch_size = q_values.dims()[0];
         let device = q_values.device();
 
         // Generate random mask on GPU: which samples should explore?
         // Random values in [0, 1) for each batch element
         let random_vals =
-            Tensor::<B, 1>::random([batch_size], Distribution::Uniform(0.0, 1.0), &device);
+            Tensor::<1>::random([batch_size], Distribution::Uniform(0.0, 1.0), &device);
 
         // Create boolean mask: explore where random < epsilon
-        let explore_mask = random_vals.lower_elem(self.epsilon as f64); // Tensor<B, 1, Bool>
+        let explore_mask = random_vals.lower_elem(self.epsilon as f64); // Tensor<1, Bool>
 
         // Greedy actions: argmax over Q-values (GPU operation)
         // argmax(1) returns [batch_size, 1] with same rank as input
@@ -281,7 +280,7 @@ impl<B: Backend> ExplorationStrategy<B> for EpsilonGreedy {
 
         // Random actions: generate on GPU using float tensor then convert to int
         // Uniform [0, action_dim) for random action selection
-        let random_float = Tensor::<B, 2>::random(
+        let random_float = Tensor::<2>::random(
             [batch_size, 1],
             Distribution::Uniform(0.0, action_dim as f64),
             &device,
@@ -309,7 +308,7 @@ impl<B: Backend> ExplorationStrategy<B> for EpsilonGreedy {
         self.epsilon = (self.epsilon * self.epsilon_decay).max(self.epsilon_end);
     }
 
-    fn clone_box(&self) -> Box<dyn ExplorationStrategy<B>> {
+    fn clone_box(&self) -> Box<dyn ExplorationStrategy> {
         Box::new(self.clone())
     }
 
@@ -332,7 +331,7 @@ impl<B: Backend> ExplorationStrategy<B> for EpsilonGreedy {
 ///
 /// **GPU-Native Implementation**: All sampling and comparison operations are performed
 /// on GPU using vectorized tensor operations.
-pub struct ThompsonSampling<B: Backend> {
+pub struct ThompsonSampling {
     /// Number of actions
     action_dim: usize,
     /// Posterior means for each action (stored on CPU, synced for GPU)
@@ -345,11 +344,9 @@ pub struct ThompsonSampling<B: Backend> {
     reward_sums: Vec<f32>,
     /// Sum of squared rewards for each action
     reward_sq_sums: Vec<f32>,
-    /// Phantom data for backend type
-    _backend: std::marker::PhantomData<B>,
 }
 
-impl<B: Backend> ThompsonSampling<B> {
+impl ThompsonSampling {
     /// Create a new Thompson Sampling strategy.
     ///
     /// # Arguments
@@ -364,7 +361,6 @@ impl<B: Backend> ThompsonSampling<B> {
             counts: vec![0; action_dim],
             reward_sums: vec![0.0; action_dim],
             reward_sq_sums: vec![0.0; action_dim],
-            _backend: std::marker::PhantomData,
         }
     }
 
@@ -394,7 +390,7 @@ impl<B: Backend> ThompsonSampling<B> {
     }
 }
 
-impl<B: Backend> Clone for ThompsonSampling<B> {
+impl Clone for ThompsonSampling {
     fn clone(&self) -> Self {
         Self {
             action_dim: self.action_dim,
@@ -403,12 +399,11 @@ impl<B: Backend> Clone for ThompsonSampling<B> {
             counts: self.counts.clone(),
             reward_sums: self.reward_sums.clone(),
             reward_sq_sums: self.reward_sq_sums.clone(),
-            _backend: std::marker::PhantomData,
         }
     }
 }
 
-impl<B: Backend> std::fmt::Debug for ThompsonSampling<B> {
+impl std::fmt::Debug for ThompsonSampling {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ThompsonSampling")
             .field("action_dim", &self.action_dim)
@@ -419,13 +414,13 @@ impl<B: Backend> std::fmt::Debug for ThompsonSampling<B> {
     }
 }
 
-impl<B: Backend> ExplorationStrategy<B> for ThompsonSampling<B> {
-    fn select_action(&self, q_values: &Tensor<B, 2>, action_dim: usize) -> Tensor<B, 2, Int> {
+impl ExplorationStrategy for ThompsonSampling {
+    fn select_action(&self, q_values: &Tensor<2>, action_dim: usize) -> Tensor<2, Int> {
         let batch_size = q_values.dims()[0];
         let device = q_values.device();
 
         // Create posterior mean tensor on GPU: [1, action_dim] -> broadcast to [batch_size, action_dim]
-        let mean_tensor = Tensor::<B, 2>::from_data(
+        let mean_tensor = Tensor::<2>::from_data(
             TensorData::new(self.means.clone(), [1, action_dim]),
             &device,
         )
@@ -433,12 +428,12 @@ impl<B: Backend> ExplorationStrategy<B> for ThompsonSampling<B> {
 
         // Create posterior std tensor on GPU: [1, action_dim] -> broadcast to [batch_size, action_dim]
         let std_tensor =
-            Tensor::<B, 2>::from_data(TensorData::new(self.stds.clone(), [1, action_dim]), &device)
+            Tensor::<2>::from_data(TensorData::new(self.stds.clone(), [1, action_dim]), &device)
                 .repeat_dim(0, batch_size);
 
         // Sample from Normal(mean, std) on GPU: mean + std * noise
         // For batch processing, we sample standard normal and scale
-        let noise = Tensor::<B, 2>::random(
+        let noise = Tensor::<2>::random(
             [batch_size, action_dim],
             Distribution::Normal(0.0, 1.0),
             &device,
@@ -463,7 +458,7 @@ impl<B: Backend> ExplorationStrategy<B> for ThompsonSampling<B> {
         }
     }
 
-    fn clone_box(&self) -> Box<dyn ExplorationStrategy<B>> {
+    fn clone_box(&self) -> Box<dyn ExplorationStrategy> {
         Box::new(self.clone())
     }
 
@@ -502,7 +497,7 @@ impl<B: Backend> ExplorationStrategy<B> for ThompsonSampling<B> {
 ///
 /// **GPU-Native Implementation**: All UCB score computations are performed
 /// on GPU using vectorized tensor operations for maximum performance.
-pub struct UCBExplorer<B: Backend> {
+pub struct UCBExplorer {
     /// Number of actions
     action_dim: usize,
     /// Exploration constant (higher c = more exploration)
@@ -511,11 +506,9 @@ pub struct UCBExplorer<B: Backend> {
     total_count: usize,
     /// Action counts (how many times each action was selected)
     counts: Vec<usize>,
-    /// Phantom data for backend type
-    _backend: std::marker::PhantomData<B>,
 }
 
-impl<B: Backend> UCBExplorer<B> {
+impl UCBExplorer {
     /// Create a new UCB explorer.
     ///
     /// # Arguments
@@ -527,24 +520,22 @@ impl<B: Backend> UCBExplorer<B> {
             c,
             total_count: 0,
             counts: vec![0; action_dim],
-            _backend: std::marker::PhantomData,
         }
     }
 }
 
-impl<B: Backend> Clone for UCBExplorer<B> {
+impl Clone for UCBExplorer {
     fn clone(&self) -> Self {
         Self {
             action_dim: self.action_dim,
             c: self.c,
             total_count: self.total_count,
             counts: self.counts.clone(),
-            _backend: std::marker::PhantomData,
         }
     }
 }
 
-impl<B: Backend> std::fmt::Debug for UCBExplorer<B> {
+impl std::fmt::Debug for UCBExplorer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UCBExplorer")
             .field("action_dim", &self.action_dim)
@@ -555,15 +546,15 @@ impl<B: Backend> std::fmt::Debug for UCBExplorer<B> {
     }
 }
 
-impl<B: Backend> ExplorationStrategy<B> for UCBExplorer<B> {
-    fn select_action(&self, q_values: &Tensor<B, 2>, action_dim: usize) -> Tensor<B, 2, Int> {
+impl ExplorationStrategy for UCBExplorer {
+    fn select_action(&self, q_values: &Tensor<2>, action_dim: usize) -> Tensor<2, Int> {
         let batch_size = q_values.dims()[0];
         let device = q_values.device();
 
         // Create count tensor on GPU: [1, action_dim] -> [batch_size, action_dim]
         let counts: Vec<f32> = self.counts.iter().map(|&c| c as f32).collect();
         let count_tensor =
-            Tensor::<B, 2>::from_data(TensorData::new(counts, [1, action_dim]), &device)
+            Tensor::<2>::from_data(TensorData::new(counts, [1, action_dim]), &device)
                 .repeat_dim(0, batch_size);
 
         // ln(N); 0.0 before any update so the bonus starts at 0 instead of
@@ -577,7 +568,7 @@ impl<B: Backend> ExplorationStrategy<B> for UCBExplorer<B> {
         // Exploration bonus: c * sqrt(ln(N) / max(n(a), 1)). Slots with
         // n(a) = 0 are masked to +inf below, so clamping the divisor at 1
         // only affects already-masked lanes.
-        let c_tensor = Tensor::<B, 2>::from_data(
+        let c_tensor = Tensor::<2>::from_data(
             TensorData::new(vec![self.c; action_dim], [1, action_dim]),
             &device,
         )
@@ -589,10 +580,10 @@ impl<B: Backend> ExplorationStrategy<B> for UCBExplorer<B> {
 
         // Handle unvisited actions: they get infinite bonus
         // Create mask for unvisited actions (count == 0)
-        let unvisited_mask = count_tensor.equal_elem(0.0_f32); // Tensor<B, 2, Bool>
+        let unvisited_mask = count_tensor.equal_elem(0.0_f32); // Tensor<2, Bool>
 
         // For unvisited actions, set UCB to infinity (they should be tried first)
-        let inf_tensor = Tensor::<B, 2>::from_data(
+        let inf_tensor = Tensor::<2>::from_data(
             TensorData::new(vec![f32::INFINITY; action_dim], [1, action_dim]),
             &device,
         )
@@ -618,7 +609,7 @@ impl<B: Backend> ExplorationStrategy<B> for UCBExplorer<B> {
         // "no hyperparameters to decay" claim; removed per review R1.)
     }
 
-    fn clone_box(&self) -> Box<dyn ExplorationStrategy<B>> {
+    fn clone_box(&self) -> Box<dyn ExplorationStrategy> {
         Box::new(self.clone())
     }
 
@@ -634,25 +625,21 @@ impl<B: Backend> ExplorationStrategy<B> for UCBExplorer<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
-
-    type TestBackend = NdArray;
+    use burn::tensor::Device;
 
     #[test]
     fn test_epsilon_greedy_explore() {
         let strategy = EpsilonGreedy::new(1.0, 0.01, 0.995);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Create Q-values tensor [batch=2, actions=4]
-        let q_values = Tensor::<TestBackend, 2>::from_floats(
-            [[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]],
-            &device,
-        );
+        let q_values =
+            Tensor::<2>::from_floats([[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]], &device);
 
         // With epsilon=1.0, should explore (random)
         let actions = strategy.select_action(&q_values, 4);
         let action_data = actions.into_data().convert::<i32>();
-        let action_vec: Vec<i32> = action_data.to_vec().unwrap_or_default();
+        let action_vec: Vec<i32> = action_data.try_to_vec::<i32>().unwrap_or_default();
 
         // Should have selected 2 actions (batch_size)
         assert_eq!(action_vec.len(), 2);
@@ -665,18 +652,16 @@ mod tests {
     #[test]
     fn test_epsilon_greedy_exploit() {
         let strategy = EpsilonGreedy::new(0.0, 0.0, 0.995);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Create Q-values tensor
-        let q_values = Tensor::<TestBackend, 2>::from_floats(
-            [[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]],
-            &device,
-        );
+        let q_values =
+            Tensor::<2>::from_floats([[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]], &device);
 
         // With epsilon=0.0, should exploit (greedy)
         let actions = strategy.select_action(&q_values, 4);
         let action_data = actions.into_data().convert::<i32>();
-        let action_vec: Vec<i32> = action_data.to_vec().unwrap_or_default();
+        let action_vec: Vec<i32> = action_data.try_to_vec::<i32>().unwrap_or_default();
 
         // Should select greedy actions: 3 and 0
         assert_eq!(action_vec[0], 3); // max is at index 3 for first batch
@@ -701,7 +686,7 @@ mod tests {
 
         // Decay should reduce epsilon
         let initial = strategy.epsilon;
-        ExplorationStrategy::<TestBackend>::decay(&mut strategy);
+        ExplorationStrategy::decay(&mut strategy);
 
         assert!(strategy.epsilon < initial);
         assert!(strategy.epsilon >= 0.01);
@@ -709,7 +694,7 @@ mod tests {
 
     #[test]
     fn test_thompson_sampling_creation() {
-        let strategy: ThompsonSampling<TestBackend> = ThompsonSampling::new(5, 0.0, 1.0);
+        let strategy: ThompsonSampling = ThompsonSampling::new(5, 0.0, 1.0);
 
         assert_eq!(strategy.action_dim, 5);
         assert_eq!(strategy.means.len(), 5);
@@ -718,7 +703,7 @@ mod tests {
 
     #[test]
     fn test_thompson_sampling_properties() {
-        let mut strategy: ThompsonSampling<TestBackend> = ThompsonSampling::new(3, 0.0, 1.0);
+        let mut strategy: ThompsonSampling = ThompsonSampling::new(3, 0.0, 1.0);
 
         // Update posterior with rewards
         strategy.update_posterior(0, 5.0);
@@ -735,11 +720,11 @@ mod tests {
 
     #[test]
     fn test_thompson_sampling_decay() {
-        let mut strategy: ThompsonSampling<TestBackend> = ThompsonSampling::new(3, 0.0, 1.0);
+        let mut strategy: ThompsonSampling = ThompsonSampling::new(3, 0.0, 1.0);
 
         let initial_std = strategy.stds[0];
         // Decay reduces uncertainty
-        ExplorationStrategy::<TestBackend>::decay(&mut strategy);
+        ExplorationStrategy::decay(&mut strategy);
 
         // Std should decrease after decay
         assert!(strategy.stds[0] < initial_std);
@@ -747,7 +732,7 @@ mod tests {
 
     #[test]
     fn test_ucb_explorer_creation() {
-        let strategy: UCBExplorer<TestBackend> = UCBExplorer::new(4, 2.0);
+        let strategy: UCBExplorer = UCBExplorer::new(4, 2.0);
 
         assert_eq!(strategy.action_dim, 4);
         assert_eq!(strategy.c, 2.0);
@@ -756,17 +741,16 @@ mod tests {
 
     #[test]
     fn test_ucb_unvisited_actions() {
-        let device = Default::default();
-        let strategy: UCBExplorer<TestBackend> = UCBExplorer::new(3, 1.0);
+        let device = Device::flex().autodiff();
+        let strategy: UCBExplorer = UCBExplorer::new(3, 1.0);
 
         // Create Q-values for testing
-        let q_values =
-            Tensor::<TestBackend, 2>::from_floats([[1.0, 2.0, 3.0], [3.0, 2.0, 1.0]], &device);
+        let q_values = Tensor::<2>::from_floats([[1.0, 2.0, 3.0], [3.0, 2.0, 1.0]], &device);
 
         // Unvisited actions should have infinite UCB score
         let actions = strategy.select_action(&q_values, 3);
         let action_data = actions.into_data().convert::<i32>();
-        let action_vec: Vec<i32> = action_data.to_vec().unwrap_or_default();
+        let action_vec: Vec<i32> = action_data.try_to_vec::<i32>().unwrap_or_default();
 
         assert_eq!(action_vec.len(), 2);
         // All actions in valid range
@@ -780,17 +764,17 @@ mod tests {
 
     #[test]
     fn test_ucb_exploration_bonus() {
-        let mut strategy: UCBExplorer<TestBackend> = UCBExplorer::new(3, 2.0);
+        let mut strategy: UCBExplorer = UCBExplorer::new(3, 2.0);
 
         // Seed visit counts (1, 2, 3) via the production update path.
         for _ in 0..1 {
-            ExplorationStrategy::<TestBackend>::update(&mut strategy, 0, 5.0);
+            ExplorationStrategy::update(&mut strategy, 0, 5.0);
         }
         for _ in 0..2 {
-            ExplorationStrategy::<TestBackend>::update(&mut strategy, 1, 5.0);
+            ExplorationStrategy::update(&mut strategy, 1, 5.0);
         }
         for _ in 0..3 {
-            ExplorationStrategy::<TestBackend>::update(&mut strategy, 2, 10.0);
+            ExplorationStrategy::update(&mut strategy, 2, 10.0);
         }
 
         // Behavioral check: with equal Q-values and visit counts (1, 2, 3),
@@ -799,13 +783,13 @@ mod tests {
         // bonus ordering inline in the test body and exercised no
         // production code.)
 
-        let device = Default::default();
-        let q_values = Tensor::<TestBackend, 2>::from_floats([[5.0, 5.0, 5.0]], &device);
-        let actions = ExplorationStrategy::<TestBackend>::select_action(&strategy, &q_values, 3);
+        let device = Device::flex().autodiff();
+        let q_values = Tensor::<2>::from_floats([[5.0, 5.0, 5.0]], &device);
+        let actions = ExplorationStrategy::select_action(&strategy, &q_values, 3);
         let action_vec: Vec<i32> = actions
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .unwrap_or_default();
         assert_eq!(
             action_vec,
@@ -816,11 +800,11 @@ mod tests {
 
     #[test]
     fn test_ucb_decay() {
-        let mut strategy: UCBExplorer<TestBackend> = UCBExplorer::new(4, 2.0);
+        let mut strategy: UCBExplorer = UCBExplorer::new(4, 2.0);
 
         let initial_c = strategy.c;
         // Decay the exploration constant
-        ExplorationStrategy::<TestBackend>::decay(&mut strategy);
+        ExplorationStrategy::decay(&mut strategy);
 
         // UCB decays nothing: exploration anneals via the log(N) bonus term
         // (review R1 removed the pre-fix c *= 0.999 shrink, which
@@ -836,7 +820,7 @@ mod tests {
             epsilon_decay: 0.995,
         };
 
-        let strategy: Box<dyn ExplorationStrategy<TestBackend>> = config.build(4);
+        let strategy: Box<dyn ExplorationStrategy> = config.build(4);
         assert!((strategy.get_param() - 1.0).abs() < 1e-6);
     }
 
@@ -848,7 +832,7 @@ mod tests {
             prior_std: 1.0,
         };
 
-        let strategy: Box<dyn ExplorationStrategy<TestBackend>> = config.build(5);
+        let strategy: Box<dyn ExplorationStrategy> = config.build(5);
         // Initial param should be close to prior_std
         assert!(strategy.get_param() > 0.0);
     }
@@ -857,17 +841,17 @@ mod tests {
     fn test_exploration_config_ucb() {
         let config = ExplorationConfig::UCB { c: 2.0 };
 
-        let strategy: Box<dyn ExplorationStrategy<TestBackend>> = config.build(4);
+        let strategy: Box<dyn ExplorationStrategy> = config.build(4);
         assert!((strategy.get_param() - 2.0).abs() < 1e-6);
     }
 
     #[test]
     fn test_epsilon_greedy_batch_processing() {
         let strategy = EpsilonGreedy::new(0.0, 0.0, 0.995);
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Test with larger batch
-        let q_values = Tensor::<TestBackend, 2>::from_floats(
+        let q_values = Tensor::<2>::from_floats(
             [
                 [1.0, 2.0, 3.0, 4.0],
                 [4.0, 3.0, 2.0, 1.0],
@@ -879,7 +863,7 @@ mod tests {
 
         let actions = strategy.select_action(&q_values, 4);
         let action_data = actions.into_data().convert::<i32>();
-        let action_vec: Vec<i32> = action_data.to_vec().unwrap_or_default();
+        let action_vec: Vec<i32> = action_data.try_to_vec::<i32>().unwrap_or_default();
 
         // Should select greedy actions for all batch elements
         assert_eq!(action_vec.len(), 4);
@@ -891,18 +875,16 @@ mod tests {
 
     #[test]
     fn test_thompson_sampling_batch_processing() {
-        let strategy: ThompsonSampling<TestBackend> = ThompsonSampling::new(4, 0.0, 1.0);
-        let device = Default::default();
+        let strategy: ThompsonSampling = ThompsonSampling::new(4, 0.0, 1.0);
+        let device = Device::flex().autodiff();
 
         // Test batch processing
-        let q_values = Tensor::<TestBackend, 2>::from_floats(
-            [[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]],
-            &device,
-        );
+        let q_values =
+            Tensor::<2>::from_floats([[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]], &device);
 
         let actions = strategy.select_action(&q_values, 4);
         let action_data = actions.into_data().convert::<i32>();
-        let action_vec: Vec<i32> = action_data.to_vec().unwrap_or_default();
+        let action_vec: Vec<i32> = action_data.try_to_vec::<i32>().unwrap_or_default();
 
         // Should produce valid actions for batch
         assert_eq!(action_vec.len(), 2);
@@ -913,8 +895,8 @@ mod tests {
 
     #[test]
     fn test_ucb_batch_processing() {
-        let device = Default::default();
-        let mut strategy: UCBExplorer<TestBackend> = UCBExplorer::new(4, 2.0);
+        let device = Device::flex().autodiff();
+        let mut strategy: UCBExplorer = UCBExplorer::new(4, 2.0);
 
         // Initialize some visit counts
         strategy.update(0, 5.0);
@@ -922,14 +904,12 @@ mod tests {
         strategy.update(1, 3.0);
 
         // Test batch processing
-        let q_values = Tensor::<TestBackend, 2>::from_floats(
-            [[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]],
-            &device,
-        );
+        let q_values =
+            Tensor::<2>::from_floats([[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0]], &device);
 
         let actions = strategy.select_action(&q_values, 4);
         let action_data = actions.into_data().convert::<i32>();
-        let action_vec: Vec<i32> = action_data.to_vec().unwrap_or_default();
+        let action_vec: Vec<i32> = action_data.try_to_vec::<i32>().unwrap_or_default();
 
         // Should produce valid actions for batch
         assert_eq!(action_vec.len(), 2);

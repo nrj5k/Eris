@@ -7,7 +7,7 @@
 //! # Overview
 //!
 //! The conversion utilities handle:
-//! - **State to Tensor**: Convert `State` enum variants to `Tensor<B, 2>`
+//! - **State to Tensor**: Convert `State` enum variants to `Tensor<2>`
 //! - **Batch States**: Convert batches of state vectors to tensors
 //! - **Transition Batching**: Parse transition batches into tensor components
 //!
@@ -23,10 +23,8 @@
 //! ```rust,ignore
 //! use eris::policies::tensor_utils::{state_to_tensor, states_to_tensor, batch_to_tensors};
 //! use eris::policies::policy::{State, Transition, Action};
-//! use burn::backend::NdArray;
-//! use burn::tensor::backend::Backend;
-//!
-//! let device = Default::default();
+//! //! //!
+//! let device = Device::flex().autodiff();
 //!
 //! // Single state conversion
 //! let state = State::Features(vec![1.0, 0.5, 0.8]);
@@ -41,7 +39,7 @@
 //! ```
 
 use super::policy::{Action, State, Transition};
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
 use burn::tensor::{Int, Tensor, TensorData};
 
 /// Convert a single `State` enum to a tensor.
@@ -65,10 +63,8 @@ use burn::tensor::{Int, Tensor, TensorData};
 ///
 /// ```rust,ignore
 /// use eris::policies::policy::State;
-/// use burn::backend::NdArray;
-/// use burn::tensor::backend::Backend;
-///
-/// let device = Default::default();
+/// /// ///
+/// let device = Device::flex().autodiff();
 ///
 /// // Features variant
 /// let state = State::Features(vec![1.0, 0.5, 0.8]);
@@ -80,11 +76,7 @@ use burn::tensor::{Int, Tensor, TensorData};
 /// let empty_tensor = state_to_tensor(&empty, 10, &device);
 /// assert_eq!(empty_tensor.dims(), [1, 10]);
 /// ```
-pub fn state_to_tensor<B: Backend>(
-    state: &State,
-    state_dim: usize,
-    device: &B::Device,
-) -> Tensor<B, 2> {
+pub fn state_to_tensor(state: &State, state_dim: usize, device: &Device) -> Tensor<2> {
     match state {
         State::Features(features) => {
             let data = TensorData::new(features.clone(), [1, features.len()]);
@@ -121,10 +113,8 @@ pub fn state_to_tensor<B: Backend>(
 /// # Examples
 ///
 /// ```rust,ignore
-/// use burn::backend::NdArray;
-/// use burn::tensor::backend::Backend;
-///
-/// let device = Default::default();
+/// /// ///
+/// let device = Device::flex().autodiff();
 ///
 /// // Batch of states
 /// let states = vec![
@@ -139,7 +129,7 @@ pub fn state_to_tensor<B: Backend>(
 /// let empty_tensor = states_to_tensor(&empty, &device);
 /// assert_eq!(empty_tensor.dims()[0], 0);
 /// ```
-pub fn states_to_tensor<B: Backend>(states: &[Vec<f32>], device: &B::Device) -> Tensor<B, 2> {
+pub fn states_to_tensor(states: &[Vec<f32>], device: &Device) -> Tensor<2> {
     if states.is_empty() {
         return Tensor::zeros([0, 0], device);
     }
@@ -185,10 +175,8 @@ pub fn states_to_tensor<B: Backend>(states: &[Vec<f32>], device: &B::Device) -> 
 ///
 /// ```rust,ignore
 /// use eris::policies::policy::{State, Action, Transition};
-/// use burn::backend::NdArray;
-/// use burn::tensor::backend::Backend;
-///
-/// let device = Default::default();
+/// /// ///
+/// let device = Device::flex().autodiff();
 ///
 /// // Create batch of transitions
 /// let batch = vec![
@@ -215,16 +203,16 @@ pub fn states_to_tensor<B: Backend>(states: &[Vec<f32>], device: &B::Device) -> 
 /// assert_eq!(actions.dims(), [2, 1]);
 /// assert_eq!(rewards.dims(), [2, 1]);
 /// ```
-pub fn batch_to_tensors<B: Backend>(
+pub fn batch_to_tensors(
     batch: &[Transition],
     state_dim: usize,
-    device: &B::Device,
+    device: &Device,
 ) -> (
-    Tensor<B, 2>,      // states
-    Tensor<B, 2, Int>, // actions
-    Tensor<B, 2>,      // rewards
-    Tensor<B, 2>,      // next_states
-    Tensor<B, 2>,      // dones
+    Tensor<2>,      // states
+    Tensor<2, Int>, // actions
+    Tensor<2>,      // rewards
+    Tensor<2>,      // next_states
+    Tensor<2>,      // dones
 ) {
     if batch.is_empty() {
         return (
@@ -277,7 +265,7 @@ pub fn batch_to_tensors<B: Backend>(
     // Convert to tensors
     let states_tensor = states_to_tensor(&states, device);
     let actions_data = TensorData::new(actions.clone(), [actions.len(), 1]);
-    let actions_tensor = Tensor::<B, 2, Int>::from_data(actions_data.convert::<i32>(), device);
+    let actions_tensor = Tensor::<2, Int>::from_data(actions_data.convert::<i32>(), device);
     let rewards_data = TensorData::new(rewards.clone(), [rewards.len(), 1]);
     let rewards_tensor = Tensor::from_data(rewards_data, device);
     let next_states_tensor = states_to_tensor(&next_states, device);
@@ -296,38 +284,35 @@ pub fn batch_to_tensors<B: Backend>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
-
-    type TestBackend = NdArray;
 
     #[test]
     fn test_state_to_tensor_features() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let state = State::Features(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
-        let tensor = state_to_tensor::<TestBackend>(&state, 5, &device);
+        let tensor = state_to_tensor(&state, 5, &device);
 
         assert_eq!(tensor.dims(), [1, 5]);
 
         let values: Vec<f32> = tensor
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert tensor");
         assert_eq!(values, vec![1.0, 2.0, 3.0, 4.0, 5.0]);
     }
 
     #[test]
     fn test_state_to_tensor_raw() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let state = State::Raw(vec![1.5, 2.5, 3.5]);
-        let tensor = state_to_tensor::<TestBackend>(&state, 3, &device);
+        let tensor = state_to_tensor(&state, 3, &device);
 
         assert_eq!(tensor.dims(), [1, 3]);
 
         let values: Vec<f32> = tensor
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert tensor");
         // Raw is Vec<f64>, converted to f32
         assert!((values[0] - 1.5).abs() < 1e-5);
@@ -337,68 +322,68 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor_empty() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let state = State::Empty;
-        let tensor = state_to_tensor::<TestBackend>(&state, 10, &device);
+        let tensor = state_to_tensor(&state, 10, &device);
 
         assert_eq!(tensor.dims(), [1, 10]);
 
         let values: Vec<f32> = tensor
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert tensor");
         assert!(values.iter().all(|&x| x == 0.0));
     }
 
     #[test]
     fn test_states_to_tensor_batch() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let states = vec![
             vec![1.0, 2.0, 3.0],
             vec![4.0, 5.0, 6.0],
             vec![7.0, 8.0, 9.0],
         ];
-        let tensor = states_to_tensor::<TestBackend>(&states, &device);
+        let tensor = states_to_tensor(&states, &device);
 
         assert_eq!(tensor.dims(), [3, 3]);
 
         let values: Vec<f32> = tensor
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert tensor");
         assert_eq!(values, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
     }
 
     #[test]
     fn test_states_to_tensor_empty() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let states: Vec<Vec<f32>> = vec![];
-        let tensor = states_to_tensor::<TestBackend>(&states, &device);
+        let tensor = states_to_tensor(&states, &device);
 
         assert_eq!(tensor.dims(), [0, 0]);
     }
 
     #[test]
     fn test_states_to_tensor_single() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let states = vec![vec![1.0, 2.0]];
-        let tensor = states_to_tensor::<TestBackend>(&states, &device);
+        let tensor = states_to_tensor(&states, &device);
 
         assert_eq!(tensor.dims(), [1, 2]);
 
         let values: Vec<f32> = tensor
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert tensor");
         assert_eq!(values, vec![1.0, 2.0]);
     }
 
     #[test]
     fn test_batch_to_tensors_discrete_actions() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch = vec![
             Transition {
                 state: State::Features(vec![1.0, 2.0]),
@@ -416,8 +401,7 @@ mod tests {
             },
         ];
 
-        let (states, actions, rewards, next_states, dones) =
-            batch_to_tensors::<TestBackend>(&batch, 2, &device);
+        let (states, actions, rewards, next_states, dones) = batch_to_tensors(&batch, 2, &device);
 
         assert_eq!(states.dims(), [2, 2]);
         assert_eq!(actions.dims(), [2, 1]);
@@ -429,7 +413,7 @@ mod tests {
         let state_values: Vec<f32> = states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert_eq!(state_values, vec![1.0, 2.0, 3.0, 4.0]);
 
@@ -437,7 +421,7 @@ mod tests {
         let action_values: Vec<i32> = actions
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .expect("Failed to convert");
         assert_eq!(action_values, vec![1, 2]);
 
@@ -445,7 +429,7 @@ mod tests {
         let reward_values: Vec<f32> = rewards
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert!((reward_values[0] - 0.5).abs() < 1e-5);
         assert!((reward_values[1] - (-0.3)).abs() < 1e-5);
@@ -454,7 +438,7 @@ mod tests {
         let done_values: Vec<f32> = dones
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert!((done_values[0] - 0.0).abs() < 1e-5);
         assert!((done_values[1] - 1.0).abs() < 1e-5);
@@ -462,7 +446,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_continuous_actions() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch = vec![Transition {
             state: State::Features(vec![1.0]),
             action: Action::Continuous(vec![0.5, 0.3]),
@@ -472,7 +456,7 @@ mod tests {
         }];
 
         let (states, actions, _rewards, _next_states, _dones) =
-            batch_to_tensors::<TestBackend>(&batch, 1, &device);
+            batch_to_tensors(&batch, 1, &device);
 
         assert_eq!(states.dims(), [1, 1]);
 
@@ -480,18 +464,17 @@ mod tests {
         let action_values: Vec<i32> = actions
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .expect("Failed to convert");
         assert_eq!(action_values, vec![0]);
     }
 
     #[test]
     fn test_batch_to_tensors_empty_batch() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch: Vec<Transition> = vec![];
 
-        let (states, actions, rewards, next_states, dones) =
-            batch_to_tensors::<TestBackend>(&batch, 10, &device);
+        let (states, actions, rewards, next_states, dones) = batch_to_tensors(&batch, 10, &device);
 
         assert_eq!(states.dims(), [0, 10]);
         assert_eq!(actions.dims(), [0, 1]);
@@ -502,7 +485,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_raw_states() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch = vec![Transition {
             state: State::Raw(vec![1.5, 2.5]),
             action: Action::Discrete(0),
@@ -512,13 +495,13 @@ mod tests {
         }];
 
         let (states, _actions, _rewards, next_states, _dones) =
-            batch_to_tensors::<TestBackend>(&batch, 2, &device);
+            batch_to_tensors(&batch, 2, &device);
 
         // Raw states should be converted to f32
         let state_values: Vec<f32> = states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert!((state_values[0] - 1.5).abs() < 1e-5);
         assert!((state_values[1] - 2.5).abs() < 1e-5);
@@ -526,7 +509,7 @@ mod tests {
         let next_state_values: Vec<f32> = next_states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert!((next_state_values[0] - 1.6).abs() < 1e-5);
         assert!((next_state_values[1] - 2.6).abs() < 1e-5);
@@ -534,7 +517,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_empty_states() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch = vec![Transition {
             state: State::Empty,
             action: Action::Discrete(1),
@@ -544,13 +527,13 @@ mod tests {
         }];
 
         let (states, _actions, _rewards, next_states, _dones) =
-            batch_to_tensors::<TestBackend>(&batch, 5, &device);
+            batch_to_tensors(&batch, 5, &device);
 
         // Empty states should produce zero tensors
         let state_values: Vec<f32> = states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert_eq!(state_values.len(), 5);
         assert!(state_values.iter().all(|&x| x == 0.0));
@@ -558,7 +541,7 @@ mod tests {
         let next_state_values: Vec<f32> = next_states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert_eq!(next_state_values.len(), 5);
         assert!(next_state_values.iter().all(|&x| x == 0.0));
@@ -566,7 +549,7 @@ mod tests {
 
     #[test]
     fn test_batch_to_tensors_mixed_states() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch = vec![
             Transition {
                 state: State::Features(vec![1.0, 2.0]),
@@ -584,8 +567,7 @@ mod tests {
             },
         ];
 
-        let (states, actions, rewards, next_states, dones) =
-            batch_to_tensors::<TestBackend>(&batch, 2, &device);
+        let (states, actions, rewards, next_states, dones) = batch_to_tensors(&batch, 2, &device);
 
         assert_eq!(states.dims(), [2, 2]);
         assert_eq!(actions.dims(), [2, 1]);
@@ -597,7 +579,7 @@ mod tests {
         let state_values: Vec<f32> = states
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert");
         assert_eq!(state_values[0], 1.0);
         assert_eq!(state_values[1], 2.0);

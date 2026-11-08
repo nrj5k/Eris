@@ -9,7 +9,6 @@
 // A mismatch here is a paper-blocking deviation — do NOT edit the assertions to make them pass;
 // investigate the model construction, then escalate to the orchestrator for adjudication.
 
-use burn::backend::NdArray;
 use burn::module::Module;
 
 /// Count trainable parameters in a Burn module.
@@ -17,7 +16,7 @@ use burn::module::Module;
 /// Uses Burn 0.21's idiomatic `Module::num_params()`, which recursively sums
 /// `tensor.shape().num_elements()` over all float parameter tensors (weights and
 /// biases). Integer parameters and non-parameter buffers are excluded.
-fn count_params<M: Module<NdArray>>(model: &M) -> usize {
+fn count_params<M: Module>(model: &M) -> usize {
     model.num_params()
 }
 
@@ -25,8 +24,8 @@ fn count_params<M: Module<NdArray>>(model: &M) -> usize {
 fn test_metis_v2_param_count() {
     use burnme_rly::models::metis_v2_model::MetisV2Model;
 
-    let device = Default::default();
-    let model = MetisV2Model::<NdArray>::new(32, 20, 10, &device);
+    let device = burn::tensor::Device::flex().autodiff();
+    let model = MetisV2Model::new(32, 20, 10, &device);
     let count = count_params(&model);
 
     println!("MODEL=MetisV2 PARAMS={}", count);
@@ -41,7 +40,7 @@ fn test_dqn_param_count() {
     use eris::config::DQNConfig;
     use eris::models::QNetwork;
 
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = DQNConfig::builder()
         .input_dim(32)
         .hidden_layers(vec![128, 128])
@@ -50,7 +49,7 @@ fn test_dqn_param_count() {
         .build()
         .expect("valid production DQN config");
 
-    let model: QNetwork<NdArray> = dqn_config.init(&device);
+    let model: QNetwork = dqn_config.init(&device);
     let count = count_params(&model);
 
     // ADJUDICATED 2026-10-24: the paper rebuttal quoted 53,776 for the
@@ -72,7 +71,7 @@ fn test_dqn_param_count() {
 fn test_catcher_param_count() {
     use eris::policies::catcher::{ActorConfig, CriticConfig};
 
-    let device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     // Production Catcher actor-critic dims: state_dim=32, continuous action_dim=1.
     // The target network copies are deployment memory only and are NOT additional
@@ -80,8 +79,8 @@ fn test_catcher_param_count() {
     let actor_config = ActorConfig::new().with_state_dim(32);
     let critic_config = CriticConfig::new().with_state_dim(32);
 
-    let actor = actor_config.init::<NdArray>(&device);
-    let critic = critic_config.init::<NdArray>(&device);
+    let actor = actor_config.init(&device);
+    let critic = critic_config.init(&device);
 
     let actor_count = count_params(&actor);
     let critic_count = count_params(&critic);

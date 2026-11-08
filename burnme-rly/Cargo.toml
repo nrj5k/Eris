@@ -6,7 +6,7 @@ description = "Optimized GPU training pipeline for Burn-based reinforcement lear
 license = "GPL-3.0"
 
 [dependencies]
-burn = { version = "0.21", default-features = false }
+burn = { version = "0.22.1", default-features = false }
 log = "0.4"
 env_logger = "0.11"
 rand = "0.10"
@@ -26,7 +26,7 @@ cpu = ["burn/ndarray", "burn/train"]
 spirv = ["wgpu", "burn/ir"]
 
 [dev-dependencies]
-burn = { version = "0.21", features = ["ndarray", "autodiff"] }
+burn = { version = "0.22.1", features = ["ndarray", "autodiff"] }
 criterion = "0.8"
 
 [[bench]]

@@ -16,7 +16,7 @@
 //!
 //! Extract episode loop to make this fully generic (Option 3 unification).
 
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use burnme_rly::buffer::TensorTransitionBatch;
 use burnme_rly::warmup;
 use tracing;
@@ -29,24 +29,24 @@ use tracing;
 /// # Example
 ///
 /// ```rust,ignore
-/// impl<B: AutodiffBackend> GpuTrainable<B> for DQNPolicy<B> {
+/// impl GpuTrainable<B> for DQNPolicy {
 ///     fn gpu_buffer_mut(&mut self) -> &mut TensorRingBuffer<B> {
 ///         &mut self.gpu_buffer
 ///     }
 ///
-///     fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+///     fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
 ///         // DQN-specific training logic
 ///     }
 ///
 ///     // ... other methods
 /// }
 /// ```
-pub trait GpuTrainable<B: AutodiffBackend> {
+pub trait GpuTrainable {
     /// Get mutable reference to the GPU replay buffer.
-    fn gpu_buffer_mut(&mut self) -> &mut crate::training::HybridRingBuffer<B>;
+    fn gpu_buffer_mut(&mut self) -> &mut crate::training::HybridRingBuffer;
 
     /// Get immutable reference to the GPU replay buffer.
-    fn gpu_buffer(&self) -> &crate::training::HybridRingBuffer<B>;
+    fn gpu_buffer(&self) -> &crate::training::HybridRingBuffer;
 
     /// Get warmup batch size.
     fn warmup_batch_size(&self) -> usize;
@@ -83,7 +83,7 @@ pub trait GpuTrainable<B: AutodiffBackend> {
     ///
     /// # Returns
     /// Loss value from training step
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32;
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32;
 
     /// Update target network if needed.
     fn maybe_update_target(&mut self, step_count: usize);
@@ -103,7 +103,7 @@ pub trait GpuTrainable<B: AutodiffBackend> {
     fn train_step_gpu_native(
         &mut self,
         steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
     ) -> Option<f32> {
         // Use agent's warmup_batch_size for backward compatibility
         self.train_step_gpu_native_with_config(
@@ -135,10 +135,10 @@ pub trait GpuTrainable<B: AutodiffBackend> {
     fn train_step_gpu_native_with_prefetch(
         &mut self,
         steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
         warmup_batch_size: usize,
         full_batch_size: usize,
-        prebuilt_batch: Option<TensorTransitionBatch<B>>,
+        prebuilt_batch: Option<TensorTransitionBatch>,
     ) -> Option<f32> {
         // CRITICAL DEBUG: Entry point logging
         tracing::debug!(
@@ -294,7 +294,7 @@ pub trait GpuTrainable<B: AutodiffBackend> {
     fn train_step_gpu_native_with_config(
         &mut self,
         steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
         warmup_batch_size: usize,
         full_batch_size: usize,
     ) -> Option<f32> {
@@ -373,10 +373,10 @@ pub trait GpuTrainable<B: AutodiffBackend> {
 /// # Returns
 /// * `Some(loss)` if training occurred
 /// * `None` if buffer insufficient or skipped
-pub fn train_step_with_warmup<B: AutodiffBackend, T: GpuTrainable<B>>(
+pub fn train_step_with_warmup<T: GpuTrainable>(
     agent: &mut T,
     config_batch_size: usize,
-    device: &B::Device,
+    device: &Device,
 ) -> Option<f32> {
     let batch_size = agent.effective_batch_size(config_batch_size);
 
@@ -411,11 +411,11 @@ pub fn train_step_with_warmup<B: AutodiffBackend, T: GpuTrainable<B>>(
 /// # Returns
 /// * `Some(loss)` if training occurred
 /// * `None` if buffer insufficient or skipped
-pub fn train_step_with_warmup_config<B: AutodiffBackend, T: GpuTrainable<B>>(
+pub fn train_step_with_warmup_config<T: GpuTrainable>(
     agent: &mut T,
     full_batch_size: usize,
     warmup_batch_size: usize,
-    device: &B::Device,
+    device: &Device,
 ) -> Option<f32> {
     let batch_size = agent.effective_batch_size_with_config(full_batch_size, warmup_batch_size);
 
@@ -443,13 +443,10 @@ pub use burnme_rly::warmup::should_train;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::{Autodiff, NdArray};
-
-    type TestBackend = Autodiff<NdArray<f32>>;
 
     // Mock implementation for testing
     struct MockPolicy {
-        buffer: crate::training::HybridRingBuffer<TestBackend>,
+        buffer: crate::training::HybridRingBuffer,
         warmup_batch_size: usize,
         full_batch_size: usize,
         warmup_complete: bool,
@@ -478,12 +475,12 @@ mod tests {
         }
     }
 
-    impl GpuTrainable<TestBackend> for MockPolicy {
-        fn gpu_buffer_mut(&mut self) -> &mut crate::training::HybridRingBuffer<TestBackend> {
+    impl GpuTrainable for MockPolicy {
+        fn gpu_buffer_mut(&mut self) -> &mut crate::training::HybridRingBuffer {
             &mut self.buffer
         }
 
-        fn gpu_buffer(&self) -> &crate::training::HybridRingBuffer<TestBackend> {
+        fn gpu_buffer(&self) -> &crate::training::HybridRingBuffer {
             &self.buffer
         }
 
@@ -523,7 +520,7 @@ mod tests {
             self.epsilon = (self.epsilon * 0.995).max(0.01);
         }
 
-        fn train_step_gpu(&mut self, _batch: &TensorTransitionBatch<TestBackend>) -> f32 {
+        fn train_step_gpu(&mut self, _batch: &TensorTransitionBatch) -> f32 {
             // Mock loss
             0.5
         }
@@ -554,7 +551,7 @@ mod tests {
 
     #[test]
     fn test_effective_batch_size_warmup() {
-        let _device = <TestBackend as burn::tensor::backend::BackendTypes>::Device::default();
+        let _device = Device::flex().autodiff();
         let mut policy = MockPolicy::new(1000, 10);
         let full_batch_size = policy.full_batch_size();
         let warmup_batch_size = policy.warmup_batch_size();
@@ -629,7 +626,7 @@ mod tests {
         }
 
         // Training should work with full_batch_size
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let loss = train_step_with_warmup(&mut policy, full_batch_size, &device);
         assert!(loss.is_some());
         assert_eq!(loss.unwrap(), 0.5);
@@ -683,7 +680,7 @@ mod tests {
             );
         }
 
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Call the new method with coordinator's batch sizes
         let loss = policy.train_step_gpu_native_with_config(
@@ -719,7 +716,7 @@ mod tests {
             );
         }
 
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Use the new helper function
         let loss = train_step_with_warmup_config(

@@ -7,7 +7,7 @@
 
 use crate::env::StepResult;
 use crate::space::DiscreteSpace;
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use std::error::Error;
 
 /// Trait for agents that support GPU-native training with configurable buffer type.
@@ -19,17 +19,16 @@ use std::error::Error;
 /// ```ignore
 /// use burnme_rly::traits::GpuTrainable;
 /// use burnme_rly::buffer::CpuRingBuffer;
-/// use burn::tensor::backend::AutodiffBackend;
-///
+/// ///
 /// // Implement for your policy
-/// struct MyPolicy<B: AutodiffBackend> {
+/// struct MyPolicy {
 ///     buffer: CpuRingBuffer,
 ///     warmup_complete: bool,
 ///     step_count: usize,
 ///     // ... other fields
 /// }
 ///
-/// impl<B: AutodiffBackend> GpuTrainable<B, CpuRingBuffer> for MyPolicy<B> {
+/// impl GpuTrainable<B, CpuRingBuffer> for MyPolicy<B> {
 ///     fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
 ///         &mut self.buffer
 ///     }
@@ -38,7 +37,7 @@ use std::error::Error;
 ///         &self.buffer
 ///     }
 ///     
-///     fn train_step_gpu_native(&mut self, steps_since_last_train: usize, device: &B::Device) -> Option<f32> {
+///     fn train_step_gpu_native(&mut self, steps_since_last_train: usize, device: &Device) -> Option<f32> {
 ///         // GPU-native training implementation
 ///         None
 ///     }
@@ -55,7 +54,7 @@ use std::error::Error;
 ///     fn gamma(&self) -> f32 { 0.99 }
 /// }
 /// ```
-pub trait GpuTrainable<B: AutodiffBackend, Buf> {
+pub trait GpuTrainable<Buf> {
     /// Get mutable reference to the replay buffer.
     fn buffer_mut(&mut self) -> &mut Buf;
 
@@ -72,13 +71,13 @@ pub trait GpuTrainable<B: AutodiffBackend, Buf> {
     /// use burnme_rly::buffer::{CpuRingBuffer, TensorTransitionBatch};
     /// use burn::tensor::{backend::AutodiffBackend, Tensor, Int};
     ///
-    /// impl<B: AutodiffBackend> MyPolicy<B> {
-    ///     fn train_step_gpu_native(&mut self, _steps: usize, device: &B::Device) -> Option<f32> {
+    /// impl MyPolicy<B> {
+    ///     fn train_step_gpu_native(&mut self, _steps: usize, device: &Device) -> Option<f32> {
     ///         let batch_size = self.effective_batch_size();
     ///         
     ///         // 1. Sample from buffer (CPU → GPU conversion)
     ///         let transitions = self.buffer().sample(batch_size)?;
-    ///         let batch = TensorTransitionBatch::<B>::from_transitions(
+    ///         let batch = TensorTransitionBatch::from_transitions(
     ///             &transitions, self.state_dim(), &self.device()
     ///         );
     ///         
@@ -134,7 +133,7 @@ pub trait GpuTrainable<B: AutodiffBackend, Buf> {
     fn train_step_gpu_native(
         &mut self,
         steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
     ) -> Option<f32>;
 
     /// Perform a GPU-native training step on a pre-built batch.
@@ -148,7 +147,7 @@ pub trait GpuTrainable<B: AutodiffBackend, Buf> {
     ///
     /// # Returns
     /// Loss value from training step
-    fn train_step_gpu(&mut self, batch: &crate::buffer::TensorTransitionBatch<B>) -> f32;
+    fn train_step_gpu(&mut self, batch: &crate::buffer::TensorTransitionBatch) -> f32;
 
     /// Perform a training step with an optional pre-built batch.
     ///
@@ -169,8 +168,8 @@ pub trait GpuTrainable<B: AutodiffBackend, Buf> {
     fn train_step_gpu_native_with_prefetch(
         &mut self,
         steps_since_last_train: usize,
-        device: &B::Device,
-        prebuilt_batch: Option<crate::buffer::TensorTransitionBatch<B>>,
+        device: &Device,
+        prebuilt_batch: Option<crate::buffer::TensorTransitionBatch>,
     ) -> Option<f32> {
         match prebuilt_batch {
             Some(batch) => {
@@ -185,7 +184,7 @@ pub trait GpuTrainable<B: AutodiffBackend, Buf> {
     }
 
     /// Get the device for tensor operations.
-    fn device(&self) -> &B::Device;
+    fn device(&self) -> &Device;
 
     /// Get state dimension (needed for buffer → tensor conversion).
     fn state_dim(&self) -> usize;
@@ -273,7 +272,7 @@ pub trait GpuTrainable<B: AutodiffBackend, Buf> {
 }
 
 /// Helper methods for GpuTrainable (default implementations)
-pub trait GpuTrainableExt<B: AutodiffBackend, Buf>: GpuTrainable<B, Buf> {
+pub trait GpuTrainableExt<Buf>: GpuTrainable<Buf> {
     /// Get effective batch size based on warmup state.
     ///
     /// During warmup: uses warmup_batch_size
@@ -324,12 +323,12 @@ pub trait GpuTrainableExt<B: AutodiffBackend, Buf>: GpuTrainable<B, Buf> {
 }
 
 // Blanket implementation
-impl<B: AutodiffBackend, Buf, T: GpuTrainable<B, Buf>> GpuTrainableExt<B, Buf> for T {}
+impl<Buf, T: GpuTrainable<Buf>> GpuTrainableExt<Buf> for T {}
 
 /// Trait for agents that can select actions in batches.
 ///
 /// This enables single forward pass for all environments (GPU-efficient).
-pub trait BatchedActionSelector<B: AutodiffBackend> {
+pub trait BatchedActionSelector {
     /// Select actions for all environments using a single forward pass.
     ///
     /// # Arguments
@@ -343,7 +342,7 @@ pub trait BatchedActionSelector<B: AutodiffBackend> {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
-        device: &B::Device,
+        device: &Device,
         action_dim: usize,
         epsilon: f32,
     ) -> Vec<usize>;
@@ -422,35 +421,29 @@ pub trait VecEnvironment {
 mod tests {
     use super::*;
     use crate::buffer::CpuRingBuffer;
-    use burn::backend::Autodiff;
-    use burn::backend::NdArray;
-    use burn::tensor::backend::AutodiffBackend;
 
     // Type alias for test backend
-    type TestBackend = Autodiff<NdArray>;
 
     // Mock implementations for testing
-    struct MockAgent<B: AutodiffBackend> {
+    struct MockAgent {
         warmup_complete: bool,
         buffer: CpuRingBuffer,
         state_dim: usize,
-        device: B::Device,
-        _phantom: std::marker::PhantomData<B>,
+        device: Device,
     }
 
-    impl<B: AutodiffBackend> MockAgent<B> {
+    impl MockAgent {
         fn new() -> Self {
             Self {
                 warmup_complete: false,
                 buffer: CpuRingBuffer::new(1000),
                 state_dim: 4,
-                device: Default::default(),
-                _phantom: std::marker::PhantomData,
+                device: Device::flex().autodiff(),
             }
         }
     }
 
-    impl<B: AutodiffBackend> GpuTrainable<B, CpuRingBuffer> for MockAgent<B> {
+    impl GpuTrainable<CpuRingBuffer> for MockAgent {
         fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
             &mut self.buffer
         }
@@ -459,11 +452,11 @@ mod tests {
             &self.buffer
         }
 
-        fn train_step_gpu_native(&mut self, _: usize, _device: &B::Device) -> Option<f32> {
+        fn train_step_gpu_native(&mut self, _: usize, _device: &Device) -> Option<f32> {
             None
         }
 
-        fn train_step_gpu(&mut self, _batch: &crate::buffer::TensorTransitionBatch<B>) -> f32 {
+        fn train_step_gpu(&mut self, _batch: &crate::buffer::TensorTransitionBatch) -> f32 {
             0.0
         }
 
@@ -525,7 +518,7 @@ mod tests {
             // No-op for mock
         }
 
-        fn device(&self) -> &B::Device {
+        fn device(&self) -> &Device {
             &self.device
         }
 
@@ -550,14 +543,14 @@ mod tests {
 
     #[test]
     fn test_gpu_trainable_ext_warmup() {
-        let mut agent = MockAgent::<TestBackend>::new();
+        let mut agent = MockAgent::new();
         // Test effective_batch_size during warmup
         assert_eq!(agent.effective_batch_size(), 256); // Warmup batch size
     }
 
     #[test]
     fn test_gpu_trainable_ext_post_warmup() {
-        let mut agent = MockAgent::<TestBackend>::new();
+        let mut agent = MockAgent::new();
         agent.set_warmup_complete(true);
         // Test effective_batch_size after warmup
         assert_eq!(agent.effective_batch_size(), 512); // Full batch size
@@ -565,7 +558,7 @@ mod tests {
 
     #[test]
     fn test_mock_agent_properties() {
-        let agent = MockAgent::<TestBackend>::new();
+        let agent = MockAgent::new();
         assert_eq!(agent.warmup_batch_size(), 256);
         assert_eq!(agent.batch_size(), 512);
         assert_eq!(agent.target_update_freq(), 1000);
@@ -575,7 +568,7 @@ mod tests {
 
     #[test]
     fn test_effective_batch_size_with_config_warmup() {
-        let mut agent = MockAgent::<TestBackend>::new();
+        let mut agent = MockAgent::new();
         // During warmup: should use warmup_batch_size from config
         let batch_size = agent.effective_batch_size_with_config(512, 128);
         assert_eq!(batch_size, 128);
@@ -583,7 +576,7 @@ mod tests {
 
     #[test]
     fn test_effective_batch_size_with_config_post_warmup() {
-        let mut agent = MockAgent::<TestBackend>::new();
+        let mut agent = MockAgent::new();
         agent.set_warmup_complete(true);
         // After warmup: should use full_batch_size from config
         let batch_size = agent.effective_batch_size_with_config(512, 128);

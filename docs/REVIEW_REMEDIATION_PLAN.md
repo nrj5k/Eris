@@ -204,3 +204,37 @@ fact-check greps quoted in the closing commit.
   4-of-5 seeds at ~0.232 plus one divergent seed (0.1364), reported as
   collected; noise placement-invariance persists for the coordinator
   policies; the noise figure is now complete for all seven policies.
+
+
+## 7. Post-plan work: Burn 0.22 migration (2026-11-08)
+
+After Phase C, the tree was migrated from burn 0.21 to **0.22.1** (branch
+`burn-0.22`). Scope and invariants:
+
+- **Runtime devices.** All backend generics removed (`Tensor<B, D>` ->
+  `Tensor<D>`, `Model<B>` -> `Model`); `Device` is burn's runtime type.
+  eris's CLI Device enum + `dispatch_training!` collapsed into
+  `device_from_backend()` + a seed/autodiff macro wrapper; the cpu cargo
+  feature maps to burn's `flex` backend (NdArray is deprecated upstream;
+  `Device::flex()` is its recommended pure-Rust CPU replacement).
+- **Autodiff is runtime state.** Target-network patterns migrated to the
+  same-type `valid()`/`train()` transitions; the WP-2.1 warm forwards
+  remain (materialization must happen in the TRAINING context — a
+  `valid()`-context first materialization leaves the online network
+  without a graph and `Tensor::backward` panics).
+- **Checkpoints -> burnpack.** All save/load paths write `.bpk`
+  (`save_file`/`try_load_file`); the legacy `.mpk` format is neither read
+  nor written. burn 0.22 fixed the 0.21 lazy-clone bug upstream (cloning
+  now shares lazy-init state), so WP-2.1's workarounds remain only as
+  explicitness.
+- **Metrics** rewritten for the 0.22 `Metric` trait (`compute`,
+  `Result` returns, `Option<NumericEntry>`, single global `Progress`).
+- **Dead code removed by the migration:** the SequentialCompose/
+  ParallelCompose stack + eris adapters (superseded by MetisV2Model, zero
+  construction sites — same R6 evidence standard).
+- **Gates re-run:** 24/24 test binaries + 57 doctests green; fmt clean;
+  3 warnings (intentional legacy-config deprecations); CPU smokes
+  (train, frozen round-trip, resume) verified on the migrated tree.
+- **CUDA:** burn 0.22's cuda feature is cubecl-based (no cudarc — the
+  0.21 toolkit-version pinning is obsolete); verification noted in the
+  commit message.

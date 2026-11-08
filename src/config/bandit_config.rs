@@ -5,6 +5,7 @@
 
 use crate::error::Result;
 use crate::model::Activation;
+use burn::tensor::Device;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -94,10 +95,7 @@ impl BanditConfig {
     /// # Returns
     /// Initialized ContextualBandit with random weights
     #[allow(deprecated)]
-    pub fn init<B: burn::prelude::Backend>(
-        &self,
-        device: &B::Device,
-    ) -> crate::models::ContextualBandit<B> {
+    pub fn init(&self, device: &Device) -> crate::models::ContextualBandit {
         log::info!(
             "Initializing Bandit with new config: input={}, hidden={:?}, feature={}",
             self.input_dim,

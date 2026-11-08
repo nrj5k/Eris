@@ -1,30 +1,30 @@
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use burn::tensor::{Int, Tensor};
 
 /// Async loss accumulator for GPU-native training
 ///
 /// Accumulates loss on GPU to avoid frequent GPU→CPU synchronization.
 /// Only syncs to CPU every `sync_freq` steps for better performance.
-pub struct LossAccumulator<B: AutodiffBackend> {
+pub struct LossAccumulator {
     /// Accumulated loss tensor on GPU
-    accumulated_loss: Tensor<B, 1>,
+    accumulated_loss: Tensor<1>,
     /// Count of accumulated steps
     accumulated_count: usize,
     /// Frequency of sync to CPU
     sync_freq: usize,
     /// Device for tensor operations
-    device: B::Device,
+    device: Device,
 }
 
-impl<B: AutodiffBackend> LossAccumulator<B> {
+impl LossAccumulator {
     /// Create new loss accumulator
     ///
     /// # Arguments
     /// * `sync_freq` - How often to sync loss to CPU (e.g., 100 = every 100 steps)
     /// * `device` - Backend device for tensor operations
-    pub fn new(sync_freq: usize, device: &B::Device) -> Self {
+    pub fn new(sync_freq: usize, device: &Device) -> Self {
         Self {
-            accumulated_loss: Tensor::<B, 1>::zeros([1], device),
+            accumulated_loss: Tensor::<1>::zeros([1], device),
             accumulated_count: 0,
             sync_freq,
             device: device.clone(),
@@ -35,7 +35,7 @@ impl<B: AutodiffBackend> LossAccumulator<B> {
     ///
     /// # Arguments
     /// * `loss` - Loss tensor to accumulate
-    pub fn accumulate(&mut self, loss: Tensor<B, 1>) {
+    pub fn accumulate(&mut self, loss: Tensor<1>) {
         self.accumulated_loss = self.accumulated_loss.clone() + loss;
         self.accumulated_count += 1;
     }
@@ -54,7 +54,7 @@ impl<B: AutodiffBackend> LossAccumulator<B> {
             let loss_value = loss_to_scalar(avg_loss);
 
             // Reset accumulator
-            self.accumulated_loss = Tensor::<B, 1>::zeros([1], &self.device);
+            self.accumulated_loss = Tensor::<1>::zeros([1], &self.device);
             self.accumulated_count = 0;
 
             Some(loss_value)
@@ -76,7 +76,7 @@ impl<B: AutodiffBackend> LossAccumulator<B> {
             let loss_value = loss_to_scalar(avg_loss);
 
             // Reset accumulator
-            self.accumulated_loss = Tensor::<B, 1>::zeros([1], &self.device);
+            self.accumulated_loss = Tensor::<1>::zeros([1], &self.device);
             self.accumulated_count = 0;
 
             Some(loss_value)
@@ -97,32 +97,26 @@ impl<B: AutodiffBackend> LossAccumulator<B> {
 }
 
 /// Compute TD target: r + γ * max_next_q * (1 - done)
-pub fn compute_td_target<B: AutodiffBackend>(
-    rewards: &Tensor<B, 1>,
-    max_next_q: &Tensor<B, 1>,
-    dones: &Tensor<B, 1>,
+pub fn compute_td_target(
+    rewards: &Tensor<1>,
+    max_next_q: &Tensor<1>,
+    dones: &Tensor<1>,
     gamma: f32,
-) -> Tensor<B, 1> {
-    let ones = Tensor::<B, 1>::ones_like(rewards);
+) -> Tensor<1> {
+    let ones = Tensor::<1>::ones_like(rewards);
     let not_done = ones - dones.clone();
-    let gamma_t = Tensor::<B, 1>::full_like(rewards, gamma);
+    let gamma_t = Tensor::<1>::full_like(rewards, gamma);
     rewards.clone() + gamma_t * max_next_q.clone() * not_done
 }
 
 /// Compute Double DQN loss with MSE
-pub fn compute_double_dqn_loss<B: AutodiffBackend>(
-    current_q: &Tensor<B, 1>,
-    target_q: &Tensor<B, 1>,
-) -> Tensor<B, 1> {
+pub fn compute_double_dqn_loss(current_q: &Tensor<1>, target_q: &Tensor<1>) -> Tensor<1> {
     let diff = current_q.clone() - target_q.clone();
     diff.powf_scalar(2.0).mean()
 }
 
 /// Gather Q-values for taken actions using gather
-pub fn gather_q_values<B: AutodiffBackend>(
-    q_values: &Tensor<B, 2>,
-    actions: &Tensor<B, 1, Int>,
-) -> Tensor<B, 1> {
+pub fn gather_q_values(q_values: &Tensor<2>, actions: &Tensor<1, Int>) -> Tensor<1> {
     let batch_size = q_values.dims()[0];
     let actions_2d = actions.clone().reshape([batch_size, 1]);
     q_values.clone().gather(1, actions_2d).squeeze()
@@ -135,14 +129,14 @@ pub fn gather_q_values<B: AutodiffBackend>(
 /// This is the standard layout for DQN training.
 ///
 /// Loss = mean((r + γ * max_a' Q_target(s', a') * (1 - done) - Q(s, a))^2)
-pub fn compute_td_loss<B: AutodiffBackend>(
-    q_values: Tensor<B, 2>,
-    target_q_values: Tensor<B, 2>,
-    actions: &Tensor<B, 2, Int>,
-    rewards: &Tensor<B, 2>,
-    dones: &Tensor<B, 2>,
+pub fn compute_td_loss(
+    q_values: Tensor<2>,
+    target_q_values: Tensor<2>,
+    actions: &Tensor<2, Int>,
+    rewards: &Tensor<2>,
+    dones: &Tensor<2>,
     gamma: f32,
-) -> Tensor<B, 1> {
+) -> Tensor<1> {
     let device = q_values.device();
     let batch_size = rewards.shape()[0];
 
@@ -170,7 +164,7 @@ pub fn compute_td_loss<B: AutodiffBackend>(
 ///
 /// # Returns
 /// Scalar f32 value, or 0.0 if tensor is empty
-pub fn loss_to_scalar<B: AutodiffBackend>(tensor: Tensor<B, 1>) -> f32 {
+pub fn loss_to_scalar(tensor: Tensor<1>) -> f32 {
     tensor
         .into_data()
         .convert::<f32>()
@@ -184,17 +178,14 @@ pub fn loss_to_scalar<B: AutodiffBackend>(tensor: Tensor<B, 1>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::{Autodiff, NdArray};
     use burn::tensor::TensorData;
-
-    type TestBackend = Autodiff<NdArray>;
 
     #[test]
     fn test_compute_td_target() {
-        let device = Default::default();
-        let rewards = Tensor::<TestBackend, 1>::from_floats([1.0], &device);
-        let max_next_q = Tensor::<TestBackend, 1>::from_floats([0.5], &device);
-        let dones = Tensor::<TestBackend, 1>::from_floats([0.0], &device);
+        let device = Device::flex().autodiff();
+        let rewards = Tensor::<1>::from_floats([1.0], &device);
+        let max_next_q = Tensor::<1>::from_floats([0.5], &device);
+        let dones = Tensor::<1>::from_floats([0.0], &device);
         let target = compute_td_target(&rewards, &max_next_q, &dones, 0.99);
         let target_val: f32 = target.into_data().convert::<f32>().as_slice().unwrap()[0];
         assert!(
@@ -206,9 +197,9 @@ mod tests {
 
     #[test]
     fn test_compute_double_dqn_loss() {
-        let device = Default::default();
-        let current_q = Tensor::<TestBackend, 1>::from_floats([1.0], &device);
-        let target_q = Tensor::<TestBackend, 1>::from_floats([0.5], &device);
+        let device = Device::flex().autodiff();
+        let current_q = Tensor::<1>::from_floats([1.0], &device);
+        let target_q = Tensor::<1>::from_floats([0.5], &device);
         let loss = compute_double_dqn_loss(&current_q, &target_q);
         let loss_val: f32 = loss.into_data().convert::<f32>().as_slice().unwrap()[0];
         assert!(
@@ -220,11 +211,10 @@ mod tests {
 
     #[test]
     fn test_gather_q_values() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         // Use batch size 2 to avoid squeeze edge case
-        let q_values =
-            Tensor::<TestBackend, 2>::from_floats([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
-        let actions = Tensor::<TestBackend, 1, Int>::from_data(
+        let q_values = Tensor::<2>::from_floats([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
+        let actions = Tensor::<1, Int>::from_data(
             TensorData::new(vec![1i32, 2i32], [2]).convert::<i32>(),
             &device,
         );
@@ -249,18 +239,18 @@ mod tests {
 
     #[test]
     fn test_loss_accumulator_creation() {
-        let device = Default::default();
-        let accumulator = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let accumulator = LossAccumulator::new(100, &device);
         assert_eq!(accumulator.count(), 0);
         assert!(accumulator.is_empty());
     }
 
     #[test]
     fn test_loss_accumulator_accumulate() {
-        let device = Default::default();
-        let mut accumulator = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let mut accumulator = LossAccumulator::new(100, &device);
 
-        let loss = Tensor::<TestBackend, 1>::from_floats([0.5], &device);
+        let loss = Tensor::<1>::from_floats([0.5], &device);
         accumulator.accumulate(loss);
 
         assert_eq!(accumulator.count(), 1);
@@ -269,12 +259,12 @@ mod tests {
 
     #[test]
     fn test_loss_accumulator_try_sync() {
-        let device = Default::default();
-        let mut accumulator = LossAccumulator::<TestBackend>::new(3, &device);
+        let device = Device::flex().autodiff();
+        let mut accumulator = LossAccumulator::new(3, &device);
 
         // Accumulate 3 losses (should sync on 3rd)
         for i in 1..=3 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([0.3], &device);
+            let loss = Tensor::<1>::from_floats([0.3], &device);
             accumulator.accumulate(loss);
 
             if i < 3 {
@@ -292,12 +282,12 @@ mod tests {
 
     #[test]
     fn test_loss_accumulator_force_sync() {
-        let device = Default::default();
-        let mut accumulator = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let mut accumulator = LossAccumulator::new(100, &device);
 
         // Accumulate 5 losses (not enough for sync)
         for _ in 0..5 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([0.4], &device);
+            let loss = Tensor::<1>::from_floats([0.4], &device);
             accumulator.accumulate(loss);
         }
 
@@ -310,8 +300,8 @@ mod tests {
 
     #[test]
     fn test_loss_accumulator_force_sync_empty() {
-        let device = Default::default();
-        let mut accumulator = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let mut accumulator = LossAccumulator::new(100, &device);
 
         // Force sync on empty accumulator
         let result = accumulator.force_sync();
@@ -320,8 +310,8 @@ mod tests {
 
     #[test]
     fn test_loss_accumulator_new() {
-        let device = Default::default();
-        let acc = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let acc = LossAccumulator::new(100, &device);
 
         assert_eq!(acc.count(), 0);
         assert!(acc.is_empty());
@@ -329,12 +319,12 @@ mod tests {
 
     #[test]
     fn test_accumulate_returns_none_until_sync_freq() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(100, &device);
 
         // Accumulate 99 times - should return None each time
         for _ in 0..99 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+            let loss = Tensor::<1>::from_floats([1.0f32], &device);
             acc.accumulate(loss);
             let result = acc.try_sync();
             assert!(result.is_none(), "Should return None before sync_freq");
@@ -345,17 +335,17 @@ mod tests {
 
     #[test]
     fn test_accumulate_returns_some_on_sync_freq() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(100, &device);
 
         // Accumulate 99 times
         for _ in 0..99 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+            let loss = Tensor::<1>::from_floats([1.0f32], &device);
             acc.accumulate(loss);
         }
 
         // 100th accumulation
-        let loss = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+        let loss = Tensor::<1>::from_floats([1.0f32], &device);
         acc.accumulate(loss);
 
         // try_sync should return Some on sync_freq
@@ -368,12 +358,12 @@ mod tests {
 
     #[test]
     fn test_force_sync_flushes_remaining() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(100, &device);
 
         // Accumulate only 50 times
         for _ in 0..50 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([2.0f32], &device);
+            let loss = Tensor::<1>::from_floats([2.0f32], &device);
             acc.accumulate(loss);
         }
 
@@ -389,12 +379,12 @@ mod tests {
 
     #[test]
     fn test_reset_clears_accumulator() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(100, &device);
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(100, &device);
 
         // Accumulate some losses
         for _ in 0..10 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+            let loss = Tensor::<1>::from_floats([1.0f32], &device);
             acc.accumulate(loss);
         }
 
@@ -409,17 +399,17 @@ mod tests {
 
     #[test]
     fn test_average_calculation_correct() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(3, &device); // Sync every 3
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(3, &device); // Sync every 3
 
         // Accumulate losses: 1.0, 2.0, 3.0
-        let loss1 = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+        let loss1 = Tensor::<1>::from_floats([1.0f32], &device);
         acc.accumulate(loss1);
 
-        let loss2 = Tensor::<TestBackend, 1>::from_floats([2.0f32], &device);
+        let loss2 = Tensor::<1>::from_floats([2.0f32], &device);
         acc.accumulate(loss2);
 
-        let loss3 = Tensor::<TestBackend, 1>::from_floats([3.0f32], &device);
+        let loss3 = Tensor::<1>::from_floats([3.0f32], &device);
         acc.accumulate(loss3);
 
         let result = acc.try_sync().unwrap();
@@ -430,12 +420,12 @@ mod tests {
 
     #[test]
     fn test_sync_freq_1_syncs_every_step() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(1, &device); // Sync every step
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(1, &device); // Sync every step
 
         // Every accumulation should return Some
         for _ in 0..5 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+            let loss = Tensor::<1>::from_floats([1.0f32], &device);
             acc.accumulate(loss);
             let result = acc.try_sync();
             assert!(result.is_some(), "Should sync every step with freq=1");
@@ -444,12 +434,12 @@ mod tests {
 
     #[test]
     fn test_multiple_sync_cycles() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(5, &device);
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(5, &device);
 
         // First cycle: 5 losses of 1.0
         for _ in 0..5 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+            let loss = Tensor::<1>::from_floats([1.0f32], &device);
             acc.accumulate(loss);
         }
         let result1 = acc.try_sync().unwrap();
@@ -457,7 +447,7 @@ mod tests {
 
         // Second cycle: 5 losses of 3.0
         for _ in 0..5 {
-            let loss = Tensor::<TestBackend, 1>::from_floats([3.0f32], &device);
+            let loss = Tensor::<1>::from_floats([3.0f32], &device);
             acc.accumulate(loss);
         }
         let result2 = acc.try_sync().unwrap();
@@ -466,14 +456,14 @@ mod tests {
 
     #[test]
     fn test_is_empty_after_operations() {
-        let device = Default::default();
-        let mut acc = LossAccumulator::<TestBackend>::new(10, &device);
+        let device = Device::flex().autodiff();
+        let mut acc = LossAccumulator::new(10, &device);
 
         // Initially empty
         assert!(acc.is_empty());
 
         // After accumulate, not empty
-        let loss = Tensor::<TestBackend, 1>::from_floats([1.0f32], &device);
+        let loss = Tensor::<1>::from_floats([1.0f32], &device);
         acc.accumulate(loss);
         assert!(!acc.is_empty());
 
@@ -484,12 +474,12 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_rank2() {
-        let device = Default::default();
-        let q_values = Tensor::<TestBackend, 2>::zeros([4, 10], &device);
-        let target_q = Tensor::<TestBackend, 2>::zeros([4, 10], &device);
-        let actions = Tensor::<TestBackend, 2, Int>::zeros([4, 1], &device);
-        let rewards = Tensor::<TestBackend, 2>::zeros([4, 1], &device);
-        let dones: Tensor<TestBackend, 2> = Tensor::ones([4, 1], &device);
+        let device = Device::flex().autodiff();
+        let q_values = Tensor::<2>::zeros([4, 10], &device);
+        let target_q = Tensor::<2>::zeros([4, 10], &device);
+        let actions = Tensor::<2, Int>::zeros([4, 1], &device);
+        let rewards = Tensor::<2>::zeros([4, 1], &device);
+        let dones: Tensor<2> = Tensor::ones([4, 1], &device);
 
         let loss = compute_td_loss(q_values, target_q, &actions, &rewards, &dones, 0.99);
         let loss_val: f32 = loss.into_data().convert::<f32>().as_slice().unwrap()[0];

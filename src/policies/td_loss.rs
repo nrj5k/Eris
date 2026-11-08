@@ -42,8 +42,7 @@
 //!
 //! ```rust,ignore
 //! use eris::policies::td_loss::{compute_td_loss, compute_double_dqn_loss};
-//! use burn::tensor::backend::AutodiffBackend;
-//! use burn::tensor::{Tensor, Int};
+//! //! use burn::tensor::{Tensor, Int};
 //!
 //! // Standard DQN loss
 //! let loss = compute_td_loss(
@@ -67,7 +66,6 @@
 //! );
 //! ```
 
-use burn::tensor::backend::AutodiffBackend;
 use burn::tensor::{Int, Tensor};
 
 /// Compute standard DQN temporal difference loss.
@@ -111,19 +109,18 @@ use burn::tensor::{Int, Tensor};
 /// # Example
 ///
 /// ```rust,ignore
-/// use burn::backend::{Autodiff, NdArray};
-/// use burn::tensor::{Tensor, Int, TensorData};
+/// /// use burn::tensor::{Tensor, Int, TensorData};
 /// use burn::prelude::Backend;
 ///
-/// type TestBackend = Autodiff<NdArray>;
-/// let device = Default::default();
+///
+/// let device = Device::flex().autodiff();
 ///
 /// // Batch of 4 samples, 10 actions
-/// let q_values: Tensor<TestBackend, 2> = Tensor::zeros([4, 10], &device);
-/// let target_q_values: Tensor<TestBackend, 2> = Tensor::zeros([4, 10], &device);
-/// let actions: Tensor<TestBackend, 2, Int> = Tensor::zeros([4, 1], &device);
-/// let rewards: Tensor<TestBackend, 2> = Tensor::zeros([4, 1], &device);
-/// let dones: Tensor<TestBackend, 2> = Tensor::zeros([4, 1], &device);
+/// let q_values: Tensor<2> = Tensor::zeros([4, 10], &device);
+/// let target_q_values: Tensor<2> = Tensor::zeros([4, 10], &device);
+/// let actions: Tensor<2, Int> = Tensor::zeros([4, 1], &device);
+/// let rewards: Tensor<2> = Tensor::zeros([4, 1], &device);
+/// let dones: Tensor<2> = Tensor::zeros([4, 1], &device);
 ///
 /// let loss = compute_td_loss(q_values, target_q_values, &actions, &rewards, &dones, 0.99);
 /// ```
@@ -137,14 +134,14 @@ use burn::tensor::{Int, Tensor};
 ///
 /// - [Mnih et al., 2015] "Human-level control through deep reinforcement learning"
 /// - Standard DQN algorithm with target network stabilization
-pub fn compute_td_loss<B: AutodiffBackend>(
-    q_values: Tensor<B, 2>,
-    target_q_values: Tensor<B, 2>,
-    actions: &Tensor<B, 2, Int>,
-    rewards: &Tensor<B, 2>,
-    dones: &Tensor<B, 2>,
+pub fn compute_td_loss(
+    q_values: Tensor<2>,
+    target_q_values: Tensor<2>,
+    actions: &Tensor<2, Int>,
+    rewards: &Tensor<2>,
+    dones: &Tensor<2>,
     gamma: f32,
-) -> Tensor<B, 1> {
+) -> Tensor<1> {
     burnme_rly::compute_td_loss(q_values, target_q_values, actions, rewards, dones, gamma)
 }
 
@@ -195,20 +192,19 @@ pub fn compute_td_loss<B: AutodiffBackend>(
 /// # Example
 ///
 /// ```rust,ignore
-/// use burn::backend::{Autodiff, NdArray};
-/// use burn::tensor::{Tensor, Int, TensorData};
+/// /// use burn::tensor::{Tensor, Int, TensorData};
 /// use burn::prelude::Backend;
 ///
-/// type TestBackend = Autodiff<NdArray>;
-/// let device = Default::default();
+///
+/// let device = Device::flex().autodiff();
 ///
 /// // Batch of 4 samples, 10 actions
-/// let q_values: Tensor<TestBackend, 2> = Tensor::zeros([4, 10], &device);
-/// let next_q_policy: Tensor<TestBackend, 2> = Tensor::zeros([4, 10], &device);
-/// let next_q_target: Tensor<TestBackend, 2> = Tensor::zeros([4, 10], &device);
-/// let actions: Tensor<TestBackend, 2, Int> = Tensor::zeros([4, 1], &device);
-/// let rewards: Tensor<TestBackend, 2> = Tensor::zeros([4, 1], &device);
-/// let dones: Tensor<TestBackend, 2> = Tensor::zeros([4, 1], &device);
+/// let q_values: Tensor<2> = Tensor::zeros([4, 10], &device);
+/// let next_q_policy: Tensor<2> = Tensor::zeros([4, 10], &device);
+/// let next_q_target: Tensor<2> = Tensor::zeros([4, 10], &device);
+/// let actions: Tensor<2, Int> = Tensor::zeros([4, 1], &device);
+/// let rewards: Tensor<2> = Tensor::zeros([4, 1], &device);
+/// let dones: Tensor<2> = Tensor::zeros([4, 1], &device);
 ///
 /// let loss = compute_double_dqn_loss(
 ///     q_values,
@@ -239,15 +235,15 @@ pub fn compute_td_loss<B: AutodiffBackend>(
 ///
 /// - [Hasselt et al., 2016] "Deep reinforcement learning with double Q-learning"
 /// - [van Hasselt et al., 2016] Shows Double DQN reduces overestimation
-pub fn compute_double_dqn_loss<B: AutodiffBackend>(
-    q_values: Tensor<B, 2>,
-    next_q_policy: Tensor<B, 2>,
-    next_q_target: Tensor<B, 2>,
-    actions: &Tensor<B, 2, Int>,
-    rewards: &Tensor<B, 2>,
-    dones: &Tensor<B, 2>,
+pub fn compute_double_dqn_loss(
+    q_values: Tensor<2>,
+    next_q_policy: Tensor<2>,
+    next_q_target: Tensor<2>,
+    actions: &Tensor<2, Int>,
+    rewards: &Tensor<2>,
+    dones: &Tensor<2>,
     gamma: f32,
-) -> Tensor<B, 1> {
+) -> Tensor<1> {
     let device = q_values.device();
     let batch_size = rewards.shape()[0];
 
@@ -274,23 +270,21 @@ pub fn compute_double_dqn_loss<B: AutodiffBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::{Autodiff, NdArray};
+    use burn::tensor::Device;
 
     use burn::tensor::TensorData;
 
-    type TestBackend = Autodiff<NdArray>;
-
     /// Helper to create test tensors with known values
     fn create_test_tensors(
-        device: &<NdArray as burn::tensor::backend::BackendTypes>::Device,
+        device: &burn::tensor::Device,
         batch_size: usize,
         action_dim: usize,
     ) -> (
-        Tensor<TestBackend, 2>,      // q_values
-        Tensor<TestBackend, 2>,      // target/next_q
-        Tensor<TestBackend, 2, Int>, // actions
-        Tensor<TestBackend, 2>,      // rewards
-        Tensor<TestBackend, 2>,      // dones
+        Tensor<2>,      // q_values
+        Tensor<2>,      // target/next_q
+        Tensor<2, Int>, // actions
+        Tensor<2>,      // rewards
+        Tensor<2>,      // dones
     ) {
         // Create simple test data
         let q_data: Vec<f32> = (0..batch_size * action_dim)
@@ -308,10 +302,8 @@ mod tests {
 
         // Actions: uniformly distributed
         let action_indices: Vec<i32> = (0..batch_size).map(|i| (i % action_dim) as i32).collect();
-        let actions = Tensor::<TestBackend, 2, Int>::from_data(
-            TensorData::new(action_indices, [batch_size, 1]),
-            device,
-        );
+        let actions =
+            Tensor::<2, Int>::from_data(TensorData::new(action_indices, [batch_size, 1]), device);
 
         // Rewards: simple values
         let reward_data: Vec<f32> = (0..batch_size).map(|i| i as f32 * 0.1).collect();
@@ -325,26 +317,34 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_returns_scalar() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let (q_values, target_q, actions, rewards, dones) = create_test_tensors(&device, 4, 10);
 
         let loss = compute_td_loss(q_values, target_q, &actions, &rewards, &dones, 0.99);
 
         // Loss should be a scalar (shape [1] in Burn)
         // Check that we can extract a value
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
         assert!(loss_val.is_finite(), "Loss should be finite");
     }
 
     #[test]
     fn test_compute_td_loss_positive() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let (q_values, target_q, actions, rewards, dones) = create_test_tensors(&device, 4, 10);
 
         let loss = compute_td_loss(q_values, target_q, &actions, &rewards, &dones, 0.99);
 
         // Extract loss value
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
 
         // Squared error should be non-negative
         assert!(
@@ -356,13 +356,13 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_with_dones() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 4;
         let action_dim = 10;
 
         let q_values = Tensor::zeros([batch_size, action_dim], &device);
         let target_q = Tensor::zeros([batch_size, action_dim], &device);
-        let actions = Tensor::<TestBackend, 2, Int>::zeros([batch_size, 1], &device);
+        let actions = Tensor::<2, Int>::zeros([batch_size, 1], &device);
         let rewards = Tensor::zeros([batch_size, 1], &device);
 
         // All episodes done
@@ -372,7 +372,11 @@ mod tests {
 
         // When done=true, TD target should just be the reward (no future value)
         // With all zeros, this should give us zero loss
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
 
         // With Q=0, target=0, reward=0, done=1, loss should be 0
         assert!(
@@ -384,7 +388,7 @@ mod tests {
 
     #[test]
     fn test_compute_td_loss_gamma_effect() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 1;
         let action_dim = 2;
 
@@ -395,7 +399,7 @@ mod tests {
         // done = 0
         let q_values = Tensor::zeros([batch_size, action_dim], &device);
         let target_q = Tensor::ones([batch_size, action_dim], &device);
-        let actions = Tensor::<TestBackend, 2, Int>::zeros([batch_size, 1], &device);
+        let actions = Tensor::<2, Int>::zeros([batch_size, 1], &device);
         let rewards = Tensor::zeros([batch_size, 1], &device);
         let dones = Tensor::zeros([batch_size, 1], &device);
 
@@ -409,7 +413,11 @@ mod tests {
             &dones,
             0.99,
         );
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
         let expected = 0.9801_f32;
         assert!(
             (loss_val - expected).abs() < 0.01,
@@ -421,7 +429,11 @@ mod tests {
         // With gamma=0.5, target should be 0 + 0.5 * 1 = 0.5
         // Loss should be (0 - 0.5)^2 = 0.25
         let loss = compute_td_loss(q_values, target_q, &actions, &rewards, &dones, 0.5);
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
         let expected = 0.25_f32;
         assert!(
             (loss_val - expected).abs() < 0.01,
@@ -433,7 +445,7 @@ mod tests {
 
     #[test]
     fn test_compute_double_dqn_loss_returns_scalar() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 4;
         let action_dim = 10;
 
@@ -451,13 +463,17 @@ mod tests {
         );
 
         // Loss should be extractable
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
         assert!(loss_val.is_finite(), "Loss should be finite");
     }
 
     #[test]
     fn test_compute_double_dqn_loss_positive() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 4;
         let action_dim = 10;
 
@@ -474,7 +490,11 @@ mod tests {
             0.99,
         );
 
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
         assert!(
             loss_val >= 0.0,
             "Loss should be non-negative, got {}",
@@ -484,7 +504,7 @@ mod tests {
 
     #[test]
     fn test_compute_double_dqn_action_selection() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 2;
         let action_dim = 3;
 
@@ -513,7 +533,7 @@ mod tests {
             &device,
         );
 
-        let actions = Tensor::<TestBackend, 2, Int>::zeros([batch_size, 1], &device);
+        let actions = Tensor::<2, Int>::zeros([batch_size, 1], &device);
         let rewards = Tensor::zeros([batch_size, 1], &device);
         let dones = Tensor::zeros([batch_size, 1], &device);
 
@@ -532,7 +552,11 @@ mod tests {
             0.99,
         );
 
-        let loss_val = loss.into_data().convert::<f32>().to_vec::<f32>().unwrap()[0];
+        let loss_val = loss
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .unwrap()[0];
 
         // Verify the loss is reasonable
         assert!(
@@ -548,7 +572,7 @@ mod tests {
         // Standard DQN would use max(target) = 6
         // Double DQN uses target.gather(argmax(policy)) = 3
 
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 1;
         let action_dim = 3;
 
@@ -566,7 +590,7 @@ mod tests {
             &device,
         );
 
-        let actions = Tensor::<TestBackend, 2, Int>::zeros([batch_size, 1], &device);
+        let actions = Tensor::<2, Int>::zeros([batch_size, 1], &device);
         let rewards = Tensor::zeros([batch_size, 1], &device);
         let dones = Tensor::zeros([batch_size, 1], &device);
 
@@ -583,7 +607,7 @@ mod tests {
         let std_loss_val = std_loss
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap()[0];
 
         // Double DQN uses policy to select (action 1 -> value 3.0)
@@ -600,7 +624,7 @@ mod tests {
         let double_loss_val = double_loss
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap()[0];
 
         // Double DQN loss should be smaller (less overestimation)
@@ -616,7 +640,7 @@ mod tests {
 
     #[test]
     fn test_batch_computation() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 8;
         let action_dim = 5;
 
@@ -635,7 +659,7 @@ mod tests {
         let std_loss_val = std_loss
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap()[0];
         assert!(
             std_loss_val.is_finite(),
@@ -655,7 +679,7 @@ mod tests {
         let double_loss_val = double_loss
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap()[0];
         assert!(
             double_loss_val.is_finite(),
@@ -669,7 +693,7 @@ mod tests {
         // We can't test gradients directly in a unit test without autodiff context,
         // but we can verify the loss is computed correctly with different inputs
 
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let batch_size = 2;
         let action_dim = 3;
 
@@ -677,7 +701,7 @@ mod tests {
         let q_values_low = Tensor::zeros([batch_size, action_dim], &device);
         let q_values_high = Tensor::ones([batch_size, action_dim], &device) * 100.0;
         let target_q = Tensor::ones([batch_size, action_dim], &device) * 10.0;
-        let actions = Tensor::<TestBackend, 2, Int>::zeros([batch_size, 1], &device);
+        let actions = Tensor::<2, Int>::zeros([batch_size, 1], &device);
         let rewards = Tensor::zeros([batch_size, 1], &device);
         let dones = Tensor::zeros([batch_size, 1], &device);
 
@@ -692,14 +716,14 @@ mod tests {
         let loss_low_val = loss_low
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap()[0];
 
         let loss_high = compute_td_loss(q_values_high, target_q, &actions, &rewards, &dones, 0.99);
         let loss_high_val = loss_high
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap()[0];
 
         // Higher Q-values should give higher loss (due to larger TD error)

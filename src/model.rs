@@ -53,8 +53,6 @@
 //! - Output: Q-values for actions (10 = 5 tiers × 2 operations)
 //! - Dueling: Value(128→1) + Advantage(128→10)
 //! - Purpose: Estimate action values for storage optimization
-
-use burn::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Activation function variants for neural networks

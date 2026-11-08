@@ -28,9 +28,7 @@
 //! use eris::policies::{DQNPolicy, DQNExplorerConfig};
 //! use eris::config::DQNConfig;
 //! use eris::policies::exploration::ExplorationConfig;
-//! use burn::backend::{Autodiff, NdArray};
-//! use burn::tensor::backend::Backend;
-//!
+//! //! //!
 //! // Create DQN network configuration
 //! let dqn_config = DQNConfig::builder()
 //!     .input_dim(15)              // State dimension
@@ -55,7 +53,7 @@
 //!     .with_target_update_freq(1000);
 //!
 //! // Initialize policy
-//! let device = Default::default();
+//! let device = Device::flex().autodiff();
 //! let policy = DQNPolicy::<Autodiff<NdArray>>::new(config, device);
 //! ```
 //!
@@ -180,9 +178,8 @@ use crate::training::HybridRingBuffer;
 use crate::utils::backend_diagnostics::log_backend_info;
 use crate::utils::timing::{log_step_timing, OneTimeDiag};
 use burn::module::Module;
-use burn::optim::{adaptor::OptimizerAdaptor, Adam, AdamConfig, GradientsParams, Optimizer};
-use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
-use burn::tensor::backend::AutodiffBackend;
+use burn::optim::{AdamConfig, GradientsParams, ModuleOptimizer};
+use burn::tensor::Device;
 use burn::tensor::{Int, Tensor};
 use burnme_rly::buffer::TensorTransitionBatch;
 use std::error::Error;
@@ -275,8 +272,7 @@ impl DQNExplorerConfig {
 /// ```rust,ignore
 /// use eris::policies::{DQNPolicy, DQNExplorerConfig};
 /// use eris::config::{DQNConfig, ExplorationConfig};
-/// use burn::backend::{Autodiff, NdArray};
-///
+/// ///
 /// let dqn_config = DQNConfig::builder()
 ///     .input_dim(15)
 ///     .hidden_layers(vec![128, 128])
@@ -290,32 +286,32 @@ impl DQNExplorerConfig {
 /// };
 ///
 /// let config = DQNExplorerConfig::new(dqn_config, exploration);
-/// let device = Default::default();
+/// let device = Device::flex().autodiff();
 /// let policy = DQNPolicy::<Autodiff<NdArray>>::new(config, device);
 /// ```
-pub struct DQNPolicy<B: AutodiffBackend> {
+pub struct DQNPolicy {
     /// Q-network (online network)
-    q_network: QNetwork<B>,
+    q_network: QNetwork,
     /// Target network (frozen copy)
-    target_network: QNetwork<B>,
+    target_network: QNetwork,
     /// GPU-native replay buffer (for GPU training)
-    pub gpu_buffer: HybridRingBuffer<B>,
+    pub gpu_buffer: HybridRingBuffer,
     /// Exploration strategy
-    explorer: Box<dyn ExplorationStrategy<B>>,
+    explorer: Box<dyn ExplorationStrategy>,
     /// Configuration
     config: DQNExplorerConfig,
     /// Compute device
-    device: B::Device,
+    device: Device,
     /// Training step counter
     step_count: usize,
     /// Warmup configuration
     pub warmup_batch_size: usize,
     pub warmup_complete: bool,
     /// Optimizer for training (cached to prevent VRAM leak)
-    optimizer: OptimizerAdaptor<Adam, QNetwork<B>, B>,
+    optimizer: ModuleOptimizer,
 }
 
-impl<B: AutodiffBackend> DQNPolicy<B> {
+impl DQNPolicy {
     /// Create a new DQN Policy
     ///
     /// # Arguments
@@ -324,8 +320,8 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
     ///
     /// # Returns
     /// Initialized policy with random weights and empty replay buffer
-    pub fn new(config: DQNExplorerConfig, device: B::Device) -> Self {
-        log_backend_info::<B>("DQNPolicy::new", &device);
+    pub fn new(config: DQNExplorerConfig, device: Device) -> Self {
+        log_backend_info("DQNPolicy::new", &device);
 
         // Initialize Q-network. The target network starts as a CLONE of the
         // online network (standard DQN init; Lillicrap/Mnih both define
@@ -335,20 +331,21 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
         // (review WP-2.1/R3).
         let q_network = config.dqn_config.init(&device);
 
-        // Materialize params BEFORE cloning. Burn 0.21 initializes params
-        // lazily; cloning an un-materialized module propagates the lazy
-        // initializer and both copies materialize INDEPENDENTLY (drawing
-        // separate random values) — a plain clone right after init leaves
-        // target != online. A zeros-input forward forces materialization
-        // without consuming RNG.
-        let warm = Tensor::<B, 2>::zeros([1, config.dqn_config.input_dim], &device);
+        // Materialize params BEFORE cloning (training-state warm forward).
+        // Under burn 0.22 cloning shares lazy-initialization state (the
+        // 0.21 bug is fixed upstream), but the warm forward remains: it
+        // guarantees params materialize as gradient-tracking leaves in the
+        // TRAINING context on the autodiff device — materializing through a
+        // valid()/plain snapshot instead leaves the online network without a
+        // graph and Tensor::backward panics.
+        let warm = Tensor::<2>::zeros([1, config.dqn_config.input_dim], &device);
         let _ = q_network.forward(warm);
         let target_network = q_network.clone();
 
         // GPU DIAGNOSTIC: Benchmark network initialization with a forward pass
         {
             use burn::tensor::{Tensor, TensorData};
-            let test_input = Tensor::<B, 2>::from_data(
+            let test_input = Tensor::<2>::from_data(
                 TensorData::new(
                     vec![0.0f32; config.dqn_config.input_dim],
                     [1, config.dqn_config.input_dim],
@@ -411,7 +408,7 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
         let action_idx: i32 = selected_actions
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .expect("Failed to convert action")[0];
 
         Action::Discrete(action_idx as usize)
@@ -433,11 +430,11 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
     /// Loss value
     fn train_dqn_step(
         &mut self,
-        states: &Tensor<B, 2>,
-        actions: &Tensor<B, 2, Int>,
-        rewards: &Tensor<B, 2>,
-        next_states: &Tensor<B, 2>,
-        dones: &Tensor<B, 2>,
+        states: &Tensor<2>,
+        actions: &Tensor<2, Int>,
+        rewards: &Tensor<2>,
+        next_states: &Tensor<2>,
+        dones: &Tensor<2>,
     ) -> f32 {
         tracing::trace!("train_dqn_step ENTRY, states shape: {:?}", states.shape());
 
@@ -509,7 +506,7 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
     }
 
     /// Get reference to the Q-network model
-    pub fn model(&self) -> &QNetwork<B> {
+    pub fn model(&self) -> &QNetwork {
         &self.q_network
     }
 
@@ -536,17 +533,11 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
         let checkpoint_dir = std::path::Path::new(path);
         std::fs::create_dir_all(checkpoint_dir)?;
 
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+        let q_network_path = checkpoint_dir.join("q_network");
+        self.q_network.clone().save_file(&q_network_path)?;
 
-        let q_network_path = checkpoint_dir.join("q_network.mpk");
-        self.q_network
-            .clone()
-            .save_file(&q_network_path, &recorder)?;
-
-        let target_path = checkpoint_dir.join("target_network.mpk");
-        self.target_network
-            .clone()
-            .save_file(&target_path, &recorder)?;
+        let target_path = checkpoint_dir.join("target_network");
+        self.target_network.clone().save_file(&target_path)?;
 
         let metadata = self.checkpoint_metadata();
         let meta_path = checkpoint_dir.join("metadata.json");
@@ -558,19 +549,11 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
     /// Load checkpoint written by [`DQNPolicy::save_checkpoint`].
     pub fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         let checkpoint_dir = std::path::Path::new(path);
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
+        let q_network_path = checkpoint_dir.join("q_network");
+        self.q_network = self.q_network.clone().try_load_file(&q_network_path)?;
 
-        let q_network_path = checkpoint_dir.join("q_network.mpk");
-        self.q_network =
-            self.q_network
-                .clone()
-                .load_file(&q_network_path, &recorder, &self.device)?;
-
-        let target_path = checkpoint_dir.join("target_network.mpk");
-        self.target_network =
-            self.target_network
-                .clone()
-                .load_file(&target_path, &recorder, &self.device)?;
+        let target_path = checkpoint_dir.join("target_network");
+        self.target_network = self.target_network.clone().try_load_file(&target_path)?;
 
         let meta_path = checkpoint_dir.join("metadata.json");
         if meta_path.exists() {
@@ -588,7 +571,7 @@ impl<B: AutodiffBackend> DQNPolicy<B> {
     }
 }
 
-impl<B: AutodiffBackend> crate::training::checkpoint::Checkpointable<B> for DQNPolicy<B> {
+impl crate::training::checkpoint::Checkpointable for DQNPolicy {
     fn checkpoint_name(&self) -> &str {
         "dqn_policy"
     }
@@ -597,12 +580,12 @@ impl<B: AutodiffBackend> crate::training::checkpoint::Checkpointable<B> for DQNP
         self.checkpoint_metadata()
     }
 
-    fn model(&self) -> &impl burn::module::Module<B> {
+    fn model(&self) -> &impl burn::module::Module {
         &self.q_network
     }
 }
 
-impl<B: AutodiffBackend> CachePolicy for DQNPolicy<B> {
+impl CachePolicy for DQNPolicy {
     fn select_action(&self, state: &State) -> Action {
         self.select_action_impl(state)
     }
@@ -658,7 +641,7 @@ impl<B: AutodiffBackend> CachePolicy for DQNPolicy<B> {
     }
 }
 
-impl<B: AutodiffBackend> ReplayPolicy for DQNPolicy<B> {
+impl ReplayPolicy for DQNPolicy {
     fn train_step(&mut self, batch: &[Transition]) -> f32 {
         if batch.is_empty() {
             return 0.0;
@@ -705,12 +688,12 @@ impl<B: AutodiffBackend> ReplayPolicy for DQNPolicy<B> {
 // GpuTrainable Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> crate::training::GpuTrainable<B> for DQNPolicy<B> {
-    fn gpu_buffer_mut(&mut self) -> &mut HybridRingBuffer<B> {
+impl crate::training::GpuTrainable for DQNPolicy {
+    fn gpu_buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }
 
-    fn gpu_buffer(&self) -> &HybridRingBuffer<B> {
+    fn gpu_buffer(&self) -> &HybridRingBuffer {
         &self.gpu_buffer
     }
 
@@ -750,11 +733,11 @@ impl<B: AutodiffBackend> crate::training::GpuTrainable<B> for DQNPolicy<B> {
         self.decay_exploration();
     }
 
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
         static DIAG: OneTimeDiag = OneTimeDiag::new();
 
         if DIAG.should_print() {
-            log_backend_info::<B>("DQNPolicy::train_step_gpu", &self.device);
+            log_backend_info("DQNPolicy::train_step_gpu", &self.device);
         }
 
         tracing::trace!(
@@ -807,10 +790,10 @@ impl<B: AutodiffBackend> crate::training::GpuTrainable<B> for DQNPolicy<B> {
     fn train_step_gpu_native_with_prefetch(
         &mut self,
         steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
         warmup_batch_size: usize,
         full_batch_size: usize,
-        prebuilt_batch: Option<TensorTransitionBatch<B>>,
+        prebuilt_batch: Option<TensorTransitionBatch>,
     ) -> Option<f32> {
         // Check training frequency using lib's canonical should_train
         let should_train = crate::training::should_train(
@@ -865,19 +848,19 @@ impl<B: AutodiffBackend> crate::training::GpuTrainable<B> for DQNPolicy<B> {
 // burnme_rly::traits::GpuTrainable Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>> for DQNPolicy<B> {
-    fn buffer_mut(&mut self) -> &mut HybridRingBuffer<B> {
+impl burnme_rly::traits::GpuTrainable<HybridRingBuffer> for DQNPolicy {
+    fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }
 
-    fn buffer(&self) -> &HybridRingBuffer<B> {
+    fn buffer(&self) -> &HybridRingBuffer {
         &self.gpu_buffer
     }
 
     fn train_step_gpu_native(
         &mut self,
         _steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
     ) -> Option<f32> {
         use burnme_rly::traits::GpuTrainableExt;
 
@@ -892,7 +875,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         Some(loss)
     }
 
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
         // Reuse existing train_dqn_step logic but with burnme-rly batch type
         // The batch has: states, actions, rewards, next_states, dones
         let batch_size = batch.states.dims()[0];
@@ -909,7 +892,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         )
     }
 
-    fn device(&self) -> &B::Device {
+    fn device(&self) -> &Device {
         &self.device
     }
 
@@ -982,11 +965,11 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 // BatchedActionSelector Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for DQNPolicy<B> {
+impl burnme_rly::traits::BatchedActionSelector for DQNPolicy {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
-        device: &B::Device,
+        device: &Device,
         action_dim: usize,
         epsilon: f32,
     ) -> Vec<usize> {
@@ -1008,9 +991,6 @@ impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for DQNPol
 mod tests {
     use super::*;
     use crate::policies::tensor_utils::states_to_tensor;
-    use burn::backend::{Autodiff, NdArray};
-
-    type TestBackend = Autodiff<NdArray>;
 
     #[test]
     fn test_dqn_config_builder() {
@@ -1039,7 +1019,7 @@ mod tests {
 
     #[test]
     fn test_dqn_policy_creation() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(15)
@@ -1055,7 +1035,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let policy = DQNPolicy::<TestBackend>::new(config, device);
+        let policy = DQNPolicy::new(config, device.clone());
 
         assert_eq!(policy.action_dim(), 10);
         assert_eq!(policy.policy_type(), PolicyType::Dqn);
@@ -1063,37 +1043,37 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Test with Features state
         let state = State::Features(vec![1.0; 15]);
-        let tensor: Tensor<TestBackend, 2> = state_to_tensor(&state, 15, &device);
+        let tensor: Tensor<2> = state_to_tensor(&state, 15, &device);
         assert_eq!(tensor.dims(), [1, 15]);
 
         // Test with Empty state
         let empty_state = State::Empty;
-        let empty_tensor: Tensor<TestBackend, 2> = state_to_tensor(&empty_state, 15, &device);
+        let empty_tensor: Tensor<2> = state_to_tensor(&empty_state, 15, &device);
         assert_eq!(empty_tensor.dims(), [1, 15]);
     }
 
     #[test]
     fn test_states_to_tensor() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Test with batch of states
         let states = vec![vec![1.0; 10], vec![2.0; 10], vec![3.0; 10]];
-        let tensor: Tensor<TestBackend, 2> = states_to_tensor(&states, &device);
+        let tensor: Tensor<2> = states_to_tensor(&states, &device);
         assert_eq!(tensor.dims(), [3, 10]);
 
         // Test with empty batch
         let empty: Vec<Vec<f32>> = vec![];
-        let empty_tensor: Tensor<TestBackend, 2> = states_to_tensor(&empty, &device);
+        let empty_tensor: Tensor<2> = states_to_tensor(&empty, &device);
         assert_eq!(empty_tensor.dims(), [0, 0]);
     }
 
     #[test]
     fn test_select_action() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(15)
@@ -1109,7 +1089,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let policy = DQNPolicy::<TestBackend>::new(config, device);
+        let policy = DQNPolicy::new(config, device.clone());
 
         let state = State::Features(vec![1.0; 15]);
         let action = policy.select_action(&state);
@@ -1122,7 +1102,7 @@ mod tests {
 
     #[test]
     fn test_train_step() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1138,7 +1118,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+        let mut policy = DQNPolicy::new(config, device.clone());
 
         // Create a batch of transitions
         let batch: Vec<Transition> = (0..4)
@@ -1157,7 +1137,7 @@ mod tests {
 
     #[test]
     fn test_exploration_param() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1173,7 +1153,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+        let mut policy = DQNPolicy::new(config, device.clone());
 
         // Check initial exploration param
         let initial_param = policy.get_exploration_param();
@@ -1187,7 +1167,7 @@ mod tests {
 
     #[test]
     fn test_target_update() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1203,7 +1183,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration).with_target_update_freq(2);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+        let mut policy = DQNPolicy::new(config, device.clone());
 
         // Create initial batch
         let batch: Vec<Transition> = (0..4)
@@ -1229,7 +1209,7 @@ mod tests {
 
     #[test]
     fn test_thompson_sampling_exploration() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1244,7 +1224,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let policy = DQNPolicy::<TestBackend>::new(config, device);
+        let policy = DQNPolicy::new(config, device.clone());
 
         let state = State::Features(vec![1.0; 10]);
         let action = policy.select_action(&state);
@@ -1257,7 +1237,7 @@ mod tests {
 
     #[test]
     fn test_ucb_exploration() {
-        let device = <TestBackend as burn::tensor::backend::BackendTypes>::Device::default();
+        let device = burn::tensor::Device::flex().autodiff();
 
         let dqn_config = DQNConfig::builder()
             .input_dim(10)
@@ -1269,7 +1249,7 @@ mod tests {
         let exploration = super::super::exploration::ExplorationConfig::UCB { c: 2.0 };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+        let mut policy = DQNPolicy::new(config, device.clone());
 
         // Initialize UCB explorer with some history to avoid infinite scores
         // UCB gives infinite scores to unvisited actions, which can cause issues
@@ -1289,10 +1269,9 @@ mod tests {
 
     #[test]
     fn test_native_path_increments_step_count() {
-        use burn::backend::ndarray::NdArrayDevice;
         use burnme_rly::warmup::train_step_with_warmup;
 
-        let device: NdArrayDevice = Default::default();
+        let device = Device::flex().autodiff();
         let dqn_config = DQNConfig::builder()
             .input_dim(8)
             .hidden_layers(vec![16])
@@ -1312,7 +1291,7 @@ mod tests {
             .with_target_update_freq(4)
             .with_buffer_capacity(16);
 
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+        let mut policy = DQNPolicy::new(config, device.clone());
 
         // Fill the buffer with 4 diverse transitions so sampling works.
         for i in 0..4 {
@@ -1325,28 +1304,28 @@ mod tests {
         assert_eq!(policy.gpu_buffer.len(), 4);
 
         // Helper: snapshot target Q-values on a zero input.
-        let target_q_snapshot = |policy: &DQNPolicy<TestBackend>| {
-            let x = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+        let target_q_snapshot = |policy: &DQNPolicy| {
+            let x = Tensor::<2>::zeros([1, 8], &device);
             policy
                 .target_network
                 .forward(x)
                 .into_data()
                 .convert::<f32>()
-                .to_vec::<f32>()
+                .try_to_vec::<f32>()
                 .unwrap()
         };
 
         let initial_target_q = target_q_snapshot(&policy);
 
         // Helper: snapshot online Q-values on a zero input.
-        let online_q_snapshot = |policy: &DQNPolicy<TestBackend>| {
-            let x = Tensor::<TestBackend, 2>::zeros([1, 8], &device);
+        let online_q_snapshot = |policy: &DQNPolicy| {
+            let x = Tensor::<2>::zeros([1, 8], &device);
             policy
                 .q_network
                 .forward(x)
                 .into_data()
                 .convert::<f32>()
-                .to_vec::<f32>()
+                .try_to_vec::<f32>()
                 .unwrap()
         };
 
@@ -1436,9 +1415,7 @@ mod tests {
 
     #[test]
     fn test_dqn_save_load_checkpoint_roundtrip() {
-        use burn::backend::ndarray::NdArrayDevice;
-
-        let device: NdArrayDevice = Default::default();
+        let device = Device::flex().autodiff();
         let dqn_config = DQNConfig::builder()
             .input_dim(8)
             .hidden_layers(vec![16])
@@ -1453,7 +1430,7 @@ mod tests {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+        let mut policy = DQNPolicy::new(config, device.clone());
 
         // Push a sample and take a training step so step_count > 0
         let batch: Vec<Transition> = (0..4)
@@ -1480,8 +1457,8 @@ mod tests {
             .save_checkpoint(checkpoint_path.to_str().unwrap())
             .expect("DQNPolicy::save_checkpoint should succeed");
 
-        assert!(checkpoint_path.join("q_network.mpk").exists());
-        assert!(checkpoint_path.join("target_network.mpk").exists());
+        assert!(checkpoint_path.join("q_network.bpk").exists());
+        assert!(checkpoint_path.join("target_network.bpk").exists());
         assert!(checkpoint_path.join("metadata.json").exists());
 
         // Load into a fresh policy
@@ -1498,7 +1475,7 @@ mod tests {
         };
         let fresh_config =
             DQNExplorerConfig::new(fresh_dqn_config, fresh_exploration).with_batch_size(4);
-        let mut fresh_policy = DQNPolicy::<TestBackend>::new(fresh_config, device);
+        let mut fresh_policy = DQNPolicy::new(fresh_config, device.clone());
 
         fresh_policy
             .load_checkpoint(checkpoint_path.to_str().unwrap())

@@ -3,17 +3,15 @@
 //! This is the **metis-baseline** model — a hardcoded chain of
 //! ContextualBandit → QNetwork with end-to-end gradient flow.
 //!
-//! For the newer generic model using SequentialCompose (stop-gradient,
-//! independent training), see `MetisModel` below.
+//! (The SequentialCompose-based generic model was removed in the 0.22
+//! migration: superseded by MetisV2Model, zero construction sites.)
 
+use burn::tensor::Device;
 use burn::{config::Config, module::Module};
 
-use burn::tensor::{backend::Backend, Tensor};
+use burn::tensor::Tensor;
 
-use crate::models::{
-    compose_adapter::{BanditAdapter, DQNAdapter},
-    ContextualBandit, ContextualBanditConfig, QNetwork, QNetworkConfig,
-};
+use crate::models::{ContextualBandit, ContextualBanditConfig, QNetwork, QNetworkConfig};
 use crate::tier::TierSelector;
 use crate::training::checkpoint::{CheckpointMetadata, Checkpointable};
 
@@ -28,9 +26,9 @@ use crate::training::checkpoint::{CheckpointMetadata, Checkpointable};
 /// - Q-network learns to estimate action values
 /// - Importance scores guide tier selection
 #[derive(Module, Debug)]
-pub struct CombinedModel<B: Backend> {
-    pub bandit: ContextualBandit<B>,
-    pub qnetwork: QNetwork<B>,
+pub struct CombinedModel {
+    pub bandit: ContextualBandit,
+    pub qnetwork: QNetwork,
 }
 
 #[derive(Config, Debug)]
@@ -80,7 +78,7 @@ impl CombinedModelConfig {
         since = "0.2.0",
         note = "Use `eris::config::CombinedBanditDQNConfig` or `eris::model::ErisDefaults` instead"
     )]
-    pub fn init<B: Backend>(&self, device: &B::Device) -> CombinedModel<B> {
+    pub fn init(&self, device: &Device) -> CombinedModel {
         log::warn!(
             "CombinedModelConfig is deprecated. Use eris::config::CombinedBanditDQNConfig or eris::model::ErisDefaults"
         );
@@ -103,7 +101,7 @@ impl CombinedModelConfig {
     }
 }
 
-impl<B: Backend> CombinedModel<B> {
+impl CombinedModel {
     /// Forward pass combining bandit and Q-network
     ///
     /// # Arguments
@@ -114,7 +112,7 @@ impl<B: Backend> CombinedModel<B> {
     ///   - features: [batch_size, feature_dim]
     ///   - importance_score: [batch_size, 1]
     ///   - q_values: [batch_size, action_dim]
-    pub fn forward(&self, state: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>, Tensor<B, 2>) {
+    pub fn forward(&self, state: Tensor<2>) -> (Tensor<2>, Tensor<2>, Tensor<2>) {
         // Step 1: Bandit extracts features + importance score
         let (features, importance) = self.bandit.forward(state.clone());
 
@@ -136,7 +134,7 @@ impl<B: Backend> CombinedModel<B> {
     ///   where op_type: 0 = read, 1 = write
     pub fn select_action(
         &self,
-        state: Tensor<B, 2>,
+        state: Tensor<2>,
         tier_selector: &TierSelector,
         epsilon: f32,
     ) -> usize {
@@ -156,7 +154,7 @@ impl<B: Backend> CombinedModel<B> {
             let importance_vec: Vec<f32> = importance
                 .into_data()
                 .convert::<f32>()
-                .to_vec()
+                .try_to_vec::<f32>()
                 .expect("Failed to convert importance to vec");
             let importance_val = importance_vec[0];
 
@@ -177,7 +175,7 @@ impl<B: Backend> CombinedModel<B> {
             let op_idx_vec: Vec<i32> = argmax_idx
                 .into_data()
                 .convert::<i32>()
-                .to_vec()
+                .try_to_vec::<i32>()
                 .expect("Failed to convert argmax to vec");
             let op_idx = op_idx_vec[0];
 
@@ -187,7 +185,7 @@ impl<B: Backend> CombinedModel<B> {
     }
 }
 
-impl<B: Backend> Checkpointable<B> for CombinedModel<B> {
+impl Checkpointable for CombinedModel {
     fn checkpoint_name(&self) -> &str {
         "combined_model"
     }
@@ -225,7 +223,7 @@ impl<B: Backend> Checkpointable<B> for CombinedModel<B> {
         metadata
     }
 
-    fn model(&self) -> &impl Module<B> {
+    fn model(&self) -> &impl Module {
         self
     }
 }
@@ -257,43 +255,7 @@ pub fn encode_action(tier_idx: usize, op_type: usize) -> usize {
     tier_idx * 2 + op_type
 }
 
-/// New Metis model using generic SequentialCompose.
-///
-/// This chains BanditAdapter → DQNAdapter with stop-gradient between them.
-/// The bandit learns features independently, the DQN decides actions,
-/// and they cooperate through shared reward.
-///
-/// For the baseline comparison, use `CombinedModel` (now "metis-baseline").
-pub type MetisModel<B> = burnme_rly::models::SequentialCompose<B, BanditAdapter<B>, DQNAdapter<B>>;
-
-/// Helper methods specific to MetisModel.
-pub trait MetisModelExt<B: Backend> {
-    /// Get features + importance from the bandit (for bandit loss).
-    fn forward_bandit(&self, input: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>);
-
-    /// Get Q-values from the DQN (for DQN loss, without detach).
-    fn forward_dqn(&self, features: Tensor<B, 2>) -> Tensor<B, 2>;
-
-    /// Get the composed forward pass (with detach, for action selection).
-    fn forward_composed(&self, input: Tensor<B, 2>) -> Tensor<B, 2>;
-}
-
-impl<B: Backend> MetisModelExt<B> for MetisModel<B> {
-    fn forward_bandit(&self, input: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>) {
-        self.model_a.bandit.forward(input)
-    }
-
-    fn forward_dqn(&self, features: Tensor<B, 2>) -> Tensor<B, 2> {
-        self.forward_b(features)
-    }
-
-    fn forward_composed(&self, input: Tensor<B, 2>) -> Tensor<B, 2> {
-        self.forward(input)
-    }
-}
-
-// Note: MetisModel<B> is a type alias for SequentialCompose from burnme-rly.
-// It already implements Module<B> via the manual impl in burnme-rly.
+// It already implements Module via the manual impl in burnme-rly.
 // Checkpointing is done via the generic save_checkpoint function with the model name.
 
 #[cfg(test)]

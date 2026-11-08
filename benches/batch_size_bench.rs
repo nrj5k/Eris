@@ -11,12 +11,9 @@
 //! cargo bench --bench batch_size_bench
 //! ```
 
-use burn::backend::NdArray;
 use burnme_rly::buffer::{TensorTransitionBatch, Transition};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use std::hint::black_box;
-
-type TestBackend = NdArray;
 
 /// Create a dummy transition for benchmarking
 fn create_dummy_transition(idx: usize) -> Transition {
@@ -30,8 +27,8 @@ fn create_dummy_transition(idx: usize) -> Transition {
     }
 }
 
-fn get_test_device() -> <TestBackend as burn::tensor::backend::BackendTypes>::Device {
-    Default::default()
+fn get_test_device() -> burn::tensor::Device {
+    burn::tensor::Device::flex().autodiff()
 }
 
 fn bench_batch_sizes(c: &mut Criterion) {
@@ -46,7 +43,7 @@ fn bench_batch_sizes(c: &mut Criterion) {
 
         group.bench_with_input(BenchmarkId::new("batch", batch_size), batch_size, |b, _| {
             b.iter(|| {
-                let batch: TensorTransitionBatch<TestBackend> =
+                let batch: TensorTransitionBatch =
                     TensorTransitionBatch::from_transitions(&transitions, 32, &device);
                 black_box(batch);
             });
@@ -71,7 +68,7 @@ fn bench_memory_throughput(c: &mut Criterion) {
             batch_size,
             |b, _| {
                 b.iter(|| {
-                    let batch: TensorTransitionBatch<TestBackend> =
+                    let batch: TensorTransitionBatch =
                         TensorTransitionBatch::from_transitions(&transitions, 32, &device);
                     // Measure elements processed per second
                     black_box(batch.states.dims()[0]);
@@ -105,7 +102,7 @@ fn bench_batch_efficiency(c: &mut Criterion) {
             batch_size,
             |b, _| {
                 b.iter(|| {
-                    let batch: TensorTransitionBatch<TestBackend> =
+                    let batch: TensorTransitionBatch =
                         TensorTransitionBatch::from_transitions(&transitions, 32, &device);
                     black_box(batch);
                 });

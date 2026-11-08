@@ -1,8 +1,6 @@
 //! Checkpoint system for RL models with rich metadata.
 
 use burn::module::Module;
-use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
-use burn::tensor::backend::Backend;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -122,7 +120,7 @@ impl CheckpointMetadata {
 }
 
 /// Trait for models that can be checkpointed.
-pub trait Checkpointable<B: Backend> {
+pub trait Checkpointable {
     /// Return the checkpoint name for this model type.
     fn checkpoint_name(&self) -> &str;
 
@@ -130,7 +128,7 @@ pub trait Checkpointable<B: Backend> {
     fn checkpoint_metadata(&self) -> CheckpointMetadata;
 
     /// Return a reference to the underlying model for checkpointing.
-    fn model(&self) -> &impl Module<B>;
+    fn model(&self) -> &impl Module;
 }
 
 /// Extension trait for updating checkpoint metadata with training state.
@@ -179,7 +177,7 @@ fn validate_checkpoint_path(
 }
 
 /// Save model checkpoint with rich metadata.
-pub fn save_checkpoint<B, M>(
+pub fn save_checkpoint<M>(
     model: &M,
     directory: impl AsRef<Path>,
     name: &str,
@@ -187,22 +185,26 @@ pub fn save_checkpoint<B, M>(
     metadata: &CheckpointMetadata,
 ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>>
 where
-    B: Backend,
-    M: Module<B> + Clone,
+    M: Module + Clone,
 {
     let directory = directory.as_ref();
     validate_checkpoint_path(directory, name)?;
     std::fs::create_dir_all(directory)?;
 
-    let model_path = directory.join(format!("{}-{}.mpk", name, epoch));
+    // burn 0.22: burnpack record; the .bpk extension is appended by
+    // save_file and no recorder/precision settings exist anymore.
+    let model_path = directory.join(format!("{}-{}", name, epoch));
     let meta_path = directory.join(format!("{}-{}.json", name, epoch));
 
-    let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-    model.clone().save_file(&model_path, &recorder)?;
+    model.clone().save_file(&model_path)?;
     std::fs::write(&meta_path, serde_json::to_string_pretty(metadata)?)?;
 
-    if !model_path.exists() {
-        return Err(format!("Model file not created: {}", model_path.display()).into());
+    if !model_path.with_extension("bpk").exists() {
+        return Err(format!(
+            "Model file not created: {}",
+            model_path.with_extension("bpk").display()
+        )
+        .into());
     }
     if !meta_path.exists() {
         return Err(format!("Metadata file not created: {}", meta_path.display()).into());
@@ -212,29 +214,32 @@ where
 }
 
 /// Load model checkpoint with rich metadata.
-pub fn load_checkpoint<B, M>(
+pub fn load_checkpoint<M>(
     directory: impl AsRef<Path>,
     name: &str,
     epoch: usize,
-    device: &B::Device,
     config: impl FnOnce() -> M,
 ) -> Result<(M, CheckpointMetadata), Box<dyn std::error::Error>>
 where
-    B: Backend,
-    M: Module<B>,
+    M: Module,
 {
     let directory = directory.as_ref();
     validate_checkpoint_path(directory, name)?;
 
-    let model_path = directory.join(format!("{}-{}.mpk", name, epoch));
+    let model_path = directory.join(format!("{}-{}", name, epoch));
     let meta_path = directory.join(format!("{}-{}.json", name, epoch));
 
-    if !model_path.exists() {
-        return Err(format!("Checkpoint not found: {}", model_path.display()).into());
+    if !model_path.with_extension("bpk").exists() {
+        return Err(format!(
+            "Checkpoint not found: {}",
+            model_path.with_extension("bpk").display()
+        )
+        .into());
     }
 
-    let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-    let model = config().load_file(&model_path, &recorder, device)?;
+    // burn 0.22: weights load onto the model's own device (the config
+    // closure constructs it there); the .bpk extension is appended.
+    let model = config().try_load_file(&model_path)?;
 
     let metadata: CheckpointMetadata = if meta_path.exists() {
         serde_json::from_str(&std::fs::read_to_string(&meta_path)?)?

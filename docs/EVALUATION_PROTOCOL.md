@@ -426,6 +426,20 @@ figures_data.json correspondingly shows MetisV2/DQN/Catcher (DDPG)/Bandit
 at n=5, Tiered-LRU at n=1, and RLCM/CACHEUS-insp at n=0 with
 missing-seeds warnings.
 
+**Era identity now includes the Burn version (2026-11-08 migration note).**
+The codebase migrated burn 0.21 -> 0.22.1 (runtime `Device` backends,
+burnpack `.bpk` checkpoints). The Phase C rows above were collected on
+burn 0.21 (cudarc/CUDA 12.6) and REMAIN the paper's data — unchanged and
+era-documented. Any collection on the migrated tree is a NEW ERA: burn
+0.22's kernel stack differs (cubecl, no cudarc), so same-seed runs are
+not expected to reproduce 0.21 numbers bit-for-bit even on CPU, and the
+standard era-mixing rules apply (never aggregate across the boundary).
+Legacy `.mpk` checkpoints (incl. the Aneris frozen-eval era's
+`checkpoints/metis_v2_seed*`) cannot be loaded by burn 0.22; migrate
+weights via `burn-store` in a 0.21 project if a legacy checkpoint must
+be re-used. The already-collected frozen-eval artifacts (tarballs, CSV)
+are unaffected — they are results, not checkpoints.
+
 **Phase C collection record (2026-11-07; SUPERSEDES the 2026-10-16 state as
 the paper's data source).** The pending CUDA re-collection referenced above
 has landed, on the remediated tree (branch `review-remediation`, through the

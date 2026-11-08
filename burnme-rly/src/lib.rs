@@ -20,8 +20,8 @@
 //! use burn::backend::Cuda;
 //!
 //! // Implement traits for your policy
-//! impl<B: AutodiffBackend> GpuTrainable<B> for MyPolicy<B> { ... }
-//! impl<B: AutodiffBackend> BatchedActionSelector<B> for MyPolicy<B> { ... }
+//! impl GpuTrainable<B> for MyPolicy<B> { ... }
+//! impl BatchedActionSelector<B> for MyPolicy<B> { ... }
 //!
 //! // Configure and run training
 //! let config = TrainingConfig::new(1000, 500, 512)
@@ -60,10 +60,7 @@ pub use coordinator::{GpuTrainingCoordinator, TrainingConfig, TrainingMetrics};
 pub use diagnostics::{log_backend_info, SimpleTimer};
 pub use env::{Info, StepResult};
 pub use loss::{compute_double_dqn_loss, compute_td_loss, compute_td_target};
-pub use models::{
-    ComposableModel, ComposeConfig, MetisV2Config, MetisV2Policy, ParallelCompose, PpoModel,
-    PpoModelConfig, SequentialCompose,
-};
+pub use models::{MetisV2Config, MetisV2Policy, PpoModel, PpoModelConfig};
 pub use prefetch::PrefetchBuffer;
 pub use space::DiscreteSpace;
 pub use trainers::{

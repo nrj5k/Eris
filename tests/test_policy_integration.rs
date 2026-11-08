@@ -2,7 +2,6 @@
 //!
 //! Tests cover multiple tier counts, exploration strategy swapping, and end-to-end training
 
-use burn::backend::{Autodiff, NdArray};
 use eris::config::{BanditConfig, DQNConfig};
 use eris::model::Activation;
 use eris::policies::{
@@ -10,15 +9,13 @@ use eris::policies::{
     ExplorationConfig, PolicyType, ReplayPolicy, State, Transition,
 };
 
-type TestBackend = Autodiff<NdArray>;
-
 // ============================================================================
 // Different Tier Counts Tests
 // ============================================================================
 
 #[test]
 fn test_dqn_different_tier_counts() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     for num_tiers in [3, 5, 7].iter() {
         // DQN action_dim = num_tiers * 2 (read/write operations)
@@ -39,7 +36,7 @@ fn test_dqn_different_tier_counts() {
         };
 
         let config = DQNExplorerConfig::new(dqn_config, exploration);
-        let policy = DQNPolicy::<TestBackend>::new(config, device);
+        let policy = DQNPolicy::new(config, device.clone());
 
         // Verify policy creation
         assert_eq!(
@@ -70,7 +67,7 @@ fn test_dqn_different_tier_counts() {
 
 #[test]
 fn test_bandit_different_tier_counts() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     for num_tiers in [3, 5, 7].iter() {
         let bandit_config = BanditConfig::builder()
@@ -92,7 +89,7 @@ fn test_bandit_different_tier_counts() {
             *num_tiers,
         );
 
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let policy = BanditPolicy::new(config, &device);
 
         // Bandit action_dim = num_tiers * 2
         let action_dim = num_tiers * 2;
@@ -124,7 +121,7 @@ fn test_bandit_different_tier_counts() {
 
 #[test]
 fn test_action_dimensions_match_tiers() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     // Test that action dimensions correctly scale with tier count
     for num_tiers in [1, 2, 3, 5, 10].iter() {
@@ -136,7 +133,7 @@ fn test_action_dimensions_match_tiers() {
             .build()
             .expect("Valid config");
 
-        let dqn_policy = DQNPolicy::<TestBackend>::new(
+        let dqn_policy = DQNPolicy::new(
             DQNExplorerConfig::new(
                 dqn_config,
                 ExplorationConfig::EpsilonGreedy {
@@ -145,7 +142,7 @@ fn test_action_dimensions_match_tiers() {
                     epsilon_decay: 0.99,
                 },
             ),
-            device,
+            device.clone(),
         );
 
         assert_eq!(
@@ -163,7 +160,7 @@ fn test_action_dimensions_match_tiers() {
             .build()
             .expect("Valid config");
 
-        let bandit_policy = BanditPolicy::<TestBackend>::new(
+        let bandit_policy = BanditPolicy::new(
             BanditPolicyConfig::new(
                 bandit_config,
                 ExplorationConfig::EpsilonGreedy {
@@ -191,7 +188,7 @@ fn test_action_dimensions_match_tiers() {
 
 #[test]
 fn test_dqn_different_exploration_strategies() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = DQNConfig::builder()
         .input_dim(10)
         .hidden_layers(vec![64])
@@ -221,7 +218,7 @@ fn test_dqn_different_exploration_strategies() {
 
     for (name, exploration) in explorations {
         let config = DQNExplorerConfig::new(dqn_config.clone(), exploration).with_batch_size(4);
-        let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+        let mut policy = DQNPolicy::new(config, device.clone());
 
         // Run short training
         for episode in 0..5 {
@@ -248,7 +245,7 @@ fn test_dqn_different_exploration_strategies() {
 
 #[test]
 fn test_bandit_different_exploration_strategies() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     let bandit_config = BanditConfig::builder()
         .input_dim(10)
@@ -279,7 +276,7 @@ fn test_bandit_different_exploration_strategies() {
 
     for (name, exploration) in explorations {
         let config = BanditPolicyConfig::new(bandit_config.clone(), exploration, 0.001, 3);
-        let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let mut policy = BanditPolicy::new(config, &device);
 
         // Run short training
         for episode in 0..5 {
@@ -311,7 +308,7 @@ fn test_bandit_different_exploration_strategies() {
 
 #[test]
 fn test_dqn_short_training_run() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
     let dqn_config = DQNConfig::builder()
         .input_dim(15)
         .hidden_layers(vec![64])
@@ -326,7 +323,7 @@ fn test_dqn_short_training_run() {
     };
 
     let config = DQNExplorerConfig::new(dqn_config, exploration).with_batch_size(4);
-    let mut policy = DQNPolicy::<TestBackend>::new(config, device);
+    let mut policy = DQNPolicy::new(config, device);
 
     // Run 10 episodes
     let mut losses = Vec::new();
@@ -367,7 +364,7 @@ fn test_dqn_short_training_run() {
 
 #[test]
 fn test_bandit_short_training_run() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     let bandit_config = BanditConfig::builder()
         .input_dim(15)
@@ -388,7 +385,7 @@ fn test_bandit_short_training_run() {
         5,
     );
 
-    let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+    let mut policy = BanditPolicy::new(config, &device);
 
     // Run 10 episodes
     let mut losses = Vec::new();
@@ -432,7 +429,7 @@ fn test_bandit_short_training_run() {
 
 #[test]
 fn test_policy_type_distinction() {
-    let device: <TestBackend as burn::tensor::backend::BackendTypes>::Device = Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     // Create DQN
     let dqn_config = DQNConfig::builder()
@@ -442,7 +439,7 @@ fn test_policy_type_distinction() {
         .build()
         .expect("Valid config");
 
-    let dqn = DQNPolicy::<TestBackend>::new(
+    let dqn = DQNPolicy::new(
         DQNExplorerConfig::new(
             dqn_config,
             ExplorationConfig::EpsilonGreedy {
@@ -451,7 +448,7 @@ fn test_policy_type_distinction() {
                 epsilon_decay: 0.99,
             },
         ),
-        device,
+        device.clone(),
     );
 
     // Create Bandit
@@ -463,7 +460,7 @@ fn test_policy_type_distinction() {
         .build()
         .expect("Valid config");
 
-    let bandit = BanditPolicy::<TestBackend>::new(
+    let bandit = BanditPolicy::new(
         BanditPolicyConfig::new(
             bandit_config,
             ExplorationConfig::EpsilonGreedy {

@@ -8,10 +8,9 @@
 //! cargo bench --bench rl_comparison
 //! ```
 
-use burn::backend::{Autodiff, NdArray};
 use burn::module::Module;
 use burn::nn::{Linear, LinearConfig};
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use burnme_rly::{
     buffer::Transition,
     models::{CombinedModel, CombinedModelConfig},
@@ -21,17 +20,15 @@ use burnme_rly::{
 use rand::RngExt;
 use std::time::Instant;
 
-type TestBackend = Autodiff<NdArray>;
-
 /// Simple Q-network for DQN benchmarking
 #[derive(Module, Debug)]
-struct SimpleQNetwork<B: burn::tensor::backend::Backend> {
-    layers: Vec<Linear<B>>,
-    output: Linear<B>,
+struct SimpleQNetwork {
+    layers: Vec<Linear>,
+    output: Linear,
 }
 
-impl<B: burn::tensor::backend::Backend> SimpleQNetwork<B> {
-    fn new(state_dim: usize, action_dim: usize, device: &B::Device) -> Self {
+impl SimpleQNetwork {
+    fn new(state_dim: usize, action_dim: usize, device: &Device) -> Self {
         let mut layers = Vec::new();
         let mut prev_dim = state_dim;
         let hidden_dims = vec![64, 64];
@@ -47,8 +44,8 @@ impl<B: burn::tensor::backend::Backend> SimpleQNetwork<B> {
     }
 }
 
-impl<B: burn::tensor::backend::Backend> SimpleQNetwork<B> {
-    fn forward_inner(&self, input: burn::tensor::Tensor<B, 2>) -> burn::tensor::Tensor<B, 2> {
+impl SimpleQNetwork {
+    fn forward_inner(&self, input: burn::tensor::Tensor<2>) -> burn::tensor::Tensor<2> {
         let mut x = input;
         for layer in &self.layers {
             x = burn::tensor::activation::relu(layer.forward(x));
@@ -57,8 +54,8 @@ impl<B: burn::tensor::backend::Backend> SimpleQNetwork<B> {
     }
 }
 
-impl<B: AutodiffBackend> QNetwork<B> for SimpleQNetwork<B> {
-    fn forward_q(&self, states: burn::tensor::Tensor<B, 2>) -> burn::tensor::Tensor<B, 2> {
+impl QNetwork for SimpleQNetwork {
+    fn forward_q(&self, states: burn::tensor::Tensor<2>) -> burn::tensor::Tensor<2> {
         self.forward_inner(states)
     }
 }
@@ -138,7 +135,7 @@ fn main() {
     println!("  {} transitions created\n", transitions.len());
 
     // Device for computation
-    let device = &Default::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     // Results table
     let mut results = Vec::new();
@@ -151,24 +148,22 @@ fn main() {
             .with_buffer_capacity(10000)
             .with_loss_sync_freq(500);
 
-        let q_network = SimpleQNetwork::<TestBackend>::new(state_dim, action_dim, device);
-        let mut trainer = DQNTrainer::<TestBackend, SimpleQNetwork<TestBackend>>::new(
-            q_network, state_dim, config, *device,
-        )
-        .expect("Failed to create DQN trainer");
+        let q_network = SimpleQNetwork::new(state_dim, action_dim, &device);
+        let mut trainer = DQNTrainer::new(q_network, state_dim, config, device.clone())
+            .expect("Failed to create DQN trainer");
 
         // Fill buffer - convert transitions to GPU tensors
         use burn::tensor::Tensor;
         for t in &transitions {
             let state_data: Vec<f32> = t.state.clone();
             let next_state_data: Vec<f32> = t.next_state.clone();
-            let state_tensor: Tensor<TestBackend, 2> = Tensor::from_data(
+            let state_tensor: Tensor<2> = Tensor::from_data(
                 burn::tensor::TensorData::new(state_data, [1, state_dim]).convert::<f32>(),
-                device,
+                &device,
             );
-            let next_state_tensor: Tensor<TestBackend, 2> = Tensor::from_data(
+            let next_state_tensor: Tensor<2> = Tensor::from_data(
                 burn::tensor::TensorData::new(next_state_data, [1, state_dim]).convert::<f32>(),
-                device,
+                &device,
             );
             trainer.buffer.push(
                 &state_tensor,
@@ -193,7 +188,7 @@ fn main() {
             .with_batch_size(batch_size)
             .with_buffer_capacity(10000);
 
-        let mut trainer = PpoTrainer::<TestBackend>::new(state_dim, action_dim, config, *device)
+        let mut trainer = PpoTrainer::new(state_dim, action_dim, config, device.clone())
             .expect("Failed to create PPO trainer");
 
         // Fill buffer (PPO uses CpuRingBuffer)
@@ -222,9 +217,9 @@ fn main() {
             vec![64], // dqn hidden
             action_dim,
         );
-        let model = CombinedModel::<TestBackend>::new(model_config, device);
+        let model = CombinedModel::new(model_config, &device);
 
-        let mut trainer = MetisTrainer::<TestBackend>::new(model, state_dim, config, *device)
+        let mut trainer = MetisTrainer::new(model, state_dim, config, device.clone())
             .expect("Failed to create Metis trainer");
 
         // Fill buffer - convert transitions to GPU tensors
@@ -232,13 +227,13 @@ fn main() {
         for t in &transitions {
             let state_data: Vec<f32> = t.state.clone();
             let next_state_data: Vec<f32> = t.next_state.clone();
-            let state_tensor: Tensor<TestBackend, 2> = Tensor::from_data(
+            let state_tensor: Tensor<2> = Tensor::from_data(
                 burn::tensor::TensorData::new(state_data, [1, state_dim]).convert::<f32>(),
-                device,
+                &device,
             );
-            let next_state_tensor: Tensor<TestBackend, 2> = Tensor::from_data(
+            let next_state_tensor: Tensor<2> = Tensor::from_data(
                 burn::tensor::TensorData::new(next_state_data, [1, state_dim]).convert::<f32>(),
-                device,
+                &device,
             );
             trainer.buffer.push(
                 &state_tensor,

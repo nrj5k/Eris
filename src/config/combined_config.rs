@@ -5,6 +5,7 @@
 
 use crate::config::{BanditConfig, DQNConfig};
 use crate::error::Result;
+use burn::tensor::Device;
 use std::fmt;
 
 /// Combined configuration for bandit and DQN networks
@@ -98,10 +99,7 @@ impl CombinedBanditDQNConfig {
     ///
     /// # Returns
     /// Initialized CombinedModel ready for training
-    pub fn init<B: burn::prelude::Backend>(
-        &self,
-        device: &B::Device,
-    ) -> crate::models::CombinedModel<B> {
+    pub fn init(&self, device: &Device) -> crate::models::CombinedModel {
         log::info!(
             "Initializing combined model with bandit({}→{:?}→{}) and DQN({}→{:?}→{})",
             self.bandit.input_dim,

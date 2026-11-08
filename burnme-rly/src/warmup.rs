@@ -5,7 +5,7 @@
 
 use crate::buffer::{BufferOps, Transition};
 use crate::traits::GpuTrainable;
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use rand::prelude::*;
 
 // ==================== Stratum Configuration Enums ====================
@@ -230,10 +230,10 @@ pub fn should_train(
     }
 }
 
-pub fn train_step_with_warmup<B: AutodiffBackend, Buf: BufferOps>(
-    agent: &mut impl GpuTrainable<B, Buf>,
+pub fn train_step_with_warmup<Buf: BufferOps>(
+    agent: &mut impl GpuTrainable<Buf>,
     steps_since_last_train: usize,
-    device: &B::Device,
+    device: &Device,
 ) -> Option<f32> {
     let warmup_batch_size = agent.warmup_batch_size();
     let full_batch_size = agent.full_batch_size();
@@ -246,12 +246,12 @@ pub fn train_step_with_warmup<B: AutodiffBackend, Buf: BufferOps>(
     )
 }
 
-pub fn train_step_with_warmup_config<B: AutodiffBackend, Buf: BufferOps>(
-    agent: &mut impl GpuTrainable<B, Buf>,
+pub fn train_step_with_warmup_config<Buf: BufferOps>(
+    agent: &mut impl GpuTrainable<Buf>,
     full_batch_size: usize,
     warmup_batch_size: usize,
     steps_since_last_train: usize,
-    device: &B::Device,
+    device: &Device,
 ) -> Option<f32> {
     let batch_size = if agent.is_warmup_complete() {
         full_batch_size

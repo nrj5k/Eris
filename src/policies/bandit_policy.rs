@@ -31,9 +31,7 @@
 //! use eris::policies::{BanditPolicy, BanditPolicyConfig};
 //! use eris::config::BanditConfig;
 //! use eris::policies::exploration::ExplorationConfig;
-//! use burn::backend::NdArray;
-//! use burn::tensor::backend::Backend;
-//!
+//! //! //!
 //! // Create bandit network configuration
 //! let bandit_config = BanditConfig::builder()
 //!     .input_dim(15)              // State dimension
@@ -57,7 +55,7 @@
 //! );
 //!
 //! // Initialize policy
-//! let device = Default::default();
+//! let device = Device::flex().autodiff();
 //! let policy = BanditPolicy::new(config, &device);
 //! ```
 //!
@@ -221,11 +219,10 @@ use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
 use crate::training::{HybridRingBuffer, TensorTransitionBatch};
-use burn::module::{AutodiffModule, Module};
-use burn::optim::adaptor::OptimizerAdaptor;
-use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
-use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
-use burn::tensor::backend::AutodiffBackend;
+use burn::module::Module;
+use burn::optim::ModuleOptimizer;
+use burn::optim::{AdamConfig, GradientsParams};
+use burn::tensor::Device;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
 use burnme_rly::traits::BatchedActionSelector;
 use serde::{Deserialize, Serialize};
@@ -302,9 +299,8 @@ impl BanditPolicyConfig {
 /// ```rust,ignore
 /// use eris::policies::{BanditPolicy, BanditPolicyConfig};
 /// use eris::policies::policy::{State, Action};
-/// use burn::backend::NdArray;
-///
-/// let device = Default::default();
+/// ///
+/// let device = Device::flex().autodiff();
 /// let policy = BanditPolicy::<NdArray>::new(config, &device);
 ///
 /// // Select action for a state
@@ -321,24 +317,24 @@ impl BanditPolicyConfig {
 /// };
 /// let loss = policy.update(&transition);
 /// ```
-pub struct BanditPolicy<B: AutodiffBackend> {
+pub struct BanditPolicy {
     /// Contextual bandit network
-    bandit: ContextualBandit<B>,
+    bandit: ContextualBandit,
     /// Exploration strategy
-    explorer: Box<dyn super::exploration::ExplorationStrategy<B>>,
+    explorer: Box<dyn super::exploration::ExplorationStrategy>,
     /// Configuration
     config: BanditPolicyConfig,
     /// Device for tensor operations
-    device: B::Device,
+    device: Device,
     /// Learning rate for updates
     learning_rate: f64,
     /// Optimizer configuration
     optimizer_config: AdamConfig,
     /// Persistent Adam optimizer for coordinator-path training
     /// (fixes M2: the old update() re-initialized Adam every step)
-    pub optimizer: OptimizerAdaptor<Adam, ContextualBandit<B>, B>,
+    pub optimizer: ModuleOptimizer,
     /// Replay buffer for coordinator-path training (GPU transitions)
-    pub gpu_buffer: HybridRingBuffer<B>,
+    pub gpu_buffer: HybridRingBuffer,
     /// Training step count (coordinator path)
     pub step_count: usize,
     /// Current exploration rate (coordinator path)
@@ -347,7 +343,7 @@ pub struct BanditPolicy<B: AutodiffBackend> {
     pub warmup_complete: bool,
 }
 
-impl<B: AutodiffBackend> BanditPolicy<B> {
+impl BanditPolicy {
     /// Create a new BanditPolicy
     ///
     /// # Arguments
@@ -356,7 +352,7 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
     ///
     /// # Returns
     /// Initialized BanditPolicy with random weights
-    pub fn new(config: BanditPolicyConfig, device: &B::Device) -> Self {
+    pub fn new(config: BanditPolicyConfig, device: &Device) -> Self {
         // Initialize bandit network
         let bandit = config.bandit_config.init(device);
 
@@ -375,7 +371,7 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
             .init();
 
         let gpu_buffer =
-            HybridRingBuffer::<B>::new(config.buffer_capacity, config.bandit_config.input_dim);
+            HybridRingBuffer::new(config.buffer_capacity, config.bandit_config.input_dim);
 
         Self {
             bandit,
@@ -399,7 +395,7 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
     ///
     /// # Returns
     /// Importance score tensor [batch_size, 1] in range [0, 1]
-    pub fn forward_train(&self, state: Tensor<B, 2>) -> Tensor<B, 2> {
+    pub fn forward_train(&self, state: Tensor<2>) -> Tensor<2> {
         let (_features, importance) = self.bandit.forward(state);
         importance
     }
@@ -447,7 +443,7 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
         // Extract scalar importance
         importance
             .into_data()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap_or_default()
             .first()
             .copied()
@@ -466,7 +462,7 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
     ///
     /// Constant-batch artifact: when all rewards in a batch are equal,
     /// normalized targets collapse to 0 (disclosed in ENV_SEMANTICS §10).
-    pub fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    pub fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch) -> f32 {
         // 1. Forward pass: importance scores for the batch states
         let (_features, importance) = self.bandit.forward(batch.states.clone());
 
@@ -475,7 +471,7 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
         let min_reward = rewards.clone().min().reshape([1, 1]);
         let max_reward = rewards.clone().max().reshape([1, 1]);
         let reward_range = max_reward - min_reward.clone();
-        let eps = Tensor::<B, 2>::full([1, 1], 1e-8, &self.device);
+        let eps = Tensor::<2>::full([1, 1], 1e-8, &self.device);
         let normalized_rewards = (rewards.clone() - min_reward) / (reward_range + eps);
 
         // 3. Importance-MSE loss
@@ -513,25 +509,23 @@ impl<B: AutodiffBackend> BanditPolicy<B> {
 // burnme_rly::traits::GpuTrainable Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>>
-    for BanditPolicy<B>
-{
-    fn buffer_mut(&mut self) -> &mut HybridRingBuffer<B> {
+impl burnme_rly::traits::GpuTrainable<HybridRingBuffer> for BanditPolicy {
+    fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }
 
-    fn buffer(&self) -> &HybridRingBuffer<B> {
+    fn buffer(&self) -> &HybridRingBuffer {
         &self.gpu_buffer
     }
 
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
         self.train_step_gpu_impl(batch)
     }
 
     fn train_step_gpu_native(
         &mut self,
         _steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
     ) -> Option<f32> {
         use burnme_rly::traits::GpuTrainableExt;
 
@@ -583,7 +577,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         self.config.warmup_batch_size
     }
 
-    fn device(&self) -> &B::Device {
+    fn device(&self) -> &Device {
         &self.device
     }
 
@@ -608,10 +602,10 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         let checkpoint_dir = std::path::Path::new(path);
         std::fs::create_dir_all(checkpoint_dir)?;
 
-        // Save model weights
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-        let model_path = checkpoint_dir.join("model.mpk");
-        self.bandit.clone().save_file(&model_path, &recorder)?;
+        // Save model weights (burn 0.22 burnpack; .bpk appended)
+        self.bandit
+            .clone()
+            .save_file(checkpoint_dir.join("model"))?;
 
         // Save scalar training state
         let metadata = serde_json::json!({
@@ -628,13 +622,11 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
     fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         let checkpoint_dir = std::path::Path::new(path);
 
-        // Load model weights
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-        let model_path = checkpoint_dir.join("model.mpk");
+        // Load model weights (burn 0.22 burnpack; onto the model's device)
         self.bandit = self
             .bandit
             .clone()
-            .load_file(&model_path, &recorder, &self.device)?;
+            .try_load_file(checkpoint_dir.join("model"))?;
 
         // Restore scalar training state if metadata exists.
         // Optimizer internal state is intentionally not serialized; a training step
@@ -659,7 +651,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
     }
 }
 
-impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
+impl CachePolicy for BanditPolicy {
     fn select_action(&self, state: &State) -> Action {
         // Convert state to tensor
         let state_tensor =
@@ -676,7 +668,7 @@ impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
         // Shape: [batch_size=1, action_dim=num_tiers]
         let importance_value = importance
             .into_data()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .unwrap_or_default()
             .first()
             .copied()
@@ -704,7 +696,7 @@ impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
         let tier_action: Vec<i32> = exploration_action
             .into_data()
             .convert::<i32>()
-            .to_vec::<i32>()
+            .try_to_vec::<i32>()
             .unwrap_or_default();
 
         let tier = tier_action.first().copied().unwrap_or(0) as usize;
@@ -735,13 +727,17 @@ impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
         // Low reward → low importance (unimportant data)
         let target_importance = (transition.reward + 1.0) / 2.0;
         let target_data = TensorData::new(vec![target_importance], [1, 1]);
-        let target = Tensor::<B, 2>::from_data(target_data.convert::<f32>(), &self.device);
+        let target = Tensor::<2>::from_data(target_data.convert::<f32>(), &self.device);
 
         // Compute MSE loss: (predicted - target)^2
         let loss = (importance.clone() - target).powf_scalar(2.0).mean();
 
         // Get loss value before backward pass
-        let loss_value = loss.clone().into_data().to_vec::<f32>().unwrap_or_default()[0];
+        let loss_value = loss
+            .clone()
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap_or_default()[0];
 
         // Backward pass to compute gradients
         let grads = loss.backward();
@@ -810,7 +806,7 @@ impl<B: AutodiffBackend> CachePolicy for BanditPolicy<B> {
     }
 }
 
-impl<B: AutodiffBackend> OnlinePolicy for BanditPolicy<B> {
+impl OnlinePolicy for BanditPolicy {
     fn learning_rate(&self) -> f64 {
         self.learning_rate
     }
@@ -824,11 +820,11 @@ impl<B: AutodiffBackend> OnlinePolicy for BanditPolicy<B> {
 // BatchedActionSelector Implementation for BanditPolicy
 // ============================================================================
 
-impl<B: AutodiffBackend> BatchedActionSelector<B> for BanditPolicy<B> {
+impl BatchedActionSelector for BanditPolicy {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
-        device: &B::Device,
+        device: &Device,
         action_dim: usize,
         epsilon: f32,
     ) -> Vec<usize> {
@@ -843,20 +839,20 @@ impl<B: AutodiffBackend> BatchedActionSelector<B> for BanditPolicy<B> {
             .flat_map(|obs| obs.iter().map(|&x| x as f32))
             .collect();
         let state_dim = observations[0].len();
-        let states: Tensor<B, 2> =
+        let states: Tensor<2> =
             Tensor::from_data(TensorData::new(obs_data, [batch_size, state_dim]), device);
 
         // Inference on the inner (non-autodiff) backend: no graph construction.
         let inner_model = self.bandit.valid();
         let inner_states = states.inner();
         let (_features, importance_inner) = inner_model.forward(inner_states);
-        let importance = Tensor::<B, 2>::from_inner(importance_inner);
+        let importance = Tensor::<2>::from_inner(importance_inner);
 
         // Extract importance values to CPU
         let importance_vals: Vec<f32> = importance
             .into_data()
             .convert::<f32>()
-            .to_vec::<f32>()
+            .try_to_vec::<f32>()
             .expect("Failed to convert importance scores");
 
         // Greedy: importance -> tier -> action = tier * 2 (canonical even action)
@@ -864,24 +860,24 @@ impl<B: AutodiffBackend> BatchedActionSelector<B> for BanditPolicy<B> {
             .iter()
             .map(|&imp| self.importance_to_tier(imp) as i64 * 2)
             .collect();
-        let greedy_actions: Tensor<B, 1, Int> = Tensor::from_data(
+        let greedy_actions: Tensor<1, Int> = Tensor::from_data(
             TensorData::new(greedy_actions, [batch_size]).convert::<i64>(),
             device,
         );
 
         // Epsilon-greedy per-environment
         let random_vals =
-            Tensor::<B, 1>::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
+            Tensor::<1>::random([batch_size], Distribution::Uniform(0.0, 1.0), device);
 
-        let random_actions_float = Tensor::<B, 1>::random(
+        let random_actions_float = Tensor::<1>::random(
             [batch_size],
             Distribution::Uniform(0.0, action_dim as f64),
             device,
         );
-        let random_actions: Tensor<B, 1, Int> = random_actions_float.int();
+        let random_actions: Tensor<1, Int> = random_actions_float.int();
 
         let explore_mask = random_vals.lower_elem(epsilon as f64);
-        let explore_int: Tensor<B, 1, Int> = explore_mask.int();
+        let explore_int: Tensor<1, Int> = explore_mask.int();
 
         // Select actions: where explore_int == 0, use greedy; else use random
         let selected = random_actions.mask_where(explore_int.equal_elem(0), greedy_actions);
@@ -898,14 +894,10 @@ mod tests {
     use super::*;
     use crate::model::Activation;
     use crate::policies::policy::OnlinePolicy;
-    use burn::backend::ndarray::NdArrayDevice;
-    use burn::backend::{Autodiff, NdArray};
     use burnme_rly::traits::BatchedActionSelector;
 
     use burnme_rly::buffer::Transition as BurnmeTransition;
     use burnme_rly::traits::GpuTrainable;
-
-    type TestBackend = Autodiff<NdArray>;
 
     fn create_test_config() -> BanditPolicyConfig {
         let bandit_config = BanditConfig::builder()
@@ -931,8 +923,8 @@ mod tests {
     #[test]
     fn test_bandit_policy_creation() {
         let config = create_test_config();
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(config, &device);
 
         assert_eq!(policy.action_dim(), 10); // 5 tiers * 2 operations
         assert_eq!(OnlinePolicy::learning_rate(&policy), 0.001);
@@ -941,8 +933,8 @@ mod tests {
     #[test]
     fn test_importance_to_tier_mapping() {
         let config = create_test_config();
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(config, &device);
 
         // Test boundary conditions
         assert_eq!(policy.importance_to_tier(0.0), 0);
@@ -956,11 +948,10 @@ mod tests {
     #[test]
     fn test_state_to_tensor_features() {
         let config = create_test_config();
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let state = State::Features(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
-        let tensor =
-            state_to_tensor::<TestBackend>(&state, config.bandit_config.input_dim, &device);
+        let tensor = state_to_tensor(&state, config.bandit_config.input_dim, &device);
 
         let dims = tensor.dims();
         assert_eq!(dims[0], 1); // batch size
@@ -970,11 +961,10 @@ mod tests {
     #[test]
     fn test_state_to_tensor_raw() {
         let config = create_test_config();
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let state = State::Raw(vec![1.0, 2.0, 3.0]);
-        let tensor =
-            state_to_tensor::<TestBackend>(&state, config.bandit_config.input_dim, &device);
+        let tensor = state_to_tensor(&state, config.bandit_config.input_dim, &device);
 
         let dims = tensor.dims();
         assert_eq!(dims[0], 1); // batch size
@@ -984,11 +974,10 @@ mod tests {
     #[test]
     fn test_state_to_tensor_empty() {
         let config = create_test_config();
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         let state = State::Empty;
-        let tensor =
-            state_to_tensor::<TestBackend>(&state, config.bandit_config.input_dim, &device);
+        let tensor = state_to_tensor(&state, config.bandit_config.input_dim, &device);
 
         // Should return zeros with input_dim shape
         let dims = tensor.dims();
@@ -999,8 +988,8 @@ mod tests {
     #[test]
     fn test_select_action() {
         let config = create_test_config();
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(config, &device);
 
         let state = State::Features(vec![0.5; 15]);
         let action = policy.select_action(&state);
@@ -1018,8 +1007,8 @@ mod tests {
     #[test]
     fn test_policy_type() {
         let config = create_test_config();
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(config, &device);
 
         assert_eq!(policy.policy_type(), PolicyType::Bandit);
     }
@@ -1027,8 +1016,8 @@ mod tests {
     #[test]
     fn test_learning_rate_management() {
         let config = create_test_config();
-        let device = Default::default();
-        let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let mut policy = BanditPolicy::new(config, &device);
 
         assert_eq!(OnlinePolicy::learning_rate(&policy), 0.001);
 
@@ -1042,8 +1031,8 @@ mod tests {
     #[test]
     fn test_importance_extraction() {
         let config = create_test_config();
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(config, &device);
 
         let state = State::Features(vec![0.5; 15]);
         let importance = policy.get_importance(&state);
@@ -1055,8 +1044,8 @@ mod tests {
     #[test]
     fn test_update_returns_loss() {
         let config = create_test_config();
-        let device = Default::default();
-        let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let mut policy = BanditPolicy::new(config, &device);
 
         let state = State::Features(vec![0.5; 15]);
         let transition = Transition {
@@ -1076,14 +1065,13 @@ mod tests {
     #[test]
     fn test_forward_pass() {
         let config = create_test_config();
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(config, &device);
 
         // Create batch of states
         let state_data: Vec<f32> = vec![0.5; 15];
         let tensor_data = TensorData::new(state_data, [1, 15]);
-        let state_tensor =
-            Tensor::<TestBackend, 2>::from_data(tensor_data.convert::<f32>(), &device);
+        let state_tensor = Tensor::<2>::from_data(tensor_data.convert::<f32>(), &device);
 
         let importance = policy.forward_train(state_tensor);
 
@@ -1092,7 +1080,10 @@ mod tests {
         assert_eq!(dims, [1, 1]);
 
         // Values should be in [0, 1] range
-        let values: Vec<f32> = importance.into_data().to_vec().unwrap_or_default();
+        let values: Vec<f32> = importance
+            .into_data()
+            .try_to_vec::<f32>()
+            .unwrap_or_default();
         for v in values {
             assert!((0.0..=1.0).contains(&v));
         }
@@ -1101,8 +1092,8 @@ mod tests {
     #[test]
     fn test_multiple_tier_selections() {
         let config = create_test_config();
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(config, &device);
 
         // Create different states and check actions are valid
         for i in 0..5 {
@@ -1122,8 +1113,8 @@ mod tests {
     #[test]
     fn test_gpu_fields_initialized() {
         // GPU-path fields exist with correct defaults after construction
-        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        let device = burn::tensor::Device::flex().autodiff();
+        let policy = BanditPolicy::new(create_test_config(), &device);
         assert_eq!(policy.step_count, 0);
         assert_eq!(policy.epsilon, 1.0);
         assert!(!policy.warmup_complete);
@@ -1132,8 +1123,8 @@ mod tests {
 
     #[test]
     fn test_batched_select_sigma_zero_all_even() {
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(create_test_config(), &device);
         let action_dim = policy.action_dim();
         let observations: Vec<Vec<f64>> = (0..32).map(|_| vec![0.5; 15]).collect();
 
@@ -1153,8 +1144,8 @@ mod tests {
 
     #[test]
     fn test_batched_select_explores() {
-        let device = Default::default();
-        let policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        let device = Device::flex().autodiff();
+        let policy = BanditPolicy::new(create_test_config(), &device);
         let action_dim = policy.action_dim();
         let observations: Vec<Vec<f64>> = (0..100).map(|_| vec![0.5; 15]).collect();
 
@@ -1170,10 +1161,7 @@ mod tests {
         }
     }
 
-    fn make_batch_with_rewards(
-        rewards: &[f32],
-        device: &NdArrayDevice,
-    ) -> TensorTransitionBatch<TestBackend> {
+    fn make_batch_with_rewards(rewards: &[f32], device: &Device) -> TensorTransitionBatch {
         let state_dim = 15;
         let transitions: Vec<BurnmeTransition> = rewards
             .iter()
@@ -1181,7 +1169,7 @@ mod tests {
                 BurnmeTransition::new(vec![0.5; state_dim], 0, reward, vec![0.5; state_dim], false)
             })
             .collect();
-        TensorTransitionBatch::<TestBackend>::from_transitions(&transitions, state_dim, device)
+        TensorTransitionBatch::from_transitions(&transitions, state_dim, device)
     }
 
     #[test]
@@ -1189,8 +1177,8 @@ mod tests {
         // After TWO training steps on the SAME batch, the second loss must
         // differ from the first — proving the optimizer state PERSISTED (the
         // old per-step re-init would produce the same trajectory).
-        let device = Default::default();
-        let mut policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        let device = Device::flex().autodiff();
+        let mut policy = BanditPolicy::new(create_test_config(), &device);
 
         let batch = make_batch_with_rewards(&[0.0, 1.0, 0.5, -0.5], &device);
 
@@ -1210,8 +1198,8 @@ mod tests {
     fn test_constant_batch_normalizes_to_zero() {
         // The constant-batch artifact: all rewards equal -> targets all 0
         // (disclosed; the loss is still finite)
-        let device = Default::default();
-        let mut policy = BanditPolicy::<TestBackend>::new(create_test_config(), &device);
+        let device = Device::flex().autodiff();
+        let mut policy = BanditPolicy::new(create_test_config(), &device);
 
         let batch = make_batch_with_rewards(&[0.5, 0.5, 0.5, 0.5], &device);
 
@@ -1228,12 +1216,12 @@ mod tests {
         // draft incremented step_count BOTH inside train_step_gpu_impl AND
         // explicitly in train_step_gpu_native — every native step would have
         // counted as 2. This test pins one increment per native train step.
-        let device: NdArrayDevice = Default::default();
+        let device = Device::flex().autodiff();
         let mut config = create_test_config();
         config.batch_size = 4;
         config.warmup_batch_size = 4;
         config.buffer_capacity = 16;
-        let mut policy = BanditPolicy::<TestBackend>::new(config, &device);
+        let mut policy = BanditPolicy::new(config, &device);
 
         // --- No-op case: empty buffer must NOT increment (no phantom steps). ---
         assert_eq!(policy.step_count(), 0);

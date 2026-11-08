@@ -5,9 +5,7 @@
 //! - Periodically retrains on recent data (online learning)
 //! - Can hot-reload from new checkpoints
 
-use burn::backend::autodiff::Autodiff;
-use burn::backend::NdArray;
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::Device;
 use burn::tensor::{Tensor, TensorData};
 use burnme_rly::CheckpointMetadata;
 use clap::Parser;
@@ -30,7 +28,6 @@ struct Transition {
 }
 
 /// Type alias for the autodiff backend
-type B = Autodiff<NdArray>;
 
 /// Command-line arguments for online inference mode
 #[derive(Parser, Debug)]
@@ -142,10 +139,10 @@ impl InferenceMetrics {
 }
 
 /// Run a single retraining step on samples from replay buffer
-fn retrain_step<B: AutodiffBackend>(
-    agent: &mut CombinedAgent<B>,
-    buffer: &HybridRingBuffer<B>,
-    device: &B::Device,
+fn retrain_step(
+    agent: &mut CombinedAgent,
+    buffer: &HybridRingBuffer,
+    device: &Device,
     batch_size: usize,
 ) -> Option<f32> {
     // Check if buffer has enough samples
@@ -186,8 +183,8 @@ fn check_checkpoint_modified(
 }
 
 /// Reload checkpoint into agent
-fn reload_checkpoint<B: AutodiffBackend>(
-    agent: &mut CombinedAgent<B>,
+fn reload_checkpoint(
+    agent: &mut CombinedAgent,
     checkpoint_path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     agent.reload_checkpoint(checkpoint_path)?;
@@ -196,8 +193,8 @@ fn reload_checkpoint<B: AutodiffBackend>(
 }
 
 /// Save model checkpoint
-fn save_checkpoint<B: AutodiffBackend>(
-    agent: &CombinedAgent<B>,
+fn save_checkpoint(
+    agent: &CombinedAgent,
     checkpoint_path: &std::path::Path,
     step: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -232,11 +229,11 @@ fn save_checkpoint<B: AutodiffBackend>(
 /// # Behavior
 /// * With probability `epsilon`: random action (exploration)
 /// * With probability `1 - epsilon`: greedy action from model (exploitation)
-fn select_action<B: AutodiffBackend>(
-    agent: &CombinedAgent<B>,
+fn select_action(
+    agent: &CombinedAgent,
     observation: &[f64],
     epsilon: f32,
-    device: &B::Device,
+    device: &Device,
     tier_selector: &TierSelector,
     action_dim: usize,
 ) -> usize {
@@ -256,7 +253,7 @@ fn select_action<B: AutodiffBackend>(
 
 fn run_online_inference(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize device
-    let device = <B as burn::tensor::backend::BackendTypes>::Device::default();
+    let device = burn::tensor::Device::flex().autodiff();
 
     // Initialize tier selector with default tiers
     let tiers = vec![
@@ -342,19 +339,19 @@ fn run_online_inference(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .expect("Failed to build model config");
 
-    let mut agent = CombinedAgent::<B>::load_checkpoint(
+    let mut agent = CombinedAgent::load_checkpoint(
         args.checkpoint.to_str().unwrap(),
         training_config.clone(),
         model_config.clone(),
-        device,
+        device.clone(),
     )
     .unwrap_or_else(|_| {
         println!("[WARN] Failed to load checkpoint, using untrained agent");
-        CombinedAgent::new(training_config, model_config, device)
+        CombinedAgent::new(training_config, model_config, device.clone())
     });
 
     // Initialize replay buffer with sliding window
-    let mut buffer = HybridRingBuffer::<B>::new(args.replay_window, state_dim);
+    let mut buffer = HybridRingBuffer::new(args.replay_window, state_dim);
     println!(
         "[INIT] Replay buffer: capacity={}, state_dim={}",
         args.replay_window, state_dim

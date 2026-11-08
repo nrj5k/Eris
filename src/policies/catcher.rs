@@ -11,12 +11,11 @@ use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt, Che
 use crate::training::gpu_trainable::GpuTrainable;
 use crate::training::HybridRingBuffer;
 use burn::config::Config;
-use burn::module::{AutodiffModule, Module, Param, ParamId};
+use burn::module::{Module, Param, ParamId};
 use burn::nn::{Linear, LinearConfig, Relu, Tanh};
-use burn::optim::adaptor::OptimizerAdaptor;
-use burn::optim::{Adam, AdamConfig, GradientsParams, Optimizer};
-use burn::tensor::backend::AutodiffBackend;
-use burn::tensor::backend::Backend;
+use burn::optim::ModuleOptimizer;
+use burn::optim::{AdamConfig, GradientsParams};
+use burn::tensor::Device;
 use burn::tensor::{Distribution, Tensor, TensorData};
 use burnme_rly::buffer::TensorTransitionBatch;
 use std::error::Error;
@@ -31,10 +30,10 @@ use std::path::Path;
 /// Maps state (128 address history) to continuous action (cache importance score)
 /// Output is bounded to [-1, 1] using tanh activation
 #[derive(Module, Debug)]
-pub struct Actor<B: Backend> {
-    layer_1: Linear<B>,
-    layer_2: Linear<B>,
-    layer_3: Linear<B>,
+pub struct Actor {
+    layer_1: Linear,
+    layer_2: Linear,
+    layer_3: Linear,
     activation: Relu,
     output_activation: Tanh,
 }
@@ -58,7 +57,7 @@ pub struct ActorConfig {
 }
 
 impl ActorConfig {
-    pub fn init<B: Backend>(&self, device: &B::Device) -> Actor<B> {
+    pub fn init(&self, device: &Device) -> Actor {
         Actor {
             layer_1: LinearConfig::new(self.state_dim, self.hidden_dim_1)
                 .with_bias(self.bias)
@@ -75,7 +74,7 @@ impl ActorConfig {
     }
 }
 
-impl<B: Backend> Actor<B> {
+impl Actor {
     /// Forward pass: state → action
     ///
     /// # Arguments
@@ -83,7 +82,7 @@ impl<B: Backend> Actor<B> {
     ///
     /// # Returns
     /// * Action tensor [batch_size, action_dim] in range [-1, 1]
-    pub fn forward(&self, state: Tensor<B, 2>) -> Tensor<B, 2> {
+    pub fn forward(&self, state: Tensor<2>) -> Tensor<2> {
         let x = self.layer_1.forward(state);
         let x = self.activation.forward(x);
         let x = self.layer_2.forward(x);
@@ -114,11 +113,11 @@ impl<B: Backend> Actor<B> {
 ///
 /// Estimates Q(s, a) = expected return for taking action a in state s
 #[derive(Module, Debug)]
-pub struct Critic<B: Backend> {
-    state_layer: Linear<B>,
-    action_layer: Linear<B>,
-    hidden: Linear<B>,
-    output: Linear<B>,
+pub struct Critic {
+    state_layer: Linear,
+    action_layer: Linear,
+    hidden: Linear,
+    output: Linear,
     activation: Relu,
 }
 
@@ -138,7 +137,7 @@ pub struct CriticConfig {
 }
 
 impl CriticConfig {
-    pub fn init<B: Backend>(&self, device: &B::Device) -> Critic<B> {
+    pub fn init(&self, device: &Device) -> Critic {
         // State and action are processed separately then concatenated
         // Combined: state_features (128) + action_features (128) = 256
         Critic {
@@ -159,7 +158,7 @@ impl CriticConfig {
     }
 }
 
-impl<B: Backend> Critic<B> {
+impl Critic {
     /// Forward pass: (state, action) → Q-value
     ///
     /// # Arguments
@@ -168,7 +167,7 @@ impl<B: Backend> Critic<B> {
     ///
     /// # Returns
     /// * Q-value tensor [batch_size, 1]
-    pub fn forward(&self, state: Tensor<B, 2>, action: Tensor<B, 2>) -> Tensor<B, 2> {
+    pub fn forward(&self, state: Tensor<2>, action: Tensor<2>) -> Tensor<2> {
         // Process state and action separately, then combine
         let state_features = self.state_layer.forward(state);
         let action_features = self.action_layer.forward(action);
@@ -206,16 +205,16 @@ impl<B: Backend> Critic<B> {
 /// - Q-learning (Critic) for value estimation
 /// - Experience replay for stability
 /// - Soft target network updates
-pub struct CatcherPolicy<B: AutodiffBackend> {
+pub struct CatcherPolicy {
     // Networks
-    actor: Actor<B>,
-    critic: Critic<B>,
-    target_actor: Actor<B>,
-    target_critic: Critic<B>,
+    actor: Actor,
+    critic: Critic,
+    target_actor: Actor,
+    target_critic: Critic,
 
     // Persistent Adam optimizers (stateful, one per network)
-    actor_optimizer: OptimizerAdaptor<Adam, Actor<B>, B>,
-    critic_optimizer: OptimizerAdaptor<Adam, Critic<B>, B>,
+    actor_optimizer: ModuleOptimizer,
+    critic_optimizer: ModuleOptimizer,
 
     // Hyperparameters
     /// Discount factor for future rewards
@@ -235,7 +234,7 @@ pub struct CatcherPolicy<B: AutodiffBackend> {
 
     // GPU Replay Buffer (NEW - replaces Vec<Transition>)
     /// GPU-native replay buffer for zero-copy training
-    gpu_buffer: HybridRingBuffer<B>,
+    gpu_buffer: HybridRingBuffer,
 
     // Warmup configuration (NEW)
     /// Warmup batch size (smaller batch during warmup phase)
@@ -244,7 +243,7 @@ pub struct CatcherPolicy<B: AutodiffBackend> {
     warmup_complete: bool,
 
     // State
-    device: B::Device,
+    device: Device,
     /// State dimension (address history size)
     state_dim: usize,
     /// Action dimension (always 1 for continuous)
@@ -255,16 +254,16 @@ pub struct CatcherPolicy<B: AutodiffBackend> {
     target_update_freq: usize,
 }
 
-impl<B: AutodiffBackend> CatcherPolicy<B> {
+impl CatcherPolicy {
     /// Get mutable reference to the actor optimizer (for tests / checkpointing).
     #[cfg(test)]
-    pub fn actor_optimizer(&mut self) -> &mut OptimizerAdaptor<Adam, Actor<B>, B> {
+    pub fn actor_optimizer(&mut self) -> &mut ModuleOptimizer {
         &mut self.actor_optimizer
     }
 
     /// Get mutable reference to the critic optimizer (for tests / checkpointing).
     #[cfg(test)]
-    pub fn critic_optimizer(&mut self) -> &mut OptimizerAdaptor<Adam, Critic<B>, B> {
+    pub fn critic_optimizer(&mut self) -> &mut ModuleOptimizer {
         &mut self.critic_optimizer
     }
 
@@ -272,28 +271,22 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
     /// `path/actor.mpk`, `path/critic.mpk`, `path/target_actor.mpk`,
     /// `path/target_critic.mpk`, and `path/metadata.json`.
     pub fn save_checkpoint(&self, path: &str) -> Result<(), Box<dyn Error>> {
-        use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
-
         let checkpoint_dir = std::path::Path::new(path);
         std::fs::create_dir_all(checkpoint_dir)?;
 
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-
         // Save online networks
-        self.actor
-            .clone()
-            .save_file(checkpoint_dir.join("actor.mpk"), &recorder)?;
+        self.actor.clone().save_file(checkpoint_dir.join("actor"))?;
         self.critic
             .clone()
-            .save_file(checkpoint_dir.join("critic.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("critic"))?;
 
         // Save target networks
         self.target_actor
             .clone()
-            .save_file(checkpoint_dir.join("target_actor.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("target_actor"))?;
         self.target_critic
             .clone()
-            .save_file(checkpoint_dir.join("target_critic.mpk"), &recorder)?;
+            .save_file(checkpoint_dir.join("target_critic"))?;
 
         // Save metadata with hyperparameters and scalar training state.
         // Optimizer internal state is NOT serialized; on load the persistent
@@ -315,34 +308,27 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
 
     /// Load checkpoint written by [`CatcherPolicy::save_checkpoint`].
     pub fn load_checkpoint(&mut self, path: &str) -> Result<(), Box<dyn Error>> {
-        use burn::record::{FullPrecisionSettings, NamedMpkFileRecorder};
-
         let checkpoint_dir = std::path::Path::new(path);
-        let recorder = NamedMpkFileRecorder::<FullPrecisionSettings>::new();
-
-        // Load online networks
-        self.actor = self.actor.clone().load_file(
-            checkpoint_dir.join("actor.mpk"),
-            &recorder,
-            &self.device,
-        )?;
-        self.critic = self.critic.clone().load_file(
-            checkpoint_dir.join("critic.mpk"),
-            &recorder,
-            &self.device,
-        )?;
+        // Load online networks (burn 0.22 burnpack; .bpk appended, loads
+        // onto the model's existing device)
+        self.actor = self
+            .actor
+            .clone()
+            .try_load_file(checkpoint_dir.join("actor"))?;
+        self.critic = self
+            .critic
+            .clone()
+            .try_load_file(checkpoint_dir.join("critic"))?;
 
         // Load target networks
-        self.target_actor = self.target_actor.clone().load_file(
-            checkpoint_dir.join("target_actor.mpk"),
-            &recorder,
-            &self.device,
-        )?;
-        self.target_critic = self.target_critic.clone().load_file(
-            checkpoint_dir.join("target_critic.mpk"),
-            &recorder,
-            &self.device,
-        )?;
+        self.target_actor = self
+            .target_actor
+            .clone()
+            .try_load_file(checkpoint_dir.join("target_actor"))?;
+        self.target_critic = self
+            .target_critic
+            .clone()
+            .try_load_file(checkpoint_dir.join("target_critic"))?;
 
         // Restore scalar training state if metadata exists.
         // Optimizer internal state is reset; a training step will rebuild
@@ -367,19 +353,20 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
     }
 
     /// Create new Catcher DDPG policy
-    pub fn new(device: B::Device, state_dim: usize) -> Self {
+    pub fn new(device: Device, state_dim: usize) -> Self {
         let actor_config = ActorConfig::new().with_state_dim(state_dim);
         let critic_config = CriticConfig::new().with_state_dim(state_dim);
 
         // DDPG init (Lillicrap et al., Alg. 1): targets start as clones of
         // the online networks — NOT independent random inits (review
-        // WP-2.1/R3). Burn 0.21 initializes params lazily, so the networks
-        // are materialized with zeros-input forwards BEFORE cloning — a
-        // clone of un-materialized params would materialize independently
-        // and silently reintroduce target != online.
+        // WP-2.1/R3). The zeros-input warm forwards materialize params as
+        // gradient-tracking leaves in the TRAINING context before the
+        // clone (burn 0.22: autodiff is runtime state; materializing
+        // through a valid()/plain context leaves the online network
+        // without a graph).
         let actor = actor_config.init(&device);
         let critic = critic_config.init(&device);
-        let warm_state = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let warm_state = Tensor::<2>::zeros([1, state_dim], &device);
         let warm_action = actor.forward(warm_state.clone());
         let _ = critic.forward(warm_state, warm_action);
         let target_actor = actor.clone();
@@ -419,7 +406,7 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
 
     /// Create new Catcher DDPG policy with custom configuration
     pub fn with_config(
-        device: B::Device,
+        device: Device,
         buffer_capacity: usize,
         state_dim: usize,
         action_dim: usize,
@@ -432,13 +419,14 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
 
         // DDPG init (Lillicrap et al., Alg. 1): targets start as clones of
         // the online networks — NOT independent random inits (review
-        // WP-2.1/R3). Burn 0.21 initializes params lazily, so the networks
-        // are materialized with zeros-input forwards BEFORE cloning — a
-        // clone of un-materialized params would materialize independently
-        // and silently reintroduce target != online.
+        // WP-2.1/R3). The zeros-input warm forwards materialize params as
+        // gradient-tracking leaves in the TRAINING context before the
+        // clone (burn 0.22: autodiff is runtime state; materializing
+        // through a valid()/plain context leaves the online network
+        // without a graph).
         let actor = actor_config.init(&device);
         let critic = critic_config.init(&device);
-        let warm_state = Tensor::<B, 2>::zeros([1, state_dim], &device);
+        let warm_state = Tensor::<2>::zeros([1, state_dim], &device);
         let warm_action = actor.forward(warm_state.clone());
         let _ = critic.forward(warm_state, warm_action);
         let target_actor = actor.clone();
@@ -491,7 +479,7 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
     /// # Returns
     /// * Continuous action in range [-1, 1]
     pub fn select_action_with_noise(&self, state: &State, add_noise: bool) -> Action {
-        let state_tensor = state_to_tensor::<B>(state, &self.device);
+        let state_tensor = state_to_tensor(state, &self.device);
 
         // Actor forward pass (deterministic)
         let action = self.actor.forward(state_tensor);
@@ -529,11 +517,11 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
     /// * (critic_loss, actor_loss) tuple
     pub fn train_ddpg(
         &mut self,
-        states: Tensor<B, 2>,
-        actions: Tensor<B, 2>,
-        rewards: Tensor<B, 1>,
-        next_states: Tensor<B, 2>,
-        dones: Tensor<B, 1>,
+        states: Tensor<2>,
+        actions: Tensor<2>,
+        rewards: Tensor<1>,
+        next_states: Tensor<2>,
+        dones: Tensor<1>,
     ) -> (f32, f32) {
         // Update critic
         let critic_loss = self.update_critic(
@@ -565,25 +553,25 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
     /// where y = r + γ * Q'(s', π'(s'))
     fn update_critic(
         &mut self,
-        states: Tensor<B, 2>,
-        actions: Tensor<B, 2>,
-        rewards: Tensor<B, 1>,
-        next_states: Tensor<B, 2>,
-        dones: Tensor<B, 1>,
+        states: Tensor<2>,
+        actions: Tensor<2>,
+        rewards: Tensor<1>,
+        next_states: Tensor<2>,
+        dones: Tensor<1>,
     ) -> f32 {
         // Compute target Q: y = r + γ * Q'(s', π'(s'))
         let next_actions = self.target_actor.forward(next_states.clone());
         let target_q = self.target_critic.forward(next_states, next_actions);
-        let target_q_1d: Tensor<B, 1> = target_q.squeeze();
+        let target_q_1d: Tensor<1> = target_q.squeeze();
 
         // y = r + (1 - done) * gamma * Q'(s', a')
-        let ones = Tensor::<B, 1>::ones([rewards.shape()[0]], &self.device);
+        let ones = Tensor::<1>::ones([rewards.shape()[0]], &self.device);
         let not_dones = ones - dones;
         let target = rewards
             + not_dones * target_q_1d * Tensor::from_floats([self.gamma as f64], &self.device);
 
         // Current Q
-        let current_q: Tensor<B, 1> = self.critic.forward(states, actions).squeeze();
+        let current_q: Tensor<1> = self.critic.forward(states, actions).squeeze();
 
         // Critic loss: MSE
         let loss = (current_q.clone() - target.detach())
@@ -611,7 +599,7 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
     /// Update actor network
     ///
     /// Maximizes expected Q-value: -Q(s, π(s))
-    fn update_actor(&mut self, states: Tensor<B, 2>) -> f32 {
+    fn update_actor(&mut self, states: Tensor<2>) -> f32 {
         // Actor loss: -mean(Q(s, actor(s)))
         let actions = self.actor.forward(states.clone());
         let q_values = self.critic.forward(states, actions);
@@ -643,12 +631,10 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
         let tau = self.tau as f64;
         let online_actor = self.actor.valid();
         let target_actor = self.target_actor.valid();
-        self.target_actor =
-            AutodiffModule::<B>::from_inner(target_actor.soft_update(&online_actor, tau));
+        self.target_actor = target_actor.soft_update(&online_actor, tau).train();
         let online_critic = self.critic.valid();
         let target_critic = self.target_critic.valid();
-        self.target_critic =
-            AutodiffModule::<B>::from_inner(target_critic.soft_update(&online_critic, tau));
+        self.target_critic = target_critic.soft_update(&online_critic, tau).train();
     }
 }
 
@@ -656,7 +642,7 @@ impl<B: AutodiffBackend> CatcherPolicy<B> {
 // CachePolicy Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> CachePolicy for CatcherPolicy<B> {
+impl CachePolicy for CatcherPolicy {
     fn select_action(&self, state: &State) -> Action {
         // During training, add exploration noise
         self.select_action_with_noise(state, true)
@@ -693,15 +679,14 @@ impl<B: AutodiffBackend> CachePolicy for CatcherPolicy<B> {
 // ReplayPolicy Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> ReplayPolicy for CatcherPolicy<B> {
+impl ReplayPolicy for CatcherPolicy {
     fn train_step(&mut self, batch: &[Transition]) -> f32 {
         if batch.is_empty() {
             return 0.0;
         }
 
         // Convert batch to tensors
-        let (states, actions, rewards, next_states, dones) =
-            batch_to_tensors::<B>(batch, &self.device);
+        let (states, actions, rewards, next_states, dones) = batch_to_tensors(batch, &self.device);
 
         let (critic_loss, actor_loss) =
             self.train_ddpg(states, actions, rewards, next_states, dones);
@@ -723,12 +708,12 @@ impl<B: AutodiffBackend> ReplayPolicy for CatcherPolicy<B> {
 // GpuTrainable Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
-    fn gpu_buffer_mut(&mut self) -> &mut HybridRingBuffer<B> {
+impl GpuTrainable for CatcherPolicy {
+    fn gpu_buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }
 
-    fn gpu_buffer(&self) -> &HybridRingBuffer<B> {
+    fn gpu_buffer(&self) -> &HybridRingBuffer {
         &self.gpu_buffer
     }
 
@@ -768,7 +753,7 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
         self.noise_std = (self.noise_std * 0.995).max(0.01);
     }
 
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
         // Catcher-specific GPU training logic (DDPG)
 
         // Forward pass through actor and critic
@@ -779,7 +764,7 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
         // We need to convert them back to continuous values in [-1, 1] for DDPG training
         // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
         // Batch actions are now rank-2 [batch_size, 1] with i32 type
-        let actions_2d: Tensor<B, 2> = batch
+        let actions_2d: Tensor<2> = batch
             .actions
             .clone()
             .float()
@@ -793,24 +778,24 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
         let next_features = batch.next_states.clone();
         let next_actions = self.target_actor.forward(next_features.clone());
         let next_q_values = self.target_critic.forward(next_features, next_actions);
-        let max_next_q: Tensor<B, 1> = next_q_values.squeeze();
+        let max_next_q: Tensor<1> = next_q_values.squeeze();
 
         // TD target: y = r + (1 - done) * gamma * Q'(s', a')
         // Batch dones is rank-2 [batch_size, 1], squeeze to rank-1
-        let dones_1d: Tensor<B, 1> = batch.dones.clone().squeeze();
+        let dones_1d: Tensor<1> = batch.dones.clone().squeeze();
         let not_done = dones_1d.clone().neg().add_scalar(1.0f32);
         let gamma_tensor = Tensor::from_data(
             TensorData::new(vec![self.gamma], [1]).convert::<f32>(),
             &self.device,
         );
         // Batch rewards is rank-2 [batch_size, 1], squeeze to rank-1
-        let rewards_1d: Tensor<B, 1> = batch.rewards.clone().squeeze();
+        let rewards_1d: Tensor<1> = batch.rewards.clone().squeeze();
         let target_q = rewards_1d
             .add(max_next_q.mul(not_done).mul(gamma_tensor))
             .detach();
 
         // Current Q-values for actions taken
-        let current_q: Tensor<B, 1> = self.critic.forward(features, actions_2d).squeeze();
+        let current_q: Tensor<1> = self.critic.forward(features, actions_2d).squeeze();
 
         // Compute critic loss (MSE)
         let critic_loss = current_q.sub(target_q).powf_scalar(2.0).mean();
@@ -874,10 +859,10 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
     fn train_step_gpu_native_with_prefetch(
         &mut self,
         steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
         warmup_batch_size: usize,
         full_batch_size: usize,
-        prebuilt_batch: Option<TensorTransitionBatch<B>>,
+        prebuilt_batch: Option<TensorTransitionBatch>,
     ) -> Option<f32> {
         // Check training frequency using lib's canonical should_train
         let should_train = crate::training::should_train(
@@ -936,21 +921,19 @@ impl<B: AutodiffBackend> GpuTrainable<B> for CatcherPolicy<B> {
 // burnme_rly::traits::GpuTrainable Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>>
-    for CatcherPolicy<B>
-{
-    fn buffer_mut(&mut self) -> &mut HybridRingBuffer<B> {
+impl burnme_rly::traits::GpuTrainable<HybridRingBuffer> for CatcherPolicy {
+    fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }
 
-    fn buffer(&self) -> &HybridRingBuffer<B> {
+    fn buffer(&self) -> &HybridRingBuffer {
         &self.gpu_buffer
     }
 
     fn train_step_gpu_native(
         &mut self,
         _steps_since_last_train: usize,
-        device: &B::Device,
+        device: &Device,
     ) -> Option<f32> {
         // Determine effective batch size based on warmup state
         let effective_batch_size = if self.warmup_complete {
@@ -979,7 +962,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         Some(loss)
     }
 
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch<B>) -> f32 {
+    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
         // Catcher-specific GPU training logic (DDPG)
 
         // Forward pass through actor and critic
@@ -990,7 +973,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         // We need to convert them back to continuous values in [-1, 1] for DDPG training
         // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
         // Batch actions are now rank-2 [batch_size, 1] with i32 type
-        let actions_2d: Tensor<B, 2> = batch
+        let actions_2d: Tensor<2> = batch
             .actions
             .clone()
             .float()
@@ -1004,24 +987,24 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         let next_features = batch.next_states.clone();
         let next_actions = self.target_actor.forward(next_features.clone());
         let next_q_values = self.target_critic.forward(next_features, next_actions);
-        let max_next_q: Tensor<B, 1> = next_q_values.squeeze();
+        let max_next_q: Tensor<1> = next_q_values.squeeze();
 
         // TD target: y = r + (1 - done) * gamma * Q'(s', a')
         // Batch dones is rank-2 [batch_size, 1], squeeze to rank-1
-        let dones_1d: Tensor<B, 1> = batch.dones.clone().squeeze();
+        let dones_1d: Tensor<1> = batch.dones.clone().squeeze();
         let not_done = dones_1d.clone().neg().add_scalar(1.0f32);
         let gamma_tensor = Tensor::from_data(
             TensorData::new(vec![self.gamma], [1]).convert::<f32>(),
             &self.device,
         );
         // Batch rewards is rank-2 [batch_size, 1], squeeze to rank-1
-        let rewards_1d: Tensor<B, 1> = batch.rewards.clone().squeeze();
+        let rewards_1d: Tensor<1> = batch.rewards.clone().squeeze();
         let target_q = rewards_1d
             .add(max_next_q.mul(not_done).mul(gamma_tensor))
             .detach();
 
         // Current Q-values for actions taken
-        let current_q: Tensor<B, 1> = self.critic.forward(features, actions_2d).squeeze();
+        let current_q: Tensor<1> = self.critic.forward(features, actions_2d).squeeze();
 
         // Compute critic loss (MSE)
         let critic_loss = current_q.sub(target_q).powf_scalar(2.0).mean();
@@ -1077,7 +1060,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
         critic_loss_val
     }
 
-    fn device(&self) -> &B::Device {
+    fn device(&self) -> &Device {
         &self.device
     }
 
@@ -1157,7 +1140,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::GpuTrainable<B, HybridRingBuffer<B>
 // Checkpointable Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> Checkpointable<B> for CatcherPolicy<B> {
+impl Checkpointable for CatcherPolicy {
     fn checkpoint_name(&self) -> &str {
         "catcher_policy"
     }
@@ -1173,7 +1156,7 @@ impl<B: AutodiffBackend> Checkpointable<B> for CatcherPolicy<B> {
         .with_training_state(self.step_count, 0, self.noise_std as f32, 0.0)
     }
 
-    fn model(&self) -> &impl Module<B> {
+    fn model(&self) -> &impl Module {
         &self.actor
     }
 }
@@ -1182,11 +1165,11 @@ impl<B: AutodiffBackend> Checkpointable<B> for CatcherPolicy<B> {
 // BatchedActionSelector Implementation
 // ============================================================================
 
-impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for CatcherPolicy<B> {
+impl burnme_rly::traits::BatchedActionSelector for CatcherPolicy {
     fn select_actions_batched(
         &self,
         observations: &[Vec<f64>],
-        device: &B::Device,
+        device: &Device,
         action_dim: usize,
         epsilon: f32,
     ) -> Vec<usize> {
@@ -1207,7 +1190,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for Catche
         // Add exploration noise in continuous space before quantizing.
         let actions_explored = if epsilon > 0.0 {
             let batch_size = observations.len();
-            let noise = Tensor::<B, 2>::random(
+            let noise = Tensor::<2>::random(
                 [batch_size, 1],
                 Distribution::Normal(0.0, epsilon as f64),
                 device,
@@ -1230,7 +1213,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for Catche
         // Burn 0.21 does not expose Tensor::round(), so we use the exact
         // `add_scalar(0.5).int()` fallback: mapped values are >= 0, so this is
         // equivalent to round-half-up for non-negative values.
-        let actions_int: Tensor<B, 1, Int> = indices_f
+        let actions_int: Tensor<1, Int> = indices_f
             .add_scalar(0.5)
             .clamp(0.0, max_index)
             .int()
@@ -1260,7 +1243,7 @@ impl<B: AutodiffBackend> burnme_rly::traits::BatchedActionSelector<B> for Catche
 ///
 /// # Returns
 /// * Tensor of shape [1, state_dim]
-fn state_to_tensor<B: Backend>(state: &State, device: &B::Device) -> Tensor<B, 2> {
+fn state_to_tensor(state: &State, device: &Device) -> Tensor<2> {
     match state {
         State::Raw(data) => {
             // Pad or truncate to 128 elements
@@ -1294,21 +1277,17 @@ fn state_to_tensor<B: Backend>(state: &State, device: &B::Device) -> Tensor<B, 2
 /// Blend one target parameter toward an online parameter using Polyak averaging.
 ///
 /// θ' ← τ·θ_online + (1 - τ)·θ_target
-fn soft_update_param<B2: Backend, const D: usize>(
-    target: &Param<Tensor<B2, D>>,
-    online: &Param<Tensor<B2, D>>,
+fn soft_update_param<const D: usize>(
+    target: &Param<Tensor<D>>,
+    online: &Param<Tensor<D>>,
     tau: f64,
-) -> Param<Tensor<B2, D>> {
+) -> Param<Tensor<D>> {
     let blended = target.val() * (1.0 - tau) + online.val() * tau;
     Param::initialized(ParamId::new(), blended)
 }
 
 /// Blend one target Linear layer toward an online layer using Polyak averaging.
-fn soft_update_linear<B2: Backend>(
-    target: &Linear<B2>,
-    online: &Linear<B2>,
-    tau: f64,
-) -> Linear<B2> {
+fn soft_update_linear(target: &Linear, online: &Linear, tau: f64) -> Linear {
     Linear {
         weight: soft_update_param(&target.weight, &online.weight, tau),
         bias: match (&target.bias, &online.bias) {
@@ -1321,13 +1300,7 @@ fn soft_update_linear<B2: Backend>(
 }
 
 /// Tuple of tensors returned by `batch_to_tensors`.
-type TensorBatch<B> = (
-    Tensor<B, 2>,
-    Tensor<B, 2>,
-    Tensor<B, 1>,
-    Tensor<B, 2>,
-    Tensor<B, 1>,
-);
+type TensorBatch = (Tensor<2>, Tensor<2>, Tensor<1>, Tensor<2>, Tensor<1>);
 
 /// Convert batch of transitions to tensors
 ///
@@ -1337,7 +1310,7 @@ type TensorBatch<B> = (
 ///
 /// # Returns
 /// * (states, actions, rewards, next_states, dones) tensors
-fn batch_to_tensors<B: Backend>(batch: &[Transition], device: &B::Device) -> TensorBatch<B> {
+fn batch_to_tensors(batch: &[Transition], device: &Device) -> TensorBatch {
     let batch_size = batch.len();
 
     // Collect data
@@ -1422,17 +1395,15 @@ fn batch_to_tensors<B: Backend>(batch: &[Transition], device: &B::Device) -> Ten
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::{Autodiff, NdArray};
     use burnme_rly::traits::BatchedActionSelector;
 
     // Test backend with autodiff for policy tests
-    type TestBackend = Autodiff<NdArray>;
 
     #[test]
     fn test_actor_forward() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = ActorConfig::new();
-        let actor: Actor<NdArray> = config.init(&device);
+        let actor: Actor = config.init(&device);
 
         // Create dummy state [batch=1, state_dim=128]
         let state = Tensor::zeros([1, 128], &device);
@@ -1451,9 +1422,9 @@ mod tests {
 
     #[test]
     fn test_critic_forward() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
         let config = CriticConfig::new();
-        let critic: Critic<NdArray> = config.init(&device);
+        let critic: Critic = config.init(&device);
 
         // Create dummy inputs
         let state = Tensor::zeros([1, 128], &device);
@@ -1474,8 +1445,8 @@ mod tests {
 
     #[test]
     fn test_catcher_policy_creation() {
-        let device = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
 
         assert_eq!(policy.state_dim, 128);
         assert_eq!(policy.action_dim, 1);
@@ -1486,8 +1457,8 @@ mod tests {
 
     #[test]
     fn test_action_selection() {
-        let device = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
 
         // Test with Features state
         let state = State::Features(vec![1.0; 128]);
@@ -1524,8 +1495,8 @@ mod tests {
 
     #[test]
     fn test_action_selection_no_noise() {
-        let device = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
 
         let state = State::Features(vec![0.5; 128]);
         let action = policy.select_action_with_noise(&state, false);
@@ -1538,28 +1509,28 @@ mod tests {
 
     #[test]
     fn test_state_to_tensor_conversion() {
-        let device = Default::default();
+        let device = Device::flex().autodiff();
 
         // Test Raw state conversion
         let raw_state = State::Raw(vec![1.0; 100]); // Shorter than 128
-        let tensor = state_to_tensor::<NdArray>(&raw_state, &device);
+        let tensor = state_to_tensor(&raw_state, &device);
         assert_eq!(tensor.dims(), [1, 128]);
 
         // Test Features state conversion
         let feat_state = State::Features(vec![0.5; 200]); // Longer than 128
-        let tensor = state_to_tensor::<NdArray>(&feat_state, &device);
+        let tensor = state_to_tensor(&feat_state, &device);
         assert_eq!(tensor.dims(), [1, 128]);
 
         // Test Empty state
         let empty_state = State::Empty;
-        let tensor = state_to_tensor::<NdArray>(&empty_state, &device);
+        let tensor = state_to_tensor(&empty_state, &device);
         assert_eq!(tensor.dims(), [1, 128]);
     }
 
     #[test]
     fn test_policy_type() {
-        let device = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
 
         assert_eq!(policy.policy_type(), PolicyType::Catcher);
         assert_eq!(policy.action_dim(), 1);
@@ -1567,8 +1538,8 @@ mod tests {
 
     #[test]
     fn test_soft_update_moves_target() {
-        let device = Default::default();
-        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = Device::flex().autodiff();
+        let mut policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
 
         // Snapshot a target actor weight before the soft update.
         let target_before: f32 = policy
@@ -1656,17 +1627,15 @@ mod tests {
 
     #[test]
     fn test_catcher_save_load_checkpoint_roundtrip() {
-        use burn::backend::ndarray::NdArrayDevice;
-
-        let device: NdArrayDevice = Default::default();
-        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 32);
+        let device = Device::flex().autodiff();
+        let mut policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 32);
 
         // Take one training step so step_count and weights differ from a fresh init.
-        let states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
-        let actions = Tensor::<TestBackend, 2>::zeros([4, 1], &device);
-        let rewards = Tensor::<TestBackend, 1>::zeros([4], &device);
-        let next_states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
-        let dones = Tensor::<TestBackend, 1>::zeros([4], &device);
+        let states = Tensor::<2>::zeros([4, 32], &device);
+        let actions = Tensor::<2>::zeros([4, 1], &device);
+        let rewards = Tensor::<1>::zeros([4], &device);
+        let next_states = Tensor::<2>::zeros([4, 32], &device);
+        let dones = Tensor::<1>::zeros([4], &device);
         policy.train_ddpg(states, actions, rewards, next_states, dones);
         let saved_step_count = policy.step_count;
         assert!(
@@ -1686,13 +1655,13 @@ mod tests {
             .save_checkpoint(checkpoint_path.to_str().unwrap())
             .expect("CatcherPolicy::save_checkpoint should succeed");
 
-        assert!(checkpoint_path.join("actor.mpk").exists());
-        assert!(checkpoint_path.join("critic.mpk").exists());
-        assert!(checkpoint_path.join("target_actor.mpk").exists());
-        assert!(checkpoint_path.join("target_critic.mpk").exists());
+        assert!(checkpoint_path.join("actor.bpk").exists());
+        assert!(checkpoint_path.join("critic.bpk").exists());
+        assert!(checkpoint_path.join("target_actor.bpk").exists());
+        assert!(checkpoint_path.join("target_critic.bpk").exists());
         assert!(checkpoint_path.join("metadata.json").exists());
 
-        let mut fresh_policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 32);
+        let mut fresh_policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 32);
         fresh_policy
             .load_checkpoint(checkpoint_path.to_str().unwrap())
             .expect("CatcherPolicy::load_checkpoint should succeed");
@@ -1717,8 +1686,8 @@ mod tests {
 
     #[test]
     fn test_batched_select_sigma_zero_deterministic() {
-        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = burn::tensor::Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
         let action_dim = 10usize;
 
@@ -1754,8 +1723,8 @@ mod tests {
     fn test_batched_select_sigma_explores() {
         use std::collections::HashSet;
 
-        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = burn::tensor::Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 8];
         let action_dim = 10usize;
 
@@ -1785,8 +1754,8 @@ mod tests {
 
     #[test]
     fn test_batched_select_bounds() {
-        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = burn::tensor::Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
         let observations: Vec<Vec<f64>> = vec![vec![0.5; 128]; 64];
         let action_dim = 10usize;
 
@@ -1817,8 +1786,8 @@ mod tests {
         // a finite critic MSE.
         use burnme_rly::buffer::Transition;
 
-        let device: burn::backend::ndarray::NdArrayDevice = Default::default();
-        let mut policy: CatcherPolicy<TestBackend> = CatcherPolicy::new(device, 128);
+        let device = burn::tensor::Device::flex().autodiff();
+        let mut policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 128);
 
         // Build a small batch of padded/zero transitions with state_dim 128.
         let transitions: Vec<Transition> = (0..4)
@@ -1832,11 +1801,8 @@ mod tests {
                 )
             })
             .collect();
-        let batch = burnme_rly::buffer::TensorTransitionBatch::<TestBackend>::from_transitions(
-            &transitions,
-            128,
-            &device,
-        );
+        let batch =
+            burnme_rly::buffer::TensorTransitionBatch::from_transitions(&transitions, 128, &device);
 
         assert_eq!(policy.step_count, 0);
 

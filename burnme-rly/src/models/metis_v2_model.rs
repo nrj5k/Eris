@@ -6,25 +6,25 @@
 use burn::module::Module;
 use burn::nn::{Linear, LinearConfig};
 use burn::tensor::activation::{relu, sigmoid};
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
 use burn::tensor::Tensor;
 
 /// Concrete MetisV2 model with fused bandit + DQN
 #[derive(Module, Debug)]
-pub struct MetisV2Model<B: Backend> {
+pub struct MetisV2Model {
     // Bandit layers
-    pub bandit_fc1: Linear<B>,
-    pub bandit_fc2: Linear<B>,
-    pub bandit_feature_head: Linear<B>,
-    pub bandit_score_head: Linear<B>,
+    pub bandit_fc1: Linear,
+    pub bandit_fc2: Linear,
+    pub bandit_feature_head: Linear,
+    pub bandit_score_head: Linear,
 
     // DQN layers (dueling architecture)
-    pub dqn_fc1: Linear<B>,
-    pub dqn_fc2: Linear<B>,
-    pub dqn_value_fc1: Linear<B>,
-    pub dqn_value_fc2: Linear<B>,
-    pub dqn_advantage_fc1: Linear<B>,
-    pub dqn_advantage_fc2: Linear<B>,
+    pub dqn_fc1: Linear,
+    pub dqn_fc2: Linear,
+    pub dqn_value_fc1: Linear,
+    pub dqn_value_fc2: Linear,
+    pub dqn_advantage_fc1: Linear,
+    pub dqn_advantage_fc2: Linear,
 
     // Dimensions
     pub state_dim: usize,
@@ -32,14 +32,9 @@ pub struct MetisV2Model<B: Backend> {
     pub action_dim: usize,
 }
 
-impl<B: Backend> MetisV2Model<B> {
+impl MetisV2Model {
     /// Create new MetisV2Model with given dimensions
-    pub fn new(
-        state_dim: usize,
-        feature_dim: usize,
-        action_dim: usize,
-        device: &B::Device,
-    ) -> Self {
+    pub fn new(state_dim: usize, feature_dim: usize, action_dim: usize, device: &Device) -> Self {
         // Bandit: state_dim -> 64 -> 128 -> feature_dim + 1 (score)
         let bandit_fc1 = LinearConfig::new(state_dim, 64).init(device);
         let bandit_fc2 = LinearConfig::new(64, 128).init(device);
@@ -73,7 +68,7 @@ impl<B: Backend> MetisV2Model<B> {
 
     /// Single fused forward pass
     /// Returns: (features, importance, q_values)
-    pub fn forward(&self, states: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>, Tensor<B, 2>) {
+    pub fn forward(&self, states: Tensor<2>) -> (Tensor<2>, Tensor<2>, Tensor<2>) {
         let batch_size = states.shape()[0];
 
         // Bandit forward
@@ -107,16 +102,11 @@ impl<B: Backend> MetisV2Model<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::autodiff::Autodiff;
-    use burn::backend::NdArray;
-
-    type TestBackend = Autodiff<NdArray>;
-    type InnerBackend = NdArray;
 
     #[test]
     fn test_metis_v2_model_creation() {
-        let device = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(32, 20, 10, &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(32, 20, 10, &device);
         assert_eq!(model.state_dim, 32);
         assert_eq!(model.feature_dim, 20);
         assert_eq!(model.action_dim, 10);
@@ -124,9 +114,9 @@ mod tests {
 
     #[test]
     fn test_metis_v2_forward() {
-        let device = Default::default();
-        let model = MetisV2Model::<TestBackend>::new(32, 20, 10, &device);
-        let states = Tensor::<TestBackend, 2>::zeros([4, 32], &device);
+        let device = Device::flex().autodiff();
+        let model = MetisV2Model::new(32, 20, 10, &device);
+        let states = Tensor::<2>::zeros([4, 32], &device);
         let (features, importance, q_values) = model.forward(states);
         assert_eq!(features.dims(), [4, 20]);
         assert_eq!(importance.dims(), [4, 1]);
@@ -135,9 +125,11 @@ mod tests {
 
     #[test]
     fn test_metis_v2_model_inner_forward() {
-        let device = Default::default();
-        let model = MetisV2Model::<InnerBackend>::new(32, 20, 10, &device);
-        let states = Tensor::<InnerBackend, 2>::zeros([4, 32], &device);
+        // burn 0.22: there is no separate inner-module type anymore; this
+        // now pins forward() on a PLAIN (non-autodiff) device.
+        let device = Device::flex();
+        let model = MetisV2Model::new(32, 20, 10, &device);
+        let states = Tensor::<2>::zeros([4, 32], &device);
         let (features, importance, q_values) = model.forward(states);
         assert_eq!(features.dims(), [4, 20]);
         assert_eq!(importance.dims(), [4, 1]);

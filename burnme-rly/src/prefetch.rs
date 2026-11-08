@@ -20,22 +20,22 @@
 //! it's already on GPU.
 
 use crate::buffer::{HybridRingBuffer, TensorTransitionBatch};
-use burn::tensor::backend::Backend;
+use burn::tensor::Device;
 
 /// Double-buffer prefetch for HybridRingBuffer → GPU batch preparation.
 ///
 /// Holds two slots: `current` (being used for training) and `prefetch`
 /// (being prepared in background). The `swap()` method moves prefetch→current.
-pub struct PrefetchBuffer<B: Backend> {
+pub struct PrefetchBuffer {
     /// Currently active batch (used for training)
-    current: Option<TensorTransitionBatch<B>>,
+    current: Option<TensorTransitionBatch>,
     /// Prefetched batch (prepared while current was training)
-    prefetch: Option<TensorTransitionBatch<B>>,
+    prefetch: Option<TensorTransitionBatch>,
     /// Whether a prefetch is pending
     _prefetch_pending: bool,
 }
 
-impl<B: Backend> PrefetchBuffer<B> {
+impl PrefetchBuffer {
     /// Create a new empty prefetch buffer.
     pub fn new() -> Self {
         Self {
@@ -60,9 +60,9 @@ impl<B: Backend> PrefetchBuffer<B> {
     /// * `device` - GPU device for tensor creation
     pub fn submit_prefetch(
         &mut self,
-        buffer: &HybridRingBuffer<B>,
+        buffer: &HybridRingBuffer,
         batch_size: usize,
-        device: &B::Device,
+        device: &Device,
     ) {
         // Don't submit if there's already a pending prefetch
         if self._prefetch_pending {
@@ -94,19 +94,19 @@ impl<B: Backend> PrefetchBuffer<B> {
     /// # Returns
     /// * `Some(&TensorTransitionBatch)` if a prefetched batch is available
     /// * `None` if no prefetch was ready (fall back to synchronous sample)
-    pub fn swap(&mut self) -> Option<&TensorTransitionBatch<B>> {
+    pub fn swap(&mut self) -> Option<&TensorTransitionBatch> {
         self.current = self.prefetch.take();
         self._prefetch_pending = false;
         self.current.as_ref()
     }
 
     /// Get reference to the current batch.
-    pub fn current(&self) -> Option<&TensorTransitionBatch<B>> {
+    pub fn current(&self) -> Option<&TensorTransitionBatch> {
         self.current.as_ref()
     }
 
     /// Take ownership of the current batch (for training).
-    pub fn take_current(&mut self) -> Option<TensorTransitionBatch<B>> {
+    pub fn take_current(&mut self) -> Option<TensorTransitionBatch> {
         self.current.take()
     }
 
@@ -116,7 +116,7 @@ impl<B: Backend> PrefetchBuffer<B> {
     }
 }
 
-impl<B: Backend> Default for PrefetchBuffer<B> {
+impl Default for PrefetchBuffer {
     fn default() -> Self {
         Self::new()
     }
@@ -125,21 +125,18 @@ impl<B: Backend> Default for PrefetchBuffer<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::backend::NdArray;
-
-    type TestBackend = NdArray;
 
     #[test]
     fn test_prefetch_buffer_new() {
-        let buffer = PrefetchBuffer::<TestBackend>::new();
+        let buffer = PrefetchBuffer::new();
         assert!(buffer.current().is_none());
         assert!(!buffer.is_prefetch_ready());
     }
 
     #[test]
     fn test_prefetch_buffer_submit_and_swap() {
-        let device = Default::default();
-        let mut ring_buffer = HybridRingBuffer::<TestBackend>::new(100, 4);
+        let device = Device::flex().autodiff();
+        let mut ring_buffer = HybridRingBuffer::new(100, 4);
         ring_buffer.fill_random(50, 10, 4);
 
         let mut prefetch = PrefetchBuffer::new();
@@ -156,7 +153,7 @@ mod tests {
 
     #[test]
     fn test_prefetch_buffer_no_prefetch_swap() {
-        let mut prefetch = PrefetchBuffer::<TestBackend>::new();
+        let mut prefetch = PrefetchBuffer::new();
         let result = prefetch.swap();
         assert!(result.is_none());
     }

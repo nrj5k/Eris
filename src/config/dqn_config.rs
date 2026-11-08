@@ -4,6 +4,7 @@
 //! with optional dueling architecture support.
 
 use crate::error::Result;
+use burn::tensor::Device;
 use std::fmt;
 
 /// Configuration for Q-Network with dueling architecture
@@ -94,10 +95,7 @@ impl DQNConfig {
     /// # Returns
     /// Initialized QNetwork with random weights
     #[allow(deprecated)]
-    pub fn init<B: burn::prelude::Backend>(
-        &self,
-        device: &B::Device,
-    ) -> crate::models::QNetwork<B> {
+    pub fn init(&self, device: &Device) -> crate::models::QNetwork {
         log::info!(
             "Initializing DQN with config: input={}, hidden={:?}, actions={}, dueling={}",
             self.input_dim,
