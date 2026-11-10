@@ -21,17 +21,16 @@ verified against the cited file:line. Nothing here is aspirational.
 | coordinator | metis-v2, dqn, catcher, bandit | burnme-rly GpuTrainingCoordinator | VecEnv, 32 envs in production |
 | light-loop | tiered-lru, rlcm, cacheus | shared `run_light_loop` | one IOBufferEnv |
 
-**Coordinator regime.** The four NN policies dispatch to
-`run_metis_v2_training` (src/bin/train_model.rs:693), `run_catcher_training`
-(:1337), `run_dqn_training` (:1593), and `run_bandit_coordinator_training`
-(:1878). Each builds a `VecEnv` from `args.num_envs` (CLI default 16,
-src/bin/train_model.rs:163-164; production passes NUM_ENVS=32,
-scripts/run_experiments.sh:40 and :128) and hands it to the generic
-`burnme_rly::coordinator::GpuTrainingCoordinator` (train_model.rs:794, 1432,
-1720, 2009). Every run prints exactly one `[TRAIN-METHOD] coordinator` line
-(train_model.rs:709, 1351, 1609, 1894) and writes
-`"training_method": "coordinator"` into its results JSON (train_model.rs:855,
-1526, 1811, 2103).
+**Coordinator regime.** The four NN policies dispatch to four thin
+policy-specific wrappers (`run_metis_v2_training`, `run_catcher_training`,
+`run_dqn_training`, `run_bandit_coordinator_training`) that all share the
+consolidated `run_coordinator_training` template introduced in the 2026-11-10
+KISS/DRY pass (src/bin/train_model.rs). The template builds a `VecEnv` from
+`args.num_envs` (CLI default 16, src/bin/train_model.rs:163-164; production
+passes NUM_ENVS=32, scripts/run_experiments.sh:40 and :128) and hands it to the
+generic `burnme_rly::coordinator::GpuTrainingCoordinator`. Every run prints
+exactly one `[TRAIN-METHOD] coordinator` line and writes
+`"training_method": "coordinator"` into its results JSON.
 
 **Light-loop regime.** The three non-NN baselines route through one shared
 runner, `run_light_loop` (src/bin/train_model.rs:2170), which creates a
@@ -83,18 +82,21 @@ aggregated into one number (see the bandit family note, ENV_SEMANTICS §10).
 
 Default methods: `full_batch_size` (defaults to `batch_size()`, traits.rs:
 219-221), `update_epsilon` (defaults to `decay_exploration()`, :238-240),
-`maybe_update_target` (fires when `step_count % target_update_freq == 0`,
-:248-252), and `train_step_gpu_native_with_prefetch` (:169-185), the
-double-buffering path that trains a prefetched batch and then increments,
-updates the target, and decays ε. The blanket `GpuTrainableExt`
-(traits.rs:276-327) adds `effective_batch_size` (:281-295) and
-`effective_batch_size_with_config` (:305-323) — warmup-aware batch sizing
-that also flips `warmup_complete` once the buffer reaches the full batch.
+and `maybe_update_target` (fires when `step_count % target_update_freq == 0`,
+:248-252). The `train_step_gpu_native_with_prefetch` override was removed
+in the 2026-11-10 KISS/DRY pass; policies keep the trait default
+`train_step_gpu_native` and supply only `train_step_gpu` / their own
+`train_step_gpu_impl`. The blanket `GpuTrainableExt` (traits.rs:276-327)
+adds `effective_batch_size` (:281-295) and `effective_batch_size_with_config`
+(:305-323) — warmup-aware batch sizing that also flips `warmup_complete` once
+the buffer reaches the full batch.
 The coordinator additionally bounds the agent by `BatchedActionSelector`
 (coordinator.rs:212; trait at traits.rs:332-350) and the env by
-`VecEnvironment` (coordinator.rs:213; trait at traits.rs:355-419);
-eris re-exports the burnme-rly `BatchedActionSelector` (src/training/
-gpu_coordinator.rs:87) so the eris-side policy impls satisfy the bound.
+`VecEnvironment` (coordinator.rs:213; trait at traits.rs:355-419). The eris-side
+policy impls import `burnme_rly::traits::BatchedActionSelector` directly
+(src/policies/bandit_policy.rs:227, src/policies/dqn_policy.rs:912,
+src/policies/catcher.rs:1022); the old eris `src/training/gpu_coordinator.rs`
+re-export was removed in review remediation P3.
 
 **Invariant: `step_count` increments ONCE per batched gradient step.** A
 native step that cannot sample (insufficient buffer) must return `None`

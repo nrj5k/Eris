@@ -1,3 +1,5 @@
+> **ARCHIVED / SUPERCEDED.** This document is from an early dependency-refactor era and is planned for `docs/archive/`. See `docs/archive/index.md` and `docs/REVIEW_REMEDIATION_PLAN.md` for the current state.
+
 # Refactor Summary
 
 ## What Was Done

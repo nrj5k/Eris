@@ -1,3 +1,5 @@
+> **ARCHIVED / SUPERCEDED.** This document is from the Burn 0.20 / early-implementation era and is planned for `docs/archive/`. See `docs/archive/index.md` and `docs/REVIEW_REMEDIATION_PLAN.md` for the current state.
+
 # Eris Implementation Summary
 
 ## Executive Summary

@@ -238,3 +238,40 @@ After Phase C, the tree was migrated from burn 0.21 to **0.22.1** (branch
 - **CUDA:** burn 0.22's cuda feature is cubecl-based (no cudarc — the
   0.21 toolkit-version pinning is obsolete); verification noted in the
   commit message.
+
+## 8. Round 2 (2026-11-10) — KISS/DRY remediation
+
+This section records the follow-on truth pass and the decisions taken
+on 2026-11-10 after the v2 review remediation had landed.
+
+### 8.1 Landed KISS/DRY fixes (all uncommitted on the working tree)
+
+| ID | File(s) | Fix | Rationale |
+|---|---|---|---|
+| E1 | `src/bin/train_model.rs` | The four coordinator-policy runners (`run_metis_v2_training`, `run_catcher_training`, `run_dqn_training`, `run_bandit_coordinator_training`) were consolidated into one shared `run_coordinator_training` template; the policy-specific wrappers now only supply the small behavioral surface that still differs (checkpoint format, epsilon readout, final metrics, optional frozen/load logic). | Eliminates duplicated VecEnv construction, coordinator setup, checkpoint-prefix handling, and results-JSON plumbing across the four NN paths. The template follows the `run_light_loop` pattern already used for the non-NN baselines. |
+| A6 | `src/policies/bandit_policy.rs` | `CachePolicy::update()` for the standalone bandit is now a deliberate no-op. | Bandit trains only through the coordinator batch path (`train_step_gpu_impl`). The old light-loop path used `(reward+1)/2` targets and re-initialized Adam on every step, which was the M2 bug class. |
+| A1+A2 | `src/policies/catcher.rs`, `src/policies/dqn_policy.rs` | `CatcherPolicy` now has a single `train_step_gpu_impl`; the dead `_q_values` critic forward was removed. `DQNPolicy`'s `train_step_gpu_native_with_prefetch` override was deleted; it keeps the trait default. | Removes dead code and duplicate training paths, matching the bandit/MetisV2 pattern of one batch impl + trait-default native step. |
+| B5 | `src/training/checkpoint.rs` | Functions are re-exported from `burnme-rly`; `DQNCheckpointHelper` was deleted. | `DQNCheckpointHelper`'s `.mpk` delete was a silent no-op after the 0.22 burnpack (`.bpk`) migration. Re-exporting avoids duplicating the checkpoint format between crates. |
+
+### 8.2 Decision register (in-flight / adopted 2026-11-10)
+
+| ID | Ruling | Status | Consequence |
+|---|---|---|---|
+| #2 | Pick a canonical `target_update_freq` for DQN and wire it consistently. | **BEING APPLIED SEPARATELY** by another wave; do not document a fixed value here. | Will close the current mismatch between `DQNPolicy` default (1000) and any CLI-independent production value. |
+| #3 | Enable multi-layer / deeper network configuration in the production coordinator path. | In-flight; architectural change tracked separately. | Out of scope for this docs pass; do not document a final shape. |
+| #5 | Disable unused modules and bench-only artifacts to reduce the live surface and compile-time dead weight. | Adopted; sweep in progress on the working tree. | The following units are retired/disabled: `gymnasia` dependency; eris `src/rl/` husk; eris `src/trainers/` shim (except `trainers/base.rs`, which keeps `TrainerConfigBase` live); `transition_batcher`; `burn_metrics.rs`; test-only `BufferEnv`; profiling macros except `init_tracy`; `device::is_backend_available`; burnme-rly stratified-warmup fillers plus their test; burnme-rly bench-only trainers (`DQNTrainer`, `MetisTrainer`, `PpoTrainer`, `PpoModel`) and `benches/rl_comparison.rs` (`burnme-rly/src/trainers/base.rs` remains live). Three diagnostic binaries (`ring_buffer_perf`, `test_env_only`, `train_inference`) are stubbed with disabled notices. |
+| F7 | Refresh the `burn_metrics.rs` keep-ruling. | Adopted. | The earlier audit kept `burn_metrics.rs` because it had correct Burn `Metric` implementations. Since the supervised `Learner`/`TrainStep` pipeline it served has been removed entirely (the `burn_trainer.rs` placeholder was a silently-wrong learner), the keep-ruling is superseded: `burn_metrics.rs` is retired along with the Learner. `checkpoint.rs` remains live as a thin re-export from `burnme-rly`. |
+
+### 8.3 Docs changes from this pass
+
+- Archived era-stale docs into `docs/archive/` (see `docs/archive/index.md`);
+  kept `docs/ARCHITECTURE.md` as the canonical architecture doc and archived
+  the lower-case `docs/architecture.md` twin.
+- Removed false `gymnasia::core::Env` claims from `docs/ARCHITECTURE.md`,
+  `docs/API.md`, and `docs/IMPLEMENTATION_PLAN.md`.
+- Updated `docs/TRAINING_REGIMES.md` and `docs/POLICY_CATALOGUE.md` to reflect
+  the consolidated `run_coordinator_training` template and the removal of
+  `train_step_gpu_native_with_prefetch`.
+- Updated `README.md` to list the retired units, correct the benchmark
+  description, mark the disabled diagnostic binaries, and refresh the F7
+  `burn_metrics.rs` ruling.

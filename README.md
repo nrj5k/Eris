@@ -174,11 +174,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+> **Legacy example.** The snippet above uses the old 3-argument
+> `IOBufferEnv::new` and the legacy `CombinedAgent` API. The current
+> `IOBufferEnv::new` signature takes trace format, `max_steps`,
+> normalization limits, `noise_std`, and `cache_fraction`; production
+> training is driven by the `train_model` CLI (see below). A programmatic
+> API refresh is tracked in the docs backlog.
+
 ### Running the Demo
 
 ```bash
 # Full training
-cargo run --bin train -- --episodes 500 --output results/
+cargo run --bin train_model -- --episodes 128 --output results/
 ```
 
 ## Project Structure
@@ -192,9 +199,9 @@ eris/
 │   │   ├── train_model.rs       # Main training CLI (all 8 policies)
 │   │   ├── verify_checkpoint.rs # Checkpoint artifact provenance tool
 │   │   ├── online_inference.rs  # Online-adapt inference prototype
-│   │   ├── train_inference.rs   # NdArray inference diagnostic
-│   │   ├── test_env_only.rs     # Environment-only diagnostic
-│   │   └── ring_buffer_perf.rs  # Buffer sampling micro-bench
+│   │   ├── train_inference.rs   # (disabled/retired 2026-11-10, decision #5)
+│   │   ├── test_env_only.rs     # (disabled/retired 2026-11-10, decision #5)
+│   │   └── ring_buffer_perf.rs  # (disabled/retired 2026-11-10, decision #5)
 │   ├── config/         # Builder-pattern configs (bandit/dqn/combined/training)
 │   ├── config_old.rs   # Legacy tier TOML config (live: env/tier/features)
 │   ├── error.rs        # Error types
@@ -205,12 +212,12 @@ eris/
 │   ├── space/          # BoxSpace / DiscreteSpace
 │   ├── tier/           # Tier storage + selector
 │   ├── trace/          # Recorder CSV + dftracer (.pfw.gz) readers
-│   ├── training/       # CombinedAgent (legacy), HybridRingBuffer, checkpointing, metrics
+│   ├── training/       # CombinedAgent (legacy), HybridRingBuffer, checkpoint re-exports from burnme-rly
 │   ├── burnme-rly note: the production coordinator lives in the burnme-rly
 │   │   workspace member (GpuTrainingCoordinator, MetisV2Policy, buffers)
 │   └── utils/          # dispatch_training! macro, timing, backend diagnostics
 ├── tests/              # 13 integration suites (models, policies, env, features, dims, param counts)
-├── benches/            # CPU tensor-staging bench
+├── benches/            # `batch_size_bench`: CPU tensor-staging / buffer-sampling micro-bench
 ├── config/
 │   └── tiers.toml      # Tier configuration (physical 10x ladder)
 ├── recorder-csv/       # Trace files (untracked; large)
@@ -218,6 +225,16 @@ eris/
 ├── docs/               # Semantics/protocol/plan docs (this tree)
 └── checkpoints/        # Saved models (untracked)
 ```
+
+**Units retired/disabled by the 2026-11-10 decision-#5 sweep:** `gymnasia`
+dependency; eris `src/rl/` husk; eris `src/trainers/` shim (except
+`trainers/base.rs`, which keeps `TrainerConfigBase` live); `transition_batcher`;
+`burn_metrics.rs`; test-only `BufferEnv`; profiling macros except `init_tracy`;
+`device::is_backend_available`; burnme-rly stratified-warmup fillers plus their
+test; burnme-rly bench-only trainers (`DQNTrainer`, `MetisTrainer`,
+`PpoTrainer`, `PpoModel`) and `benches/rl_comparison.rs` (`burnme-rly/src/
+trainers/base.rs` remains live). These files still appear in the tree while the
+sweep is in flight; the listing above documents the intended live surface.
 
 ## Configuration
 
@@ -287,12 +304,20 @@ description = "Cold storage - tape archive"
 |----------|-------------|
 | [README.md](README.md) | This file - project overview |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System architecture deep dive |
-| [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | Implementation details |
-| [TRAINING_GUIDE.md](TRAINING_GUIDE.md) | Training usage guide |
-| [MODEL_ARCHITECTURE.md](MODEL_ARCHITECTURE.md) | Neural network details |
-| [TESTING.md](TESTING.md) | Testing guide |
-| [DEVELOPMENT.md](DEVELOPMENT.md) | Developer guide |
-| [FINAL_SUMMARY.md](FINAL_SUMMARY.md) | Completion report |
+| [TRAINING_REGIMES.md](docs/TRAINING_REGIMES.md) | Coordinator vs. light-loop training contract |
+| [ENV_SEMANTICS.md](docs/ENV_SEMANTICS.md) | Environment, reward, and feature semantics |
+| [REVIEW_REMEDIATION_PLAN.md](docs/REVIEW_REMEDIATION_PLAN.md) | v2 review rulings, work packages, and migration record |
+| [TRAINING_GUIDE.md](docs/TRAINING_GUIDE.md) | Training usage guide |
+| [MODEL_ARCHITECTURE.md](docs/MODEL_ARCHITECTURE.md) | Neural network details |
+| [POLICY_CATALOGUE.md](docs/POLICY_CATALOGUE.md) | Per-paper-row policy reference |
+| [TESTING.md](docs/TESTING.md) | Testing guide |
+| [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Developer guide |
+
+Era-stale docs (`GPU_DIAGNOSIS_SUMMARY.md`, `GPU_DIAGNOSTIC_GUIDE.md`,
+`AMD_780M_OPTIMIZATION.md`, `IMPLEMENTATION_SUMMARY.md`,
+`IMPLEMENTATION_SUMMARY_v1.md`, `FINAL_SUMMARY.md`, `REFACTOR_SUMMARY.md`,
+and the lower-case `architecture.md` twin) are moved to
+[`docs/archive/`](docs/archive/index.md).
 
 ## Available Policies
 
@@ -659,7 +684,10 @@ network) — a silently-wrong learner. The dead module tree
 (`burn_trainer`, `burn_dataloader`, `burn_callbacks`, eris's
 `gpu_coordinator`, the `train_agent` family) is deleted; production
 training runs on burnme-rly's `GpuTrainingCoordinator`, which implements
-the RL loop directly. `burn_metrics.rs` (correct `Metric` impls) and
-`checkpoint.rs` (Burn recorder) remain, as the earlier audit concluded.
-See `docs/REVIEW_REMEDIATION_PLAN.md` for the full remediation record.
+the RL loop directly. The 2026-11-10 F7 ruling refreshes the earlier
+keep-ruling for `burn_metrics.rs`: the Burn `Learner`/`TrainStep` pipeline
+it supported has been removed entirely, so `burn_metrics.rs` is also
+retired/disabled by the decision-#5 sweep. Only `checkpoint.rs`
+(`save_checkpoint`/`load_checkpoint` re-exported from burnme-rly) remains
+live. See `docs/REVIEW_REMEDIATION_PLAN.md` for the full remediation record.
 

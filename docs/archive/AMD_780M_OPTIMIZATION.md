@@ -1,3 +1,7 @@
+> **ARCHIVED / SUPERCEDED.** This document is from an earlier era and is
+> planned for `docs/archive/`. See `docs/archive/index.md` for the canonical
+> doc set.
+
 # AMD Radeon 780M (iGPU) Optimization Guide
 
 This guide provides optimal settings for training on AMD integrated GPUs using the WGPU backend.

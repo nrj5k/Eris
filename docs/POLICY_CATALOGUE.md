@@ -78,7 +78,8 @@ make_figures_data.py DETERMINISTIC :46-54; ENV_SEMANTICS §10).
 
 **Files.** burnme-rly/src/models/metis_v2_model.rs (fused model),
 burnme-rly/src/models/metis_v2_policy.rs (config, policy, GpuTrainable,
-batched selector), src/bin/train_model.rs:693 (`run_metis_v2_training`),
+batched selector), src/bin/train_model.rs (`run_metis_v2_training`, a thin
+wrapper around the shared `run_coordinator_training` template),
 burnme-rly/src/coordinator.rs (shared coordinator loop).
 
 **Model (metis_v2_model.rs:35-72).** `MetisV2Model::new(state_dim,
@@ -153,8 +154,8 @@ name "Metis" (SPEC_DUAL_TIMESCALE.md:10); color #0072B2, marker o
 
 **Files.** src/policies/dqn_policy.rs (policy, config, GpuTrainable,
 selector), src/models/dqn.rs (dueling QNetwork), src/policies/td_loss.rs,
-src/policies/exploration.rs, src/bin/train_model.rs:1593
-(`run_dqn_training`).
+src/policies/exploration.rs, src/bin/train_model.rs (`run_dqn_training`, a thin
+wrapper around the shared `run_coordinator_training` template).
 
 **Model.** QNetwork is a dueling architecture — shared trunk fc1
 (input -> hidden), fc2 (hidden -> hidden), then value stream value_fc1 /
@@ -215,8 +216,8 @@ color #E69F00, marker s (figure_style.py:48, :57).
 ## 5. Catcher (DDPG actor-critic)
 
 **Files.** src/policies/catcher.rs (actor, critic, policy, GpuTrainable,
-batched selector), src/bin/train_model.rs:1337
-(`run_catcher_training`).
+batched selector), src/bin/train_model.rs (`run_catcher_training`, a thin wrapper
+around the shared `run_coordinator_training` template).
 
 **Model.** Actor: state_dim -> 256 -> 128 -> 1, ReLU hidden, tanh output
 bounded to [-1, 1] (ActorConfig defaults, catcher.rs:42-58; init :60-76).
@@ -288,7 +289,8 @@ paper prose name "Catcher (DDPG)" / the paper's DDPG row
 
 **Files.** src/policies/bandit_policy.rs (config, policy, GpuTrainable,
 batched selector), src/models/bandit.rs (ContextualBandit network),
-src/bin/train_model.rs:1878 (`run_bandit_coordinator_training`).
+src/bin/train_model.rs (`run_bandit_coordinator_training`, a thin wrapper around
+the shared `run_coordinator_training` template).
 Coordinator era since commit dadd253 (ENV_SEMANTICS §10 bandit family
 note).
 
@@ -314,7 +316,10 @@ src/tier/selector.rs (unused by the coordinator path).
 (r - min)/(max - min + 1e-8)) (:472-481) — the same formula as MetisV2's
 bandit head. Backward; ONE persistent Adam step at learning_rate
 (:491-496). step_count increments inside the impl (:498-499); the native
-path does not (:530-541). One-step learner: gamma() = 0.0 — no
+path does not (:530-541). `CachePolicy::update()` is intentionally a no-op
+(KISS/DRY finding A6): bandit trains only through the coordinator batch path,
+not from single transitions; the old `(reward+1)/2` + per-step Adam re-init
+path was the M2 bug class. One-step learner: gamma() = 0.0 — no
 bootstrapping (:601-604). No target network: target_update_freq =
 usize::MAX, update no-op (:567-575). Constant-batch artifact disclosed:
 all-equal rewards normalize to target 0 with finite loss

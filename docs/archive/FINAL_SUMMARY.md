@@ -1,3 +1,5 @@
+> **ARCHIVED / SUPERCEDED.** This document is from the original "project complete" era (Burn 0.20, 71 tests) and is planned for `docs/archive/`. See `docs/archive/index.md` and `docs/REVIEW_REMEDIATION_PLAN.md` for the current state.
+
 # Eris Project Completion Summary
 
 ## Executive Summary
@@ -361,13 +363,13 @@ The project demonstrates that Rust and Burn 0.20 are viable choices for reinforc
 
 | Document | Description |
 |----------|-------------|
-| [README.md](README.md) | Project overview |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | System architecture |
+| [README.md](../../README.md) | Project overview |
+| [ARCHITECTURE.md](../ARCHITECTURE.md) | System architecture |
 | [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | Implementation details |
-| [TRAINING_GUIDE.md](TRAINING_GUIDE.md) | Training procedures |
-| [MODEL_ARCHITECTURE.md](MODEL_ARCHITECTURE.md) | Neural network details |
-| [TESTING.md](TESTING.md) | Testing guide |
-| [DEVELOPMENT.md](DEVELOPMENT.md) | Developer guide |
+| [TRAINING_GUIDE.md](../TRAINING_GUIDE.md) | Training procedures |
+| [MODEL_ARCHITECTURE.md](../MODEL_ARCHITECTURE.md) | Neural network details |
+| [TESTING.md](../TESTING.md) | Testing guide |
+| [DEVELOPMENT.md](../DEVELOPMENT.md) | Developer guide |
 
 ---
 

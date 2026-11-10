@@ -1,3 +1,7 @@
+> **ARCHIVED / SUPERCEDED.** This document is from an earlier era and is
+> planned for `docs/archive/`. See `docs/archive/index.md` for the canonical
+> doc set.
+
 # GPU Diagnostic Guide for DQN Training
 
 **Problem:** DQN training shows 0% GPU utilization

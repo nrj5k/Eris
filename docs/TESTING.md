@@ -628,4 +628,4 @@ mod property_tests {
 
 - See [TRAINING_GUIDE.md](TRAINING_GUIDE.md) for training procedures
 - See [DEVELOPMENT.md](DEVELOPMENT.md) for development setup
-- See [FINAL_SUMMARY.md](FINAL_SUMMARY.md) for project completion report
+- See [FINAL_SUMMARY.md](archive/FINAL_SUMMARY.md) for project completion report

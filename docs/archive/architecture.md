@@ -1,3 +1,5 @@
+> **ARCHIVED / SUPERCEDED.** This is the lower-case twin of `docs/ARCHITECTURE.md`; README links to the upper-case version. This config-API focused doc is planned for `docs/archive/`. See `docs/archive/index.md` and `docs/ARCHITECTURE.md` for the current canonical architecture doc.
+
 # Eris RL Training System - Configuration API Architecture
 
 ## Overview

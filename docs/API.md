@@ -18,10 +18,12 @@ This document provides comprehensive API documentation for all public interfaces
 
 ### IOBufferEnv
 
-The main RL environment that implements the gymnasium interface.
+The main RL environment that implements the eris `Environment` trait. It does
+**not** implement `gymnasia::core::Env`; the `gymnasia` dependency was a
+never-used early plan and is being removed.
 
 ```rust
-use gymnasium::core::{Env, Reward, Termination};
+use eris::env::{Environment, StepResult, Info};
 
 pub struct IOBufferEnv {
     tiers: Vec<Tier>,
@@ -81,92 +83,32 @@ impl IOBufferEnv {
 }
 ```
 
-#### gymnasium::core::Env Implementation
+#### eris::env::Environment Implementation
 
 ```rust
-use gymnasium::core::{ActType, ObsType, Info};
+use eris::env::{Environment, StepResult};
 
-impl Env for IOBufferEnv {
+impl Environment for IOBufferEnv {
     /// Action type: Discrete action space 0-9
     type Action = usize;
-    
-    /// Observation type: 15-dimensional continuous vector
-    type Observation = Vec<f32>;
-    
-    /// Additional info returned with reset/step
-    type Info = EnvInfo;
-    
+
+    /// Observation type: 15-dimensional continuous vector (`Vec<f64>` in the
+    /// current implementation, not `f32`).
+    type Observation = Vec<f64>;
+
     /// Executes one environment step.
-    fn step(
-        &mut self,
-        action: Self::Action,
-    ) -> ActReward<Self::Observation, Termination, Self::Info> {
-        // Decode action: (tier_idx, op_type)
-        let tier_idx = action / 2;
-        let op_type = if action % 2 == 0 { IoOp::Read } else { IoOp::Write };
-        
-        // Validate action
-        if tier_idx >= self.tiers.len() {
-            return (
-                self.get_state(),
-                -1.0,  // Penalty for invalid action
-                true,  // Truncate episode
-                false, // Not done
-                EnvInfo::error("Invalid tier index"),
-            );
-        }
-        
-        let blob = match &self.current_blob {
-            Some(b) => b.clone(),
-            None => {
-                return (
-                    self.get_state(),
-                    0.0,
-                    false,
-                    false,
-                    EnvInfo::empty(),
-                );
-            }
-        };
-        
-        // Execute action
-        let latency = self.execute_operation(tier_idx, &blob, op_type);
-        let reward = -(latency as f32);
-        
-        // Get next blob
-        self.current_blob = self.next_trace_record();
-        self.step_count += 1;
-        
-        // Check termination conditions
-        let done = self.step_count >= self.max_steps;
-        let truncated = !done && self.access_tracker.len() > 100_000;
-        
-        let info = EnvInfo {
-            tier_idx,
-            op_type,
-            latency,
-            blob_id: blob.offset_id.clone(),
-        };
-        
-        (self.get_state(), reward, done, truncated, info)
+    fn step(&mut self, _action: Self::Action) -> StepResult<Self::Observation> {
+        // The current implementation derives the op from the trace record and
+        // maps the action to a tier; see src/env/io_buffer_env.rs for the real
+        // body. The example below is intentionally incomplete.
+        panic!("illustrative snippet — see src/env/io_buffer_env.rs")
     }
 
     /// Resets the environment.
-    fn reset(
-        &mut self,
-        seed: Option<u64>,
-        _return_info: bool,
-        _options: Option<ResetOptions>,
-    ) -> (ObsType<Self::Observation>, Info<Self::Info>) {
-        if let Some(seed) = seed {
-            // Initialize random number generator
-            self.rng = StdRng::seed_from_u64(seed);
-        }
-        
+    fn reset(&mut self) -> Self::Observation {
         self.reset();
         self.current_blob = self.next_trace_record();
-        
-        (self.get_state(), EnvInfo::empty())
+        self.get_state()
     }
 
     /// Returns the action space.

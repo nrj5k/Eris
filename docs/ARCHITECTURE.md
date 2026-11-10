@@ -85,7 +85,7 @@ The eris system follows a classic reinforcement learning pipeline adapted for st
 │                           │                                 │
 │                           ▼                                 │
 │  ┌─────────────────────────────────────────────────────┐   │
-│  │  IOBufferEnv (gymnasia::core::Env)                  │   │
+│  │  IOBufferEnv (eris::env::Environment trait)          │   │
 │  │  - 5 tiers (Memory, NVMe, SSD, HDD, Tapes)         │   │
 │  │  - state: [tier_sizes(5) + features(10)] = 15-dim  │   │
 │  │  - action: (tier_idx, op_type) → encoded as 0-9     │   │
@@ -168,7 +168,7 @@ Components:
 
 #### 5. RL Environment (`src/env/io_buffer_env.rs`)
 
-The IOBufferEnv implements the gymnasium environment interface, providing:
+The IOBufferEnv implements the eris `Environment` trait (it is *not* a `gymnasia::core::Env` implementation; `gymnasia` was a never-used dependency), providing:
 - **State Space**: 15-dimensional continuous vector
 - **Action Space**: 10 discrete actions (5 tiers × 2 operations)
 - **Reward Function**: Negative weighted latency
@@ -465,9 +465,9 @@ eris/
 ├── Cargo.toml
 ├── src/
 │   ├── bin/
-│   │   └── train.rs              # Training entry point
+│   │   └── train_model.rs      # Training CLI entry point
 │   ├── env/
-│   │   ├── io_buffer_env.rs      # Gymnasium environment
+│   │   ├── io_buffer_env.rs      # eris Environment trait implementation
 │   │   └── mod.rs
 │   ├── features/
 │   │   ├── tracker.rs            # Access history
@@ -517,10 +517,10 @@ eris/
 
 | Crate | Version | Purpose |
 |-------|---------|---------|
-| `burn` | 0.14 | Neural network framework |
-| `burn-ndarray` | 0.14 | CPU backend |
-| `burn-wgpu` | 0.14 | GPU backend |
-| `gymnasium` | 0.4 | RL environment interface |
+| `burn` | 0.22.1 | Neural network framework (runtime `Device`, burnpack `.bpk`) |
+| `burn-ndarray` | — | Deprecated; CPU path uses Burn's `flex` backend via `Device::flex()` |
+| `burn-wgpu` | — | Replaced by Burn/CubeCL runtime backends (wgpu/cuda/rocm selected at runtime) |
+| `gymnasium` | — | **Never used**; `IOBufferEnv` implements the eris `Environment` trait, not `gymnasium::core::Env` |
 | `tokio` | 1.0 | Async I/O |
 | `postcard` | 1.0 | Serialization |
 | `csv` | 1.0 | CSV parsing |

@@ -10,7 +10,7 @@ This document outlines the detailed implementation roadmap for the Eris Rust por
 | Phase 2 | Days 4-5 | Storage | Tier management |
 | Phase 3 | Days 6-7 | Features | Feature extraction |
 | Phase 4 | Days 8-10 | Models | Neural networks |
-| Phase 5 | Days 11-12 | Environment | Gymnasium integration |
+| Phase 5 | Days 11-12 | Environment | eris `Environment` trait (early `gymnasia` plan abandoned) |
 | Phase 6 | Days 13-14 | Training | Training loop |
 | Phase 7 | Days 15-16 | Optimization | Performance tuning |
 
@@ -945,7 +945,9 @@ impl<B: Backend> CombinedModel<B> {
 
 ### Goal
 
-Implement gymnasium environment interface.
+Implement the eris `Environment` trait. (The original plan called this a
+`gymnasia::core::Env` integration, but `gymnasia` was never used; the
+deliverable is the eris-native trait in `src/env/trait.rs`.)
 
 ### Tasks
 
@@ -955,8 +957,8 @@ Implement gymnasium environment interface.
 
 ```rust
 // Deliverable: src/env/io_buffer_env.rs
-use gymnasium::core::{Env, Reward, Termination, ActType, ObsType};
-use gymnasium::space::Discrete;
+use eris::env::{Environment, StepResult};
+use eris::space::DiscreteSpace;
 
 pub struct IOBufferEnv {
     tiers: Vec<Tier>,
@@ -983,10 +985,9 @@ impl IOBufferEnv {
     }
 }
 
-impl Env for IOBufferEnv {
+impl Environment for IOBufferEnv {
     type Action = usize;  // 0-9 (5 tiers × 2 operations)
-    type Observation = Vec<f32>;  // 15-dim
-    type Info = ();
+    type Observation = Vec<f64>;  // current implementation uses f64
     
     fn step(&mut self, action: usize) -> ActReward<Self::Observation, Termination, Self::Info> {
         let tier_idx = action / 2;
@@ -1078,7 +1079,7 @@ fn compute_reward(&self, action: usize, blob: &BlobData) -> f32 {
 
 ### Phase 5 Deliverables
 
-- [ ] `src/env/io_buffer_env.rs` - Gymnasium environment
+- [ ] `src/env/io_buffer_env.rs` - eris `Environment` trait implementation
 - [ ] Implement Env trait (step, reset, spaces)
 - [ ] Reward calculation logic
 - [ ] Unit tests for environment
@@ -1394,7 +1395,7 @@ Phase 1 (Foundation)
 |-------|------|------------|
 | 1-3 | Low | Standard Rust patterns |
 | 4 | Medium | Burn API complexity |
-| 5 | Low | Gymnasium interface is stable |
+| 5 | Low | eris `Environment` trait is stable |
 | 6 | Medium | Training stability |
 | 7 | High | Performance targets aggressive |
 
