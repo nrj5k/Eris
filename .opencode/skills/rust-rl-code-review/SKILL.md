@@ -54,6 +54,64 @@ Review in this priority order; for each, read the code *and* its tests:
 7. **Numeric hygiene**: f32 vs f64 mixing, casts `as f32` on lossy paths, comparisons of
    floats, `.unwrap()`/`panic!`/`expect` density on data-dependent paths.
 
+## Phase 2.5 — KISS/DRY focus mode (when the user asks for a simplicity/duplication review)
+
+A smell review, not a bug hunt: the math may be fine; the question is change
+amplification and divergence risk. Hunt zones below, in yield order (validated on the
+eris Burn 0.22 workspace at commit 401b99d):
+
+1. **Duplicated module trees**: `config_old.rs` vs `config/`, `training/` vs `trainers/`,
+   `model.rs` vs `models/`. For each, grep construction/import sites and classify the
+   stale copy: dead-but-kept, zero-user re-export shim, half-migrated, or intentionally
+   live-by-ruling.
+2. **Cross-crate parallel types** (highest-yield zone in a workspace): same-named
+   structs/functions in both crates — RingBuffer, Space, StepResult, Model, checkpoint
+   functions, trait systems. Check whether the copies *have already diverged*: diverged
+   math/formulas between copies is instant Critical (same computation implemented twice,
+   now disagreeing).
+3. **Policy family copy-paste**: identical helper fragments across sibling policy files
+   (`is_write()`, feature-conversion `.map(|&x| x as f64)`, seeded-RNG/RefCell
+   save-restore skeletons); also magic-index observation layouts re-hardcoded per
+   consumer instead of one const module.
+4. **Binary boilerplate**: N bins × (CLI parsing, logging init, validation blocks,
+   results-JSON construction). Look for an already-consolidated in-file template (e.g.,
+   a `run_light_loop(args, make_policy)` pattern) — it proves the fix shape for the rest.
+5. **Config sprawl**: hyperparameter defaults restated across ~8 structs. Hunt for *live
+   divergence instances* (e.g., `target_update_freq` = 1000 in some structs, 100 in
+   others, 10 hardcoded in a bin). Restated-but-agreeing defaults are Minor;
+   disagreeing ones are findings.
+6. **KISS / over-abstraction**: traits with a single implementor, dual trait systems
+   with ~15 overlapping accessor methods, five entry points for one operation,
+   trait-method overrides that re-implement the trait's own default.
+7. **Dead/speculative code**: unused deps (grep the crate name across all .rs), 3-line
+   module husks, macros with zero callers (one couldn't even compile), test-only
+   subsystems kept alive by their own test, diagnostic bins that are debugging-era
+   artifacts.
+
+Verification rules that keep smell findings defensible:
+
+- Every duplication finding quotes **both** sites (`file:line` each) — no "might be
+  duplicated". Read both copies in full before reporting, and quantify duplication
+  (line counts, number of copies).
+- **Check the ruling registers first**: this repo cites its review rulings inline
+  ("R1–R6", "WP-x.y", M-numbers) and keeps a plan-of-record
+  (docs/REVIEW_REMEDIATION_PLAN.md). Documented/intentional duplication is downgraded
+  to Minor with a note; never re-flag already-remediated items.
+- **Git history is divergence evidence**: a past synchronized-patch incident (e.g.,
+  "WP-2.1 had to patch both copies") upgrades a maintainability concern to demonstrated
+  risk.
+- **Severity for smell reviews**: Critical only when duplication already caused a bug
+  or copies have diverged (same math implemented twice with divergence);
+  maintainability-only issues cap at Major.
+- If cargo/clippy cannot run (e.g., nested-subagent limits), fall back to documented
+  lint state and say so explicitly in the report.
+
+Report additions for this mode: label each finding **KISS**, **DRY**, or **both**; each
+carries excerpt, why-it-matters (change-amplification / divergence risk), a concrete
+one-line fix, and whether the fix is mechanical or needs a design ruling. Order the
+action list by (severity × change amplification avoided) ÷ effort. The praise section
+remains mandatory — smell reviews are even more prone to all-negative distortion.
+
 ## Phase 3 — Holistic concerns
 
 - **Docs vs code drift**: README/docs claims (versions, test counts, file structure,
@@ -82,6 +140,21 @@ misrepresent a codebase).
 For each finding: `path:line` + short excerpt + why it matters + concrete suggested fix.
 Group by module. End with a prioritized Top-N action list. Verify every claim against the
 actual code before writing it — no speculative findings.
+
+## Remediation verification (post-review fixes)
+
+Batch disjoint-file fixes into parallel waves; verify each wave with ONE gate.
+
+After a dedup refactor: (1) classify clippy warnings vs a throwaway `git worktree` at the
+pre-change HEAD — only warnings citing changed files count as new; (2) smoke each
+consolidated path end-to-end (tiny config, exit 0, banner/stage lines, results-JSON field
+families per model unchanged); (3) when the fixer's shell is blocked, iterate fixer<->verifier
+with verbatim compiler output; a second mechanical miss demands a systematic call-site
+signature table, not point-fixes; (4) wide consolidated signatures are acceptable with a
+scheduled follow-up if net lint debt fell.
+
+Validated on the eris KISS/DRY remediation round (E1, A6, A1+A2, B5; verified 2026-11-10):
+714/714 tests, 5/5 smoke runs, fmt clean; consolidated-runner lint debt 8→7.
 
 ## Rules
 
