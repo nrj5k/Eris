@@ -108,11 +108,13 @@ pub mod model;
 pub mod models;
 pub mod policies;
 pub mod profiling;
-pub mod rl;
+// SWEEP (2026-11-10, decision #5): disabled — review finding F2 (3-line module husk; zero external consumers)
+// pub mod rl;
 pub mod space;
 pub mod tier;
 pub mod trace;
-pub mod trainers;
+// SWEEP (2026-11-10, decision #5): disabled — review finding F6 (zero-user re-export shim; only self-references)
+// pub mod trainers;
 pub mod training;
 pub mod utils;
 

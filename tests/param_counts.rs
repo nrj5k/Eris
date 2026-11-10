@@ -68,6 +68,55 @@ fn test_dqn_param_count() {
 }
 
 #[test]
+fn test_dqn_multi_layer_param_count() {
+    use eris::config::DQNConfig;
+    use eris::models::QNetwork;
+
+    let device = burn::tensor::Device::flex().autodiff();
+
+    // Real multi-layer case: 20 → [64, 128] → {V 1, A 10}
+    let input_dim = 20;
+    let hidden_layers = vec![64, 128];
+    let action_dim = 10;
+    let dqn_config = DQNConfig::builder()
+        .input_dim(input_dim)
+        .hidden_layers(hidden_layers.clone())
+        .action_dim(action_dim)
+        .dueling(true)
+        .build()
+        .expect("valid multi-layer DQN config");
+
+    let model: QNetwork = dqn_config.init(&device);
+    let count = count_params(&model);
+
+    // Σ(layer_i × layer_{i+1} + layer_{i+1}) over the shared trunk, plus the
+    // dueling value/advantage heads (each one intermediate ReLU layer + output).
+    let expected_shared = {
+        let mut sum = input_dim * hidden_layers[0] + hidden_layers[0];
+        for i in 0..hidden_layers.len() - 1 {
+            sum += hidden_layers[i] * hidden_layers[i + 1] + hidden_layers[i + 1];
+        }
+        sum
+    };
+    let last = hidden_layers[hidden_layers.len() - 1];
+    let expected_heads = (last * last + last) // value_fc1
+        + (last * 1 + 1) // value_fc2
+        + (last * last + last) // advantage_fc1
+        + (last * action_dim + action_dim); // advantage_fc2
+    let expected = expected_shared + expected_heads;
+
+    println!(
+        "MODEL=DQN-MULTI input={} hidden={:?} action={} PARAMS={} EXPECTED={}",
+        input_dim, hidden_layers, action_dim, count, expected
+    );
+    assert_eq!(
+        count, expected,
+        "Multi-layer DQN trainable parameter count mismatch (expected {})",
+        expected
+    );
+}
+
+#[test]
 fn test_catcher_param_count() {
     use eris::policies::catcher::{ActorConfig, CriticConfig};
 

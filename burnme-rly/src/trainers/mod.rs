@@ -4,10 +4,12 @@
 //! for efficient GPU-native training.
 
 pub mod base;
-pub mod dqn_trainer;
-pub mod metis_trainer;
-pub mod ppo_trainer;
+// SWEEP (2026-11-10, decision #5): disabled — review finding D6 (bench-only trainer family; no production consumers)
+// pub mod dqn_trainer;
+// pub mod metis_trainer;
+// pub mod ppo_trainer;
 pub use base::{TrainerConfig, TrainerConfigBase};
-pub use dqn_trainer::{DQNTrainer, DQNTrainerConfig, QNetwork};
-pub use metis_trainer::{MetisTrainer, MetisTrainerConfig};
-pub use ppo_trainer::{PpoTrainer, PpoTrainerConfig};
+// SWEEP (2026-11-10, decision #5): disabled — review finding D6 (bench-only trainer family; no production consumers)
+// pub use dqn_trainer::{DQNTrainer, DQNTrainerConfig, QNetwork};
+// pub use metis_trainer::{MetisTrainer, MetisTrainerConfig};
+// pub use ppo_trainer::{PpoTrainer, PpoTrainerConfig};

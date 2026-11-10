@@ -7,7 +7,7 @@ use burn::{
 
 use crate::training::checkpoint::{CheckpointMetadata, Checkpointable};
 
-/// Contextual Bandit network for tier selection
+/// Contextual Bandit network for tier selection with real multi-layer support.
 ///
 /// Takes state features and outputs:
 /// 1. Enhanced features for the Q-network (feature_dim)
@@ -19,12 +19,11 @@ use crate::training::checkpoint::{CheckpointMetadata, Checkpointable};
 #[derive(Module, Debug)]
 pub struct ContextualBandit {
     // Feature extraction layers
-    fc1: Linear, // state_dim -> hidden_dim
-    fc2: Linear, // hidden_dim -> hidden_dim * 2
+    hidden_layers: Vec<Linear>,
 
     // Output heads
-    feature_head: Linear, // hidden_dim * 2 -> feature_dim
-    score_head: Linear,   // hidden_dim * 2 -> 1
+    feature_head: Linear, // hidden_layers[last] -> feature_dim
+    score_head: Linear,   // hidden_layers[last] -> 1
 
     activation: Relu,
     sigmoid: Sigmoid,
@@ -34,8 +33,8 @@ pub struct ContextualBandit {
 pub struct ContextualBanditConfig {
     /// Input state dimension
     pub state_dim: usize,
-    /// Hidden layer dimension (fc1)
-    pub hidden_dim: usize,
+    /// Hidden layer dimensions for the feature-extraction trunk
+    pub hidden_layers: Vec<usize>,
     /// Output feature dimension
     pub feature_dim: usize,
     /// Whether to include bias in linear layers
@@ -51,50 +50,38 @@ impl ContextualBanditConfig {
     ///
     /// # Returns
     /// Initialized ContextualBandit with random weights
-    ///
-    /// # Deprecation Notice
-    ///
-    /// This config type is deprecated. Use `eris::config::BanditConfig` with the builder pattern instead:
-    /// ```rust,ignore
-    /// use eris::config::BanditConfig;
-    /// use eris::model::Activation;
-    /// use eris::training::mock_env::MockEnv;
-    ///
-    /// // Get dimensions from environment
-    /// let env = MockEnv::new_with_dims(100, 50, 20);
-    /// let obs_dim = env.observation_space().dim();
-    ///
-    /// let config = BanditConfig::builder()
-    ///     .input_dim(obs_dim)
-    ///     .hidden_layers(vec![64, 128])
-    ///     .feature_dim(20)
-    ///     .activation(Activation::Sigmoid)
-    ///     .build()?;
-    /// ```
-    #[deprecated(
-        since = "0.2.0",
-        note = "Use `eris::config::BanditConfig` with builder pattern instead"
-    )]
+    #[allow(deprecated)]
     pub fn init(&self, device: &Device) -> ContextualBandit {
         log::warn!(
             "ContextualBanditConfig is deprecated. Use eris::config::BanditConfig with builder pattern"
         );
 
+        assert!(
+            !self.hidden_layers.is_empty(),
+            "ContextualBanditConfig must have at least one hidden layer"
+        );
+
+        // Multi-layer feature extraction trunk.
+        let mut prev_dim = self.state_dim;
+        let mut hidden_layers = Vec::with_capacity(self.hidden_layers.len());
+        for &hidden_dim in &self.hidden_layers {
+            hidden_layers.push(
+                LinearConfig::new(prev_dim, hidden_dim)
+                    .with_bias(self.bias)
+                    .init(device),
+            );
+            prev_dim = hidden_dim;
+        }
+
         ContextualBandit {
-            fc1: LinearConfig::new(self.state_dim, self.hidden_dim)
+            feature_head: LinearConfig::new(prev_dim, self.feature_dim)
                 .with_bias(self.bias)
                 .init(device),
-            fc2: LinearConfig::new(self.hidden_dim, self.hidden_dim * 2)
-                .with_bias(self.bias)
-                .init(device),
-
-            feature_head: LinearConfig::new(self.hidden_dim * 2, self.feature_dim)
-                .with_bias(self.bias)
-                .init(device),
-            score_head: LinearConfig::new(self.hidden_dim * 2, 1)
+            score_head: LinearConfig::new(prev_dim, 1)
                 .with_bias(self.bias)
                 .init(device),
 
+            hidden_layers,
             activation: Relu::new(),
             sigmoid: Sigmoid::new(),
         }
@@ -113,8 +100,10 @@ impl ContextualBandit {
     ///   - importance_score: [batch_size, 1] - Importance score in [0, 1]
     pub fn forward(&self, x: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
         // Feature extraction
-        let x = self.activation.forward(self.fc1.forward(x));
-        let x = self.activation.forward(self.fc2.forward(x));
+        let mut x = x;
+        for layer in &self.hidden_layers {
+            x = self.activation.forward(layer.forward(x));
+        }
 
         // Feature output (for Q-network input)
         let features = self.feature_head.forward(x.clone());
@@ -132,14 +121,11 @@ impl Checkpointable for ContextualBandit {
     }
 
     fn checkpoint_metadata(&self) -> CheckpointMetadata {
-        // Read dimensions from the FC layer weights. Burn's Linear weight
-        // is [d_input, d_output] (burn-nn linear.rs) — so fc1's INPUT axis
-        // (the state dim) is shape()[0], and feature_head's OUTPUT axis
-        // (the feature dim) is shape()[1]. The pre-review code read both
-        // axes INVERTED, recording hidden_dim as state_dim and
-        // hidden_dim*2 as feature_dim (review WP-1.6; the wrong values
-        // were previously masked by CombinedModel's max() merge).
-        let state_dim = self.fc1.weight.shape()[0];
+        // Read dimensions from the first and last linear layers. Burn's Linear
+        // weight is [d_input, d_output] (burn-nn linear.rs) — so the first
+        // layer's INPUT axis (state dim) is shape()[0], and the feature_head's
+        // OUTPUT axis (feature dim) is shape()[1].
+        let state_dim = self.hidden_layers[0].weight.shape()[0];
         let feature_dim = self.feature_head.weight.shape()[1];
 
         CheckpointMetadata::new_with_dims(

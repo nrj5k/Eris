@@ -6,7 +6,7 @@ use burn::{
     prelude::*,
 };
 
-/// Q-Network with dueling architecture
+/// Q-Network with optional dueling architecture and real multi-layer support.
 ///
 /// This implements a dueling DQN architecture that separates the estimation of:
 /// - V(s): Value of being in state s
@@ -14,42 +14,45 @@ use burn::{
 ///
 /// The final Q-values are: Q(s, a) = V(s) + A(s, a) - mean(A(s, a'))
 ///
-/// This architecture helps with value function approximation by allowing
-/// the network to learn the value of states independently from the advantage
-/// of actions.
+/// The shared trunk is now a `Vec<Linear>` so an arbitrary number of hidden
+/// layers can be configured.  When `dueling` is disabled the network falls back
+/// to a plain `last_hidden → action_dim` output head.
 #[derive(Module, Debug)]
 pub struct QNetwork {
     // Shared feature extraction layers
-    fc1: Linear,
-    fc2: Linear,
+    hidden_layers: Vec<Linear>,
 
-    // Value stream: V(s)
-    value_fc1: Linear,
-    value_fc2: Linear,
+    // Dueling value stream: V(s). Empty when dueling is disabled.
+    value_layers: Vec<Linear>,
 
-    // Advantage stream: A(s, a)
-    advantage_fc1: Linear,
-    advantage_fc2: Linear,
+    // Dueling advantage stream: A(s, a). Empty when dueling is disabled.
+    advantage_layers: Vec<Linear>,
+
+    // Plain output head used when dueling is disabled.
+    output_layers: Vec<Linear>,
 
     activation: Relu,
 
     // Store dimensions
     input_dim: usize,
-    hidden_dim: usize,
     action_dim: usize,
+    dueling: bool,
 }
 
 #[derive(Config, Debug)]
 pub struct QNetworkConfig {
     /// Input dimension (features from bandit)
     pub input_dim: usize,
-    /// Hidden layer dimension
-    pub hidden_dim: usize,
+    /// Hidden layer dimensions for the shared trunk
+    pub hidden_layers: Vec<usize>,
     /// Action dimension (5 tiers × 2 ops = 10 actions)
     pub action_dim: usize,
     /// Whether to include bias in linear layers
     #[config(default = true)]
     pub bias: bool,
+    /// Whether to use dueling architecture
+    #[config(default = true)]
+    pub dueling: bool,
 }
 
 impl QNetworkConfig {
@@ -60,68 +63,73 @@ impl QNetworkConfig {
     ///
     /// # Returns
     /// Initialized QNetwork with random weights
-    ///
-    /// # Deprecation Notice
-    ///
-    /// This config type is deprecated. Use `eris::config::DQNConfig` with the builder pattern instead:
-    /// ```rust,ignore
-    /// use eris::config::DQNConfig;
-    /// use eris::training::mock_env::MockEnv;
-    ///
-    /// // Get dimensions from environment
-    /// let env = MockEnv::new_with_dims(100, 50, 20);
-    /// let action_dim = env.action_space().n;
-    /// let feature_dim = 20;
-    ///
-    /// let config = DQNConfig::builder()
-    ///     .input_dim(feature_dim)
-    ///     .hidden_layers(vec![128, 128])
-    ///     .action_dim(action_dim)
-    ///     .dueling(true)
-    ///     .build()?;
-    /// ```
-    #[deprecated(
-        since = "0.2.0",
-        note = "Use `eris::config::DQNConfig` with builder pattern instead"
-    )]
+    #[allow(deprecated)]
     pub fn init(&self, device: &Device) -> QNetwork {
         log::warn!(
             "QNetworkConfig is deprecated. Use eris::config::DQNConfig with builder pattern"
         );
 
+        assert!(
+            !self.hidden_layers.is_empty(),
+            "QNetworkConfig must have at least one hidden layer"
+        );
+
+        // Shared multi-layer trunk.
+        let mut prev_dim = self.input_dim;
+        let mut hidden_layers = Vec::with_capacity(self.hidden_layers.len());
+        for &hidden_dim in &self.hidden_layers {
+            hidden_layers.push(
+                LinearConfig::new(prev_dim, hidden_dim)
+                    .with_bias(self.bias)
+                    .init(device),
+            );
+            prev_dim = hidden_dim;
+        }
+        let last_hidden = prev_dim;
+
+        // Build dueling streams or a plain output head.
+        let (value_layers, advantage_layers, output_layers) = if self.dueling {
+            let value_fc1 = LinearConfig::new(last_hidden, last_hidden)
+                .with_bias(self.bias)
+                .init(device);
+            let value_fc2 = LinearConfig::new(last_hidden, 1)
+                .with_bias(self.bias)
+                .init(device);
+
+            let advantage_fc1 = LinearConfig::new(last_hidden, last_hidden)
+                .with_bias(self.bias)
+                .init(device);
+            let advantage_fc2 = LinearConfig::new(last_hidden, self.action_dim)
+                .with_bias(self.bias)
+                .init(device);
+
+            (
+                vec![value_fc1, value_fc2],
+                vec![advantage_fc1, advantage_fc2],
+                Vec::new(),
+            )
+        } else {
+            let output_fc = LinearConfig::new(last_hidden, self.action_dim)
+                .with_bias(self.bias)
+                .init(device);
+            (Vec::new(), Vec::new(), vec![output_fc])
+        };
+
         QNetwork {
-            fc1: LinearConfig::new(self.input_dim, self.hidden_dim)
-                .with_bias(self.bias)
-                .init(device),
-            fc2: LinearConfig::new(self.hidden_dim, self.hidden_dim)
-                .with_bias(self.bias)
-                .init(device),
-
-            value_fc1: LinearConfig::new(self.hidden_dim, self.hidden_dim)
-                .with_bias(self.bias)
-                .init(device),
-            value_fc2: LinearConfig::new(self.hidden_dim, 1)
-                .with_bias(self.bias)
-                .init(device),
-
-            advantage_fc1: LinearConfig::new(self.hidden_dim, self.hidden_dim)
-                .with_bias(self.bias)
-                .init(device),
-            advantage_fc2: LinearConfig::new(self.hidden_dim, self.action_dim)
-                .with_bias(self.bias)
-                .init(device),
-
+            hidden_layers,
+            value_layers,
+            advantage_layers,
+            output_layers,
             activation: Relu::new(),
-
             input_dim: self.input_dim,
-            hidden_dim: self.hidden_dim,
             action_dim: self.action_dim,
+            dueling: self.dueling,
         }
     }
 }
 
 impl QNetwork {
-    /// Forward pass for Q-network with dueling architecture
+    /// Forward pass for Q-network with optional dueling architecture.
     ///
     /// # Arguments
     /// * `x` - Input tensor of shape [batch_size, input_dim]
@@ -130,22 +138,37 @@ impl QNetwork {
     /// * Q-values of shape [batch_size, action_dim]
     pub fn forward(&self, x: Tensor<2>) -> Tensor<2> {
         // Shared feature extraction
-        let x = self.activation.forward(self.fc1.forward(x));
-        let x = self.activation.forward(self.fc2.forward(x));
+        let mut x = x;
+        for layer in &self.hidden_layers {
+            x = self.activation.forward(layer.forward(x));
+        }
 
-        // Value stream: V(s)
-        let value = self.activation.forward(self.value_fc1.forward(x.clone()));
-        let value = self.value_fc2.forward(value); // [batch, 1]
+        if self.dueling {
+            // Value stream: V(s)
+            let mut value = x.clone();
+            for (i, layer) in self.value_layers.iter().enumerate() {
+                value = layer.forward(value);
+                if i != self.value_layers.len() - 1 {
+                    value = self.activation.forward(value);
+                }
+            }
 
-        // Advantage stream: A(s, a)
-        let advantage = self.activation.forward(self.advantage_fc1.forward(x));
-        let advantage = self.advantage_fc2.forward(advantage); // [batch, action_dim]
+            // Advantage stream: A(s, a)
+            let mut advantage = x;
+            for (i, layer) in self.advantage_layers.iter().enumerate() {
+                advantage = layer.forward(advantage);
+                if i != self.advantage_layers.len() - 1 {
+                    advantage = self.activation.forward(advantage);
+                }
+            }
 
-        // Combine: Q(s, a) = V(s) + A(s, a) - mean(A(s, a'))
-        // Broadcasting: value [batch, 1] + advantage [batch, action_dim] - mean_advantage [batch, 1]
-        let mean_advantage = advantage.clone().mean_dim(1);
-
-        value + (advantage - mean_advantage)
+            // Combine: Q(s, a) = V(s) + A(s, a) - mean(A(s, a'))
+            let mean_advantage = advantage.clone().mean_dim(1);
+            value + (advantage - mean_advantage)
+        } else {
+            let output = &self.output_layers[0];
+            output.forward(x)
+        }
     }
 }
 

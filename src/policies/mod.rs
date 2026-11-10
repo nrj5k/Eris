@@ -1,6 +1,7 @@
 //! Cache policy implementations
 
 pub mod bandit_policy;
+pub mod baseline_common;
 pub mod cacheus;
 pub mod catcher;
 pub mod dqn_policy;

@@ -60,13 +60,16 @@ pub use coordinator::{GpuTrainingCoordinator, TrainingConfig, TrainingMetrics};
 pub use diagnostics::{log_backend_info, SimpleTimer};
 pub use env::{Info, StepResult};
 pub use loss::{compute_double_dqn_loss, compute_td_loss, compute_td_target};
-pub use models::{MetisV2Config, MetisV2Policy, PpoModel, PpoModelConfig};
+pub use models::{MetisV2Config, MetisV2Policy};
+// SWEEP (2026-11-10, decision #5): disabled — review finding D6 (bench-only PPO model; only consumer was ppo_trainer)
+// pub use models::{PpoModel, PpoModelConfig};
 pub use prefetch::PrefetchBuffer;
 pub use space::DiscreteSpace;
-pub use trainers::{
-    DQNTrainer, DQNTrainerConfig, MetisTrainer, MetisTrainerConfig, PpoTrainer, PpoTrainerConfig,
-    TrainerConfig, TrainerConfigBase,
-};
+pub use trainers::{TrainerConfig, TrainerConfigBase};
+// SWEEP (2026-11-10, decision #5): disabled — review finding D6 (bench-only trainer family; no production consumers)
+// pub use trainers::{
+//     DQNTrainer, DQNTrainerConfig, MetisTrainer, MetisTrainerConfig, PpoTrainer, PpoTrainerConfig,
+// };
 pub use traits::{BatchedActionSelector, GpuTrainable, GpuTrainableExt, VecEnvironment};
 // Export warmup module and types
 pub use warmup::{

@@ -12,9 +12,10 @@
 //! placement (pending-attribution map, cleared per episode) — the honest
 //! adaptation of write-reward-neutrality (§2).
 
+use super::baseline_common;
 use super::policy::{Action, CachePolicy, PolicyType, State};
+use crate::features::obs_layout;
 use rand::RngExt;
-use rand::SeedableRng;
 use rand_pcg::Pcg64;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -49,7 +50,7 @@ impl RlcmPolicy {
             epsilon: 1.0,
             current_blob: None,
             pending: HashMap::new(),
-            rng: RefCell::new(Pcg64::seed_from_u64(seed)),
+            rng: baseline_common::seeded_pcg64(seed),
             seed,
         }
     }
@@ -66,17 +67,14 @@ impl RlcmPolicy {
                 2
             }
         };
-        if obs.len() < 15 {
+        if obs.len() < obs_layout::MIN_OBS_LEN {
             return [0, 0, 0, 0];
         }
-        let age = obs[5].clamp(0.0, 1.0);
-        let freq = obs[6].clamp(0.0, 1.0);
-        // Same hotness formula as lru_baseline.rs:72
-        let hotness = ((1.0 - age) + freq) * 0.5;
+        let hotness = baseline_common::hotness_from_obs(obs);
         [
-            bucket(obs[0]),
-            bucket(obs[1]),
-            bucket(obs[2]),
+            bucket(obs[obs_layout::TIER_UTIL_0]),
+            bucket(obs[obs_layout::TIER_UTIL_1]),
+            bucket(obs[obs_layout::TIER_UTIL_2]),
             bucket(hotness),
         ]
     }
@@ -95,11 +93,6 @@ impl RlcmPolicy {
         self.epsilon = e;
     }
 
-    /// Is the current op a write? (obs[11]: 0.0 = read, 1.0 = write)
-    fn is_write(obs: &[f64]) -> bool {
-        obs.get(11).copied().unwrap_or(0.0) >= 0.5
-    }
-
     /// Test support: number of pending write attributions.
     pub fn pending_len(&self) -> usize {
         self.pending.len()
@@ -108,19 +101,14 @@ impl RlcmPolicy {
 
 impl CachePolicy for RlcmPolicy {
     fn select_action(&self, state: &State) -> Action {
-        let obs: &[f64] = match state {
-            State::Raw(v) => v,
-            State::Features(f) => {
-                // f32 features: same layout, first 15 meaningful
-                let tmp: Vec<f64> = f.iter().map(|&x| x as f64).collect();
-                return self.select_action(&State::Raw(tmp));
-            }
-            State::Empty => return Action::Discrete(0),
+        let obs: Vec<f64> = match state.as_f64() {
+            Some(v) => v,
+            None => return baseline_common::read_action(),
         };
-        if !Self::is_write(obs) {
-            return Action::Discrete(0);
+        if !baseline_common::is_write(&obs) {
+            return baseline_common::read_action();
         } // reads: tier-0 request; all-tier search finds the blob
-        let key = Self::context_key(obs);
+        let key = Self::context_key(&obs);
         // ε-greedy over the num_tiers write tiers
         let mut rng = self.rng.borrow_mut();
         let tier = if rng.random::<f64>() < self.epsilon {
@@ -145,13 +133,12 @@ impl CachePolicy for RlcmPolicy {
     }
 
     fn update(&mut self, transition: &super::policy::Transition) -> f32 {
-        // Determine op from the state observation (obs[11]: 0.0 = read, 1.0 = write)
-        let obs: Vec<f64> = match &transition.state {
-            State::Raw(v) => v.clone(),
-            State::Features(f) => f.iter().map(|&x| x as f64).collect(),
-            State::Empty => return 0.0,
+        // Determine op from the state observation using the canonical layout.
+        let obs: Vec<f64> = match transition.state.as_f64() {
+            Some(v) => v,
+            None => return 0.0,
         };
-        let is_write = obs.get(11).copied().unwrap_or(0.0) >= 0.5;
+        let is_write = baseline_common::is_write(&obs);
 
         if is_write {
             // Attribute this placement to the blob: remember (context, tier) so the
@@ -178,10 +165,9 @@ impl CachePolicy for RlcmPolicy {
                 None => return 0.0,
             };
             // Next-state context for the bootstrap
-            let next_obs: Vec<f64> = match &transition.next_state {
-                State::Raw(v) => v.clone(),
-                State::Features(f) => f.iter().map(|&x| x as f64).collect(),
-                State::Empty => return 0.0,
+            let next_obs: Vec<f64> = match transition.next_state.as_f64() {
+                Some(v) => v,
+                None => return 0.0,
             };
             let s_next = Self::context_key(&next_obs);
             let max_next = (0..self.num_tiers)
@@ -235,7 +221,7 @@ impl CachePolicy for RlcmPolicy {
         }
         if let Some(v) = payload.get("seed").and_then(|x| x.as_u64()) {
             self.seed = v;
-            self.rng = std::cell::RefCell::new(Pcg64::seed_from_u64(v));
+            self.rng = baseline_common::seeded_pcg64(v);
         }
         self.q.clear();
         if let Some(entries) = payload.get("q").and_then(|x| x.as_array()) {
@@ -283,13 +269,13 @@ mod tests {
     use crate::policies::CachePolicy;
 
     fn make_obs(op_bit: f64, t0: f64, t1: f64, t2: f64, age: f64, freq: f64) -> Vec<f64> {
-        let mut obs = vec![0.0; 32];
-        obs[0] = t0;
-        obs[1] = t1;
-        obs[2] = t2;
-        obs[5] = age;
-        obs[6] = freq;
-        obs[11] = op_bit; // 1.0 = write, 0.0 = read
+        let mut obs = vec![0.0; obs_layout::STATE_DIM];
+        obs[obs_layout::TIER_UTIL_0] = t0;
+        obs[obs_layout::TIER_UTIL_1] = t1;
+        obs[obs_layout::TIER_UTIL_2] = t2;
+        obs[obs_layout::RECENCY] = age;
+        obs[obs_layout::FREQUENCY] = freq;
+        obs[obs_layout::LAST_ACCESS_TYPE] = op_bit; // 1.0 = write, 0.0 = read
         obs
     }
 

@@ -88,15 +88,21 @@ impl CombinedModelConfig {
             #[allow(deprecated)]
             bandit: ContextualBanditConfig::new(
                 self.state_dim,
-                self.state_dim, // Use state_dim for bandit, not hidden_dim/2
+                // Legacy single-width semantics: trunk was `state → h → h*2`.
+                vec![self.state_dim, self.state_dim * 2],
                 self.feature_dim,
             )
             .init(device),
 
             // TODO: Migrate to eris::config::DQNConfig builder pattern
             #[allow(deprecated)]
-            qnetwork: QNetworkConfig::new(self.feature_dim, self.hidden_dim, self.action_dim)
-                .init(device),
+            qnetwork: QNetworkConfig::new(
+                self.feature_dim,
+                // Legacy single-width semantics: two equal hidden layers (fc1/fc2).
+                vec![self.hidden_dim, self.hidden_dim],
+                self.action_dim,
+            )
+            .init(device),
         }
     }
 }

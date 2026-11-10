@@ -1,7 +1,8 @@
 // AsyncDQNDataLoader removed - using Burn's MultiThreadDataLoader instead
 // pub mod async_dataloader;
 pub mod batched_action_utils;
-pub mod burn_metrics;
+// SWEEP (2026-11-10, decision #5): disabled — review finding F7 (no consumer post-Learner-deletion)
+// pub mod burn_metrics;
 pub mod checkpoint;
 pub mod gpu_trainable;
 pub mod hybrid_buffer;
@@ -12,10 +13,11 @@ pub mod transition_batcher;
 
 // pub use async_dataloader::AsyncDQNDataLoader;
 pub use batched_action_utils::{epsilon_greedy_select, observations_to_tensor};
-pub use burn_metrics::{
-    EpsilonInput, EpsilonMetric, MeanQInput, MeanQMetric, RewardInput, RewardMetric, TierInput,
-    TierMetric, TierUtilizationInput, TierUtilizationMetric,
-};
+// SWEEP (2026-11-10, decision #5): disabled — review finding F7 (no consumer post-Learner-deletion)
+// pub use burn_metrics::{
+//     EpsilonInput, EpsilonMetric, MeanQInput, MeanQMetric, RewardInput, RewardMetric, TierInput,
+//     TierMetric, TierUtilizationInput, TierUtilizationMetric,
+// };
 pub use checkpoint::CheckpointMetadata;
 // NOTE (review P3/R6): eris's own gpu_coordinator was a divergent fork of
 // burnme-rly's coordinator that never advanced epsilon/step_count/target

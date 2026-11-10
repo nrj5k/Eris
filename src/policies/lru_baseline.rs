@@ -22,7 +22,9 @@
 //! fast tiers, cold blobs go to slow tiers — the classic tiered-LRU
 //! demotion pattern.
 
+use super::baseline_common;
 use super::policy::*;
+use crate::features::obs_layout;
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
@@ -63,27 +65,13 @@ impl TieredLruPolicy {
     /// - Cold (age high, freq low) -> slowest cache tier (num_tiers - 2)
     /// The LAST tier (tape) is reserved for the env's overflow fallback.
     fn select_tier(&self, obs: &[f64]) -> usize {
-        if obs.len() < 7 || self.num_tiers < 2 {
+        if obs.len() < obs_layout::HOTNESS_OBS_LEN || self.num_tiers < 2 {
             return 0;
         }
-        let age = obs[5].clamp(0.0, 1.0); // higher = older
-        let frequency = obs[6].clamp(0.0, 1.0); // higher = hotter
-                                                // Hotness score: recent + frequent => high; old + rare => low
-        let hotness = ((1.0 - age) + frequency) * 0.5; // in [0, 1]
-
-        // Map hotness to cache tiers 0..=num_tiers-2 (exclude last/tape tier)
-        let usable = self.num_tiers - 1; // cache tiers (tape excluded)
-        if usable == 0 {
-            return 0;
-        }
-        // hotness 1.0 -> tier 0; hotness 0.0 -> tier usable-1
-        let tier = ((1.0 - hotness) * usable as f64) as usize;
-        tier.min(usable - 1)
-    }
-
-    /// Is the current op a write? (obs[11]: 0.0 = read, 1.0 = write)
-    fn is_write(obs: &[f64]) -> bool {
-        obs.get(11).copied().unwrap_or(0.0) >= 0.5
+        let age = obs[obs_layout::RECENCY].clamp(0.0, 1.0); // higher = older
+        let frequency = obs[obs_layout::FREQUENCY].clamp(0.0, 1.0); // higher = hotter
+        let hotness = baseline_common::hotness(age, frequency);
+        baseline_common::hotness_to_tier(self.num_tiers, hotness)
     }
 
     /// Record a blob access (LRU bookkeeping)
@@ -121,14 +109,9 @@ impl TieredLruPolicy {
 
 impl CachePolicy for TieredLruPolicy {
     fn select_action(&self, state: &State) -> Action {
-        match state {
-            State::Raw(v) => self.decide(v),
-            State::Features(f) => {
-                // f32 features: same layout, first 15 meaningful
-                let tmp: Vec<f64> = f.iter().map(|&x| x as f64).collect();
-                self.decide(&tmp)
-            }
-            State::Empty => Action::Discrete(0),
+        match state.as_f64() {
+            Some(ref obs) => self.decide(obs),
+            None => baseline_common::read_action(),
         }
     }
 
@@ -165,12 +148,13 @@ impl TieredLruPolicy {
     /// Core decision: READ -> request fastest tier (env searches all tiers);
     /// WRITE -> tiered-LRU placement by hotness.
     fn decide(&self, obs: &[f64]) -> Action {
-        let tier = if Self::is_write(obs) {
+        let write = baseline_common::is_write(obs);
+        let tier = if write {
             self.select_tier(obs)
         } else {
             0 // reads: request tier 0; env finds blob wherever it lives
         };
-        let op = if Self::is_write(obs) { 1 } else { 0 };
+        let op = if write { 1 } else { 0 };
         let action = (tier * 2) + op;
         Action::Discrete(action.min(self.num_actions.saturating_sub(1)))
     }
@@ -179,13 +163,14 @@ impl TieredLruPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::obs_layout;
 
-    fn obs(age: f64, freq: f64, is_write: bool) -> Vec<f64> {
-        let mut o = vec![0.0; 32];
-        o[0] = 0.5; // tier0 utilization
-        o[5] = age;
-        o[6] = freq;
-        o[11] = if is_write { 1.0 } else { 0.0 };
+    fn obs(age: f64, freq: f64, is_write_flag: bool) -> Vec<f64> {
+        let mut o = vec![0.0; obs_layout::STATE_DIM];
+        o[obs_layout::TIER_UTIL_0] = 0.5; // tier0 utilization
+        o[obs_layout::RECENCY] = age;
+        o[obs_layout::FREQUENCY] = freq;
+        o[obs_layout::LAST_ACCESS_TYPE] = if is_write_flag { 1.0 } else { 0.0 };
         o
     }
 
@@ -223,13 +208,13 @@ mod tests {
     #[test]
     fn test_features_state_path() {
         let p = TieredLruPolicy::new(10);
-        let f: Vec<f32> = (0..32)
+        let f: Vec<f32> = (0..obs_layout::STATE_DIM)
             .map(|i| {
-                if i == 11 {
+                if i == obs_layout::LAST_ACCESS_TYPE {
                     1.0
-                } else if i == 5 {
+                } else if i == obs_layout::RECENCY {
                     0.0
-                } else if i == 6 {
+                } else if i == obs_layout::FREQUENCY {
                     1.0
                 } else {
                     0.0

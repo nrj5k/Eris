@@ -48,21 +48,22 @@ pub fn available_backends() -> Vec<&'static str> {
     backends
 }
 
-/// Check if a backend is available
-pub fn is_backend_available(backend: &str) -> bool {
-    match backend {
-        #[cfg(feature = "cpu")]
-        "cpu" | "ndarray" => true,
-
-        #[cfg(feature = "wgpu")]
-        "gpu" | "wgpu" => true,
-
-        #[cfg(feature = "cuda")]
-        "cuda" | "nvidia" => true,
-
-        #[cfg(feature = "rocm")]
-        "rocm" | "amd" => true,
-
-        _ => false,
-    }
-}
+// SWEEP (2026-11-10, decision #5): disabled — review finding F5 (zero callers)
+// /// Check if a backend is available
+// pub fn is_backend_available(backend: &str) -> bool {
+//     match backend {
+//         #[cfg(feature = "cpu")]
+//         "cpu" | "ndarray" => true,
+//
+//         #[cfg(feature = "wgpu")]
+//         "gpu" | "wgpu" => true,
+//
+//         #[cfg(feature = "cuda")]
+//         "cuda" | "nvidia" => true,
+//
+//         #[cfg(feature = "rocm")]
+//         "rocm" | "amd" => true,
+//
+//         _ => false,
+//     }
+// }

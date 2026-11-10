@@ -9,9 +9,10 @@
 //! hill-climb every HILL_EVERY write steps). Supersedes the internal
 //! softmax-bandit stub, which was not CACHEUS.
 
+use super::baseline_common;
 use super::policy::{Action, CachePolicy, PolicyType, State};
+use crate::features::obs_layout;
 use rand::RngExt;
-use rand::SeedableRng;
 use rand_pcg::Pcg64;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -59,25 +60,9 @@ impl CacheusPolicy {
             last_u: Cell::new(0.0),
             last_expert: Cell::new(0),
             current_blob: None,
-            rng: RefCell::new(Pcg64::seed_from_u64(seed)),
+            rng: baseline_common::seeded_pcg64(seed),
             seed,
         }
-    }
-
-    /// Linear hotness→tier mapping, exactly the Tiered-LRU rule
-    /// (lru_baseline.rs:65-82): hot → fast tier, cold → slowest cache
-    /// tier; the LAST tier (tape) is excluded.
-    fn hotness_to_tier(&self, h: f64) -> usize {
-        let usable = self.num_tiers - 1; // cache tiers (tape excluded)
-        if usable == 0 {
-            return 0;
-        }
-        (((1.0 - h.clamp(0.0, 1.0)) * usable as f64) as usize).min(usable - 1)
-    }
-
-    /// Is the current op a write? (obs[11]: 0.0 = read, 1.0 = write)
-    fn is_write(obs: &[f64]) -> bool {
-        obs.get(11).copied().unwrap_or(0.0) >= 0.5
     }
 
     /// Test support: which expert placed this blob (0 = SR-LRU, 1 = CR-LFU)?
@@ -103,13 +88,12 @@ impl CacheusPolicy {
 
 impl CachePolicy for CacheusPolicy {
     fn select_action(&self, state: &State) -> Action {
-        let obs: Vec<f64> = match state {
-            State::Raw(v) => v.clone(),
-            State::Features(f) => f.iter().map(|&x| x as f64).collect(),
-            State::Empty => return Action::Discrete(0),
+        let obs: Vec<f64> = match state.as_f64() {
+            Some(v) => v,
+            None => return baseline_common::read_action(),
         };
-        if !Self::is_write(&obs) {
-            return Action::Discrete(0); // reads: tier-0 request; all-tier search finds it
+        if !baseline_common::is_write(&obs) {
+            return baseline_common::read_action(); // reads: tier-0 request; all-tier search finds it
         }
         let (u, expert, hotness) = {
             let mut rng = self.rng.borrow_mut();
@@ -118,27 +102,36 @@ impl CachePolicy for CacheusPolicy {
                 // SR-LRU: recency expert — recently accessed → hot
                 (
                     0u8,
-                    1.0 - obs.get(5).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                    1.0 - obs
+                        .get(obs_layout::RECENCY)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0),
                 )
             } else {
                 // CR-LFU: frequency expert — often accessed → hot
-                (1u8, obs.get(6).copied().unwrap_or(0.0).clamp(0.0, 1.0))
+                (
+                    1u8,
+                    obs.get(obs_layout::FREQUENCY)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0),
+                )
             };
             (u, expert, hotness)
         };
         self.last_u.set(u);
         self.last_expert.set(expert);
-        let tier = self.hotness_to_tier(hotness);
+        let tier = baseline_common::hotness_to_tier(self.num_tiers, hotness);
         Action::Discrete(tier * 2 + 1) // write action for the chosen tier
     }
 
     fn update(&mut self, transition: &super::policy::Transition) -> f32 {
-        let obs: Vec<f64> = match &transition.state {
-            State::Raw(v) => v.clone(),
-            State::Features(f) => f.iter().map(|&x| x as f64).collect(),
-            State::Empty => return 0.0,
+        let obs: Vec<f64> = match transition.state.as_f64() {
+            Some(v) => v,
+            None => return 0.0,
         };
-        let is_write = Self::is_write(&obs);
+        let is_write = baseline_common::is_write(&obs);
 
         if is_write {
             // Record which expert placed this blob (from select_action's
@@ -221,7 +214,7 @@ impl CachePolicy for CacheusPolicy {
         }
         if let Some(v) = payload.get("seed").and_then(|x| x.as_u64()) {
             self.seed = v;
-            self.rng = std::cell::RefCell::new(Pcg64::seed_from_u64(v));
+            self.rng = baseline_common::seeded_pcg64(v);
         }
         self.attribution.clear(); // placements are per-episode
         Ok(())
@@ -260,10 +253,10 @@ mod tests {
     use crate::policies::CachePolicy;
 
     fn make_obs(op_bit: f64, age: f64, freq: f64) -> Vec<f64> {
-        let mut obs = vec![0.0; 32];
-        obs[5] = age;
-        obs[6] = freq;
-        obs[11] = op_bit;
+        let mut obs = vec![0.0; obs_layout::STATE_DIM];
+        obs[obs_layout::RECENCY] = age;
+        obs[obs_layout::FREQUENCY] = freq;
+        obs[obs_layout::LAST_ACCESS_TYPE] = op_bit;
         obs
     }
 

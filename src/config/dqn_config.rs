@@ -104,12 +104,16 @@ impl DQNConfig {
             self.dueling
         );
 
-        // Use old config for compatibility
-        let hidden_dim = self.hidden_layers.first().copied().unwrap_or(128);
-
-        let old_config =
-            crate::models::QNetworkConfig::new(self.input_dim, hidden_dim, self.action_dim)
-                .with_bias(self.bias);
+        // DECISION (2026-11-10, #3): real multi-layer support (review finding C2).
+        // All entries in hidden_layers now define the shared trunk widths instead
+        // of being silently truncated to the first element.
+        let old_config = crate::models::QNetworkConfig::new(
+            self.input_dim,
+            self.hidden_layers.clone(),
+            self.action_dim,
+        )
+        .with_bias(self.bias)
+        .with_dueling(self.dueling);
 
         old_config.init(device)
     }

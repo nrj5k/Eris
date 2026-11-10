@@ -103,15 +103,12 @@ impl BanditConfig {
             self.feature_dim
         );
 
-        // Use the old config for now, but with parameters from new config
-        // The old config expects: state_dim, hidden_dim, feature_dim
-        // Our new config allows arbitrary hidden layers, but old only supports
-        // a single hidden_dim that creates a 2-layer network
-        let hidden_dim = self.hidden_layers.first().copied().unwrap_or(64);
-
+        // DECISION (2026-11-10, #3): real multi-layer support (review finding C2).
+        // All entries in hidden_layers now define the feature-extraction trunk
+        // widths instead of being silently truncated to the first element.
         let old_config = crate::models::ContextualBanditConfig::new(
             self.input_dim,
-            hidden_dim,
+            self.hidden_layers.clone(),
             self.feature_dim,
         )
         .with_bias(self.bias);

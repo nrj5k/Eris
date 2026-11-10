@@ -14,6 +14,21 @@ pub enum State {
     Empty,
 }
 
+impl State {
+    /// Convert this state to an `f64` observation vector.
+    ///
+    /// `State::Features` is cast element-wise; `State::Raw` is cloned. This is
+    /// the single implementation of the historic `f.iter().map(|&x| x as f64)`
+    /// snippet that was copied across the baseline policies.
+    pub fn as_f64(&self) -> Option<Vec<f64>> {
+        match self {
+            State::Features(f) => Some(f.iter().map(|&x| x as f64).collect()),
+            State::Raw(v) => Some(v.clone()),
+            State::Empty => None,
+        }
+    }
+}
+
 /// Action types (discrete for Metis/CACHEUS, continuous for Catcher)
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
