@@ -126,6 +126,12 @@ pub struct CombinedAgent {
     optimizer: ModuleOptimizer,
 }
 
+/// Options for the consolidated DQN TD-update core.
+struct TdUpdateOpts {
+    /// Use Double-DQN target selection (online policy selects action, target evaluates).
+    double_dqn: bool,
+}
+
 impl CombinedAgent {
     /// Create new agent
     ///
@@ -177,6 +183,57 @@ impl CombinedAgent {
         }
     }
 
+    // KISS/DRY review (2026-11) finding B1: four TD-update copies consolidated; live-legacy per R6 — signatures and log behavior preserved.
+
+    /// Consolidated DQN TD target and loss computation.
+    ///
+    /// Implements the shared forward→gather→target-forward→max→Bellman→MSE
+    /// skeleton for the four legacy training entry points.
+    fn td_update(
+        &self,
+        states: Tensor<2>,
+        actions: Tensor<1, Int>,
+        rewards: Tensor<1>,
+        next_states: Tensor<2>,
+        dones: Tensor<1>,
+        opts: TdUpdateOpts,
+    ) -> Tensor<1> {
+        let batch_size = states.dims()[0];
+
+        // Forward pass through policy network (with gradients)
+        let (_, _, q_values) = self.model.forward(states);
+
+        // Gather Q-values for actions taken
+        let actions_2d = actions.reshape([batch_size, 1]);
+        let q_selected: Tensor<1> = q_values.gather(1, actions_2d).squeeze();
+
+        // Compute max Q for next states
+        let max_next_q = if opts.double_dqn {
+            // Double DQN: use policy network to select action, target network to evaluate
+            let next_q_policy = self.model.forward(next_states.clone()).2;
+            let best_actions = next_q_policy.argmax(1);
+            let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
+            target_q_values
+                .gather(1, best_actions.reshape([batch_size, 1]))
+                .squeeze()
+                .detach()
+        } else {
+            // Standard DQN: max over target network (NO gradients)
+            let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
+            target_q_values.max_dim(1).squeeze()
+        };
+
+        // Compute TD target: r + gamma * max(Q') * (1 - done)
+        let ones = Tensor::<1>::ones([batch_size], &self.device);
+        let not_done = ones - dones;
+        let gamma_tensor = Tensor::<1>::full([batch_size], self.config.gamma, &self.device);
+        let targets = rewards + gamma_tensor * max_next_q * not_done;
+
+        // MSE loss
+        let diff = q_selected - targets;
+        diff.powf_scalar(2.0).mean()
+    }
+
     /// GPU-native training step that accepts pre-batched GPU tensors.
     ///
     /// This method avoids GPU→CPU→GPU transfer by keeping tensors on GPU throughout.
@@ -204,29 +261,15 @@ impl CombinedAgent {
                                                      // Dones are [batch_size, 1] -> squeeze to [batch_size]
         let dones: Tensor<1> = batch.dones.clone().squeeze(); // squeeze() creates new tensor
 
-        // Forward pass through policy network (with gradients)
-        let (_, _, q_values) = self.model.forward(states);
-
-        // Gather Q-values for actions taken
-        // actions is [batch_size], need to reshape to [batch_size, 1] for gather
-        let actions_2d = actions.reshape([batch_size, 1]);
-        let q_selected: Tensor<1> = q_values.gather(1, actions_2d).squeeze();
-
-        // Forward pass through target network (NO gradients)
-        let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
-
-        // Compute max Q for next states
-        let max_next_q = target_q_values.max_dim(1).squeeze();
-
-        // Compute TD target: r + gamma * max(Q') * (1 - done)
-        let ones = Tensor::<1>::ones([batch_size], &self.device);
-        let not_done = ones - dones;
-        let gamma_tensor = Tensor::<1>::full([batch_size], self.config.gamma, &self.device);
-        let targets = rewards + gamma_tensor * max_next_q * not_done;
-
-        // MSE loss
-        let diff = q_selected - targets;
-        let loss = diff.powf_scalar(2.0).mean();
+        // Consolidated TD target + loss
+        let loss = self.td_update(
+            states,
+            actions,
+            rewards,
+            next_states,
+            dones,
+            TdUpdateOpts { double_dqn: false },
+        );
 
         // Backpropagation
         let grads = loss.backward();
@@ -303,29 +346,15 @@ impl CombinedAgent {
             let next_states = batch.next_states;
             let dones: Tensor<1> = batch.dones.squeeze();
 
-            // Forward pass through policy network (with gradients)
-            let (_, _, q_values) = self.model.forward(states);
-
-            // Gather Q-values for actions taken
-            let actions_2d = actions.reshape([batch_size_actual, 1]);
-            let q_selected: Tensor<1> = q_values.gather(1, actions_2d).squeeze();
-
-            // Forward pass through target network (NO gradients)
-            let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
-
-            // Compute max Q for next states
-            let max_next_q = target_q_values.max_dim(1).squeeze();
-
-            // Compute TD target: r + gamma * max(Q') * (1 - done)
-            let ones = Tensor::<1>::ones([batch_size_actual], &self.device);
-            let not_done = ones - dones;
-            let gamma_tensor =
-                Tensor::<1>::full([batch_size_actual], self.config.gamma, &self.device);
-            let targets = rewards + gamma_tensor * max_next_q * not_done;
-
-            // MSE loss
-            let diff = q_selected - targets;
-            let loss = diff.powf_scalar(2.0).mean();
+            // Consolidated TD target + loss
+            let loss = self.td_update(
+                states,
+                actions,
+                rewards,
+                next_states,
+                dones,
+                TdUpdateOpts { double_dqn: false },
+            );
 
             // Backpropagation
             let grads = loss.backward();
@@ -467,32 +496,15 @@ impl CombinedAgent {
         #[cfg(all(feature = "profiling", debug_assertions))]
         let _forward_span = span!("forward_pass", 0);
 
-        // Forward pass through policy network (with gradients)
-        let (_, _, q_values) = self.model.forward(states.clone()); // [batch_size, 10]
-
-        // Gather Q-values for actions taken
-        let actions_2d = actions.reshape([batch_size, 1]);
-        let q_selected = q_values.gather(1, actions_2d).reshape([batch_size]);
-
-        // Forward pass through target network (NO gradients)
-        // Detach next_states to prevent gradient flow through target network
-        let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
-
-        // Compute max Q for next states
-        let max_next_q = target_q_values.max_dim(1).squeeze(); // [batch_size]
-
-        // Compute TD target: r + gamma * max(Q') * (1 - done)
-        // Create ones tensor and subtract dones
-        let ones = Tensor::<1>::ones([batch_size], &self.device);
-        let not_done = ones - dones;
-
-        // Convert gamma to tensor for broadcasting
-        let gamma_tensor = Tensor::<1>::full([batch_size], self.config.gamma, &self.device);
-        let targets: Tensor<1> = rewards + gamma_tensor * max_next_q * not_done;
-
-        // MSE loss
-        let diff = q_selected - targets;
-        let loss = diff.powf_scalar(2.0).mean();
+        // Consolidated TD target + loss
+        let loss = self.td_update(
+            states,
+            actions,
+            rewards,
+            next_states,
+            dones,
+            TdUpdateOpts { double_dqn: false },
+        );
 
         // Backward pass section
         {
@@ -574,38 +586,15 @@ impl CombinedAgent {
             (states, actions, rewards, next_states, dones)
         };
 
-        // Forward pass through policy network
-        let (_, _, q_values) = self.model.forward(states);
-
-        // Gather Q-values for actions taken
-        let actions_2d = actions.reshape([batch_size, 1]);
-        let q_selected = q_values.gather(1, actions_2d).reshape([batch_size]);
-
-        // Double DQN: Use policy network to select action, target network to evaluate
-        // 1. Get Q-values from policy network for next states
-        let next_q_policy = self.model.forward(next_states.clone()).2;
-
-        // 2. Select best action using policy network (argmax)
-        let best_actions = next_q_policy.argmax(1);
-
-        // 3. Get Q-values from target network for next states (NO gradients)
-        let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
-
-        // 4. Evaluate selected action using target network (gather)
-        let max_next_q = target_q_values
-            .gather(1, best_actions.reshape([batch_size, 1]))
-            .reshape([batch_size]);
-        let max_next_q = max_next_q.detach();
-
-        // Compute td target: r + gamma * max(Q') * (1 - done)
-        let ones = Tensor::<1>::ones([batch_size], &self.device);
-        let not_done = ones - dones;
-        let gamma_tensor = Tensor::<1>::full([batch_size], self.config.gamma, &self.device);
-        let targets: Tensor<1> = rewards + gamma_tensor * max_next_q * not_done;
-
-        // MSE loss
-        let diff = q_selected - targets;
-        diff.powf_scalar(2.0).mean()
+        // Consolidated TD target + loss (Double-DQN variant)
+        self.td_update(
+            states,
+            actions,
+            rewards,
+            next_states,
+            dones,
+            TdUpdateOpts { double_dqn: true },
+        )
     }
 
     /// Train with gradient accumulation over multiple mini-batches
