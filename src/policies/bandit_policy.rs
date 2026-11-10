@@ -14,9 +14,9 @@
 //!
 //! ## Key Differences from DQN
 //!
-//! | Aspect          | Bandit Policy      | DQN Policy         |
-//! |-----------------|--------------------|--------------------|
-//! | Learning        | Online (no replay) | Offline (replay)   |
+//! | Aspect          | Bandit Policy                                | DQN Policy         |
+//! |-----------------|----------------------------------------------|--------------------|
+//! | Learning        | `update()` no-op; coordinator batch (replay) | Batch (replay)     |
 //! | Q-function      | No                 | Yes                |
 //! | Target network  | No                 | Yes                |
 //! | Memory usage    | Low                | High               |
@@ -93,20 +93,21 @@
 //! }
 //! ```
 //!
-//! ### Online Learning
+//! ### Light-loop `CachePolicy::update`
 //!
 //! ```rust,ignore
 //! use eris::policies::policy::{CachePolicy, OnlinePolicy, Transition, Action};
 //!
-//! // Bandit learns from each transition immediately (online learning)
 //! for step in 0..1000 {
 //!     let state = env.get_state();
 //!     let action = policy.select_action(&state);
-//!     
+//!
 //!     // Take action in environment
 //!     let (next_state, reward, done) = env.step(&action);
-//!     
-//!     // Update policy (online learning, no replay buffer)
+//!
+//!     // `CachePolicy::update` is intentionally a no-op for the bandit.
+//!     // Bandit trains only through the coordinator batch path
+//!     // (`train_step_gpu_impl`), not from single transitions here.
 //!     let transition = Transition {
 //!         state: state.clone(),
 //!         action,
@@ -114,10 +115,9 @@
 //!         next_state,
 //!         done,
 //!     };
-//!     
-//!     let loss = policy.update(&transition);
-//!     
-//!     // Can also adjust learning rate
+//!     let _loss = policy.update(&transition); // always 0.0
+//!
+//!     // Learning rate is still mutable for coordinator-path training.
 //!     if step % 100 == 0 {
 //!         policy.set_learning_rate(0.01 * (1.0 - step as f32 / 1000.0));
 //!     }
@@ -328,8 +328,6 @@ pub struct BanditPolicy {
     device: Device,
     /// Learning rate for updates
     learning_rate: f64,
-    /// Optimizer configuration
-    optimizer_config: AdamConfig,
     /// Persistent Adam optimizer for coordinator-path training
     /// (fixes M2: the old update() re-initialized Adam every step)
     pub optimizer: ModuleOptimizer,
@@ -360,9 +358,6 @@ impl BanditPolicy {
         // For standalone bandit, action_dim equals num_tiers
         let explorer = config.exploration.build(config.num_tiers);
 
-        // Initialize optimizer configuration
-        let optimizer_config = AdamConfig::new();
-
         // Persistent Adam optimizer (fixes M2: old update() re-init per step)
         let optimizer = AdamConfig::new()
             .with_beta_1(0.9)
@@ -379,7 +374,6 @@ impl BanditPolicy {
             config: config.clone(),
             device: device.clone(),
             learning_rate: config.learning_rate,
-            optimizer_config,
             optimizer,
             gpu_buffer,
             step_count: 0,
@@ -709,56 +703,14 @@ impl CachePolicy for BanditPolicy {
         Action::Discrete(action)
     }
 
-    fn update(&mut self, transition: &Transition) -> f32 {
-        // Convert state to tensor with gradient tracking
-        let state_tensor = state_to_tensor(
-            &transition.state,
-            self.config.bandit_config.input_dim,
-            &self.device,
-        );
-        let state_with_grad = state_tensor.detach().require_grad();
-
-        // Forward pass through bandit to get importance score
-        let importance = self.forward_train(state_with_grad);
-
-        // Compute target importance from reward
-        // Map reward [-1, 1] to importance [0, 1]
-        // High reward → high importance (important data)
-        // Low reward → low importance (unimportant data)
-        let target_importance = (transition.reward + 1.0) / 2.0;
-        let target_data = TensorData::new(vec![target_importance], [1, 1]);
-        let target = Tensor::<2>::from_data(target_data.convert::<f32>(), &self.device);
-
-        // Compute MSE loss: (predicted - target)^2
-        let loss = (importance.clone() - target).powf_scalar(2.0).mean();
-
-        // Get loss value before backward pass
-        let loss_value = loss
-            .clone()
-            .into_data()
-            .try_to_vec::<f32>()
-            .unwrap_or_default()[0];
-
-        // Backward pass to compute gradients
-        let grads = loss.backward();
-
-        // Convert gradients to parameter gradients
-        let grads_params = GradientsParams::from_grads(grads, &self.bandit);
-
-        // Update bandit weights using optimizer
-        let learning_rate = self.learning_rate;
-        let mut optimizer = self.optimizer_config.init();
-        self.bandit = optimizer.step(learning_rate, self.bandit.clone(), grads_params);
-
-        // Update exploration strategy with reward
-        // Extract action tier
-        if let Action::Discrete(action_idx) = transition.action {
-            let tier = action_idx / 2;
-            self.explorer.update(tier, transition.reward);
-        }
-
-        // Return loss value
-        loss_value
+    fn update(&mut self, _transition: &Transition) -> f32 {
+        // KISS/DRY review (2026-11) finding A6: light-loop learning removed —
+        // bandit trains only via the coordinator (see train_step_gpu_impl);
+        // the old (reward+1)/2 + per-step Adam re-init path was the M2 bug class.
+        //
+        // This mirrors CatcherPolicy::update: DDPG uses batch updates via
+        // train_step, and the bandit uses batch updates via train_step_gpu_impl.
+        0.0
     }
 
     fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
@@ -1042,24 +994,34 @@ mod tests {
     }
 
     #[test]
-    fn test_update_returns_loss() {
+    fn test_update_is_no_op_canary() {
+        // Regression guard for finding A6: update() must NOT learn from a single
+        // transition. If it reintroduces a network step, the importance score
+        // for a fixed state will change after calling update().
         let config = create_test_config();
         let device = Device::flex().autodiff();
         let mut policy = BanditPolicy::new(config, &device);
 
         let state = State::Features(vec![0.5; 15]);
+        let importance_before = policy.get_importance(&state);
+
         let transition = Transition {
             state: state.clone(),
             action: Action::Discrete(0), // tier 0, read operation
             reward: 1.0,
-            next_state: state,
+            next_state: state.clone(),
             done: false,
         };
 
         let loss = policy.update(&transition);
 
-        // Loss should be non-negative (MSE)
-        assert!(loss >= 0.0);
+        // No-op contract: zero loss, no network change.
+        assert_eq!(loss, 0.0, "update() must return 0.0 (no-op contract)");
+        assert_eq!(
+            policy.get_importance(&state),
+            importance_before,
+            "update() must not change bandit network weights"
+        );
     }
 
     #[test]

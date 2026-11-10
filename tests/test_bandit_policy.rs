@@ -172,77 +172,88 @@ fn test_bandit_select_action() {
 }
 
 #[test]
-fn test_bandit_online_update() {
+fn test_bandit_online_update_is_no_op() {
     let config = create_test_bandit_config();
     let device = burn::tensor::Device::flex().autodiff();
     let mut policy = BanditPolicy::new(config, &device);
 
     // Create transition
     let state = State::Features(vec![0.5; 15]);
+    let importance_before = policy.get_importance(&state);
     let transition = Transition {
         state: state.clone(),
         action: Action::Discrete(0), // Tier 0 read operation
         reward: 1.0,
-        next_state: state,
+        next_state: state.clone(),
         done: false,
     };
 
-    // Update policy
+    // update() is a no-op for BanditPolicy (A6): training happens only via
+    // the coordinator batch path (train_step_gpu_impl).
     let loss = policy.update(&transition);
-
-    // Loss should be non-negative (MSE)
-    assert!(loss >= 0.0, "Loss should be non-negative");
-    assert!(loss.is_finite(), "Loss should be finite");
+    assert_eq!(loss, 0.0, "Loss should be 0.0 (no-op contract)");
+    assert_eq!(
+        policy.get_importance(&state),
+        importance_before,
+        "update() must not modify bandit weights"
+    );
 }
 
 #[test]
-fn test_bandit_update_with_different_rewards() {
+fn test_bandit_update_with_different_rewards_is_no_op() {
     let config = create_test_bandit_config();
     let device = burn::tensor::Device::flex().autodiff();
     let mut policy = BanditPolicy::new(config, &device);
 
     let state = State::Features(vec![0.5; 15]);
+    let importance_before = policy.get_importance(&state);
 
-    // Test with positive reward
-    let transition_pos = Transition {
+    // update() must stay a no-op regardless of reward sign or magnitude.
+    for reward in [1.0f32, -1.0, 0.0, f32::MAX, f32::MIN] {
+        let transition = Transition {
+            state: state.clone(),
+            action: Action::Discrete(0),
+            reward,
+            next_state: state.clone(),
+            done: false,
+        };
+        let loss = policy.update(&transition);
+        assert_eq!(loss, 0.0, "update() must return 0.0 for reward {reward}");
+    }
+
+    assert_eq!(
+        policy.get_importance(&state),
+        importance_before,
+        "update() must not modify bandit weights across reward values"
+    );
+}
+
+#[test]
+fn test_bandit_update_regression_canary() {
+    // This test MUST break if anyone reintroduces a learning update().
+    // We call update() with a large-magnitude reward and verify both the
+    // returned loss and the network output remain exactly unchanged.
+    let config = create_test_bandit_config();
+    let device = burn::tensor::Device::flex().autodiff();
+    let mut policy = BanditPolicy::new(config, &device);
+
+    let state = State::Features(vec![0.7; 15]);
+    let importance_before = policy.get_importance(&state);
+
+    let transition = Transition {
         state: state.clone(),
-        action: Action::Discrete(0),
-        reward: 1.0,
+        action: Action::Discrete(6), // tier 3, read operation
+        reward: -0.75,
         next_state: state.clone(),
         done: false,
     };
-    let loss_pos = policy.update(&transition_pos);
-    assert!(
-        loss_pos >= 0.0,
-        "Loss with positive reward should be non-negative"
-    );
 
-    // Test with negative reward
-    let transition_neg = Transition {
-        state: state.clone(),
-        action: Action::Discrete(2),
-        reward: -1.0,
-        next_state: state.clone(),
-        done: false,
-    };
-    let loss_neg = policy.update(&transition_neg);
-    assert!(
-        loss_neg >= 0.0,
-        "Loss with negative reward should be non-negative"
-    );
-
-    // Test with zero reward
-    let transition_zero = Transition {
-        state: state.clone(),
-        action: Action::Discrete(4),
-        reward: 0.0,
-        next_state: state,
-        done: false,
-    };
-    let loss_zero = policy.update(&transition_zero);
-    assert!(
-        loss_zero >= 0.0,
-        "Loss with zero reward should be non-negative"
+    let loss = policy.update(&transition);
+    assert_eq!(loss, 0.0, "bandit update() must return 0.0");
+    assert_eq!(
+        policy.get_importance(&state),
+        importance_before,
+        "bandit update() must not change network importance"
     );
 }
 
@@ -264,7 +275,7 @@ fn test_cache_policy_impl() {
         _ => panic!("Expected discrete action"),
     }
 
-    // Test update
+    // Test update (no-op contract: returns 0.0, no network change)
     let transition = Transition {
         state: State::Features(vec![1.0; 15]),
         action: Action::Discrete(0),
@@ -273,7 +284,7 @@ fn test_cache_policy_impl() {
         done: false,
     };
     let loss = policy.update(&transition);
-    assert!(loss >= 0.0, "Loss should be non-negative");
+    assert_eq!(loss, 0.0, "CachePolicy::update must be a no-op for bandit");
 
     // Test policy_type
     assert_eq!(policy.policy_type(), PolicyType::Bandit);
@@ -435,14 +446,14 @@ fn test_different_num_tiers() {
 // ============================================================================
 
 #[test]
-fn test_training_progression() {
+fn test_light_loop_update_progression_is_no_op() {
     let config = create_test_bandit_config();
     let device = burn::tensor::Device::flex().autodiff();
     let mut policy = BanditPolicy::new(config, &device);
 
     let mut losses = Vec::new();
 
-    // Simulate training progression
+    // Simulate what the light loop would call: update() must stay a no-op.
     for episode in 0..10 {
         let state = State::Features(vec![episode as f32 / 10.0; 15]);
         let action = policy.select_action(&state);
@@ -459,9 +470,8 @@ fn test_training_progression() {
         losses.push(loss);
     }
 
-    // All losses should be non-negative and finite
+    // Every light-loop update() call must return 0.0.
     for (i, loss) in losses.iter().enumerate() {
-        assert!(loss.is_finite(), "Loss {} should be finite: {}", i, loss);
-        assert!(*loss >= 0.0, "Loss {} should be non-negative: {}", i, loss);
+        assert_eq!(*loss, 0.0, "Loss {} should be 0.0 (no-op): {}", i, loss);
     }
 }

@@ -636,6 +636,104 @@ impl CatcherPolicy {
         let target_critic = self.target_critic.valid();
         self.target_critic = target_critic.soft_update(&online_critic, tau).train();
     }
+
+    // KISS/DRY review (2026-11) findings A1+A2: single train_step_gpu_impl;
+    // dead _q_values forward removed.
+    fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch) -> f32 {
+        // Catcher-specific GPU training logic (DDPG)
+
+        // Forward pass through actor and critic
+        let features = batch.states.clone();
+
+        // Convert actions from Int to Float for critic (actions are continuous in [-1, 1])
+        // For Catcher, actions are stored as discrete tier indices (0-9)
+        // We need to convert them back to continuous values in [-1, 1] for DDPG training
+        // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
+        // Batch actions are now rank-2 [batch_size, 1] with i32 type
+        let actions_2d: Tensor<2> = batch
+            .actions
+            .clone()
+            .float()
+            .div_scalar(9.0)
+            .mul_scalar(2.0)
+            .sub_scalar(1.0);
+
+        // Compute target Q-values
+        let next_features = batch.next_states.clone();
+        let next_actions = self.target_actor.forward(next_features.clone());
+        let next_q_values = self.target_critic.forward(next_features, next_actions);
+        let max_next_q: Tensor<1> = next_q_values.squeeze();
+
+        // TD target: y = r + (1 - done) * gamma * Q'(s', a')
+        // Batch dones is rank-2 [batch_size, 1], squeeze to rank-1
+        let dones_1d: Tensor<1> = batch.dones.clone().squeeze();
+        let not_done = dones_1d.clone().neg().add_scalar(1.0f32);
+        let gamma_tensor = Tensor::from_data(
+            TensorData::new(vec![self.gamma], [1]).convert::<f32>(),
+            &self.device,
+        );
+        // Batch rewards is rank-2 [batch_size, 1], squeeze to rank-1
+        let rewards_1d: Tensor<1> = batch.rewards.clone().squeeze();
+        let target_q = rewards_1d
+            .add(max_next_q.mul(not_done).mul(gamma_tensor))
+            .detach();
+
+        // Current Q-values for actions taken
+        let current_q: Tensor<1> = self.critic.forward(features, actions_2d).squeeze();
+
+        // Compute critic loss (MSE)
+        let critic_loss = current_q.sub(target_q).powf_scalar(2.0).mean();
+
+        // Get critic loss value before backward
+        let critic_loss_val: f32 = critic_loss
+            .clone()
+            .into_data()
+            .convert::<f32>()
+            .as_slice::<f32>()
+            .unwrap()[0];
+
+        // Backward pass and optimize critic
+        let grads = critic_loss.backward();
+        let grads_params = GradientsParams::from_grads(grads, &self.critic);
+        self.critic = self
+            .critic_optimizer
+            .step(self.critic_lr, self.critic.clone(), grads_params);
+
+        // Update actor (every other step for stability)
+        let actor_loss = if self.step_count.is_multiple_of(2) {
+            // Actor loss: -mean(Q(s, actor(s)))
+            let actor_actions = self.actor.forward(batch.states.clone());
+            let actor_q_values = self.critic.forward(batch.states.clone(), actor_actions);
+            let actor_loss = -actor_q_values.mean();
+
+            let actor_loss_val: f32 = actor_loss
+                .clone()
+                .into_data()
+                .convert::<f32>()
+                .as_slice::<f32>()
+                .unwrap()[0];
+
+            // Backward pass and optimize actor
+            let grads = actor_loss.backward();
+            let grads_params = GradientsParams::from_grads(grads, &self.actor);
+            self.actor = self
+                .actor_optimizer
+                .step(self.actor_lr, self.actor.clone(), grads_params);
+
+            actor_loss_val
+        } else {
+            0.0f32
+        };
+
+        // Soft update target networks
+        self.soft_update_targets();
+
+        // Loss reported to the coordinator = critic MSE only (comparable with
+        // DQN/Metis losses, always >= 0). The actor loss is -mean(Q) and is
+        // negative once the critic learns positive values — not a loss metric.
+        log::debug!("catcher actor_loss: {:.6}", actor_loss);
+        critic_loss_val
+    }
 }
 
 // ============================================================================
@@ -754,162 +852,12 @@ impl GpuTrainable for CatcherPolicy {
     }
 
     fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
-        // Catcher-specific GPU training logic (DDPG)
-
-        // Forward pass through actor and critic
-        let features = batch.states.clone();
-
-        // Convert actions from Int to Float for critic (actions are continuous in [-1, 1])
-        // For Catcher, actions are stored as discrete tier indices (0-9)
-        // We need to convert them back to continuous values in [-1, 1] for DDPG training
-        // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
-        // Batch actions are now rank-2 [batch_size, 1] with i32 type
-        let actions_2d: Tensor<2> = batch
-            .actions
-            .clone()
-            .float()
-            .div_scalar(9.0)
-            .mul_scalar(2.0)
-            .sub_scalar(1.0);
-
-        let _q_values = self.critic.forward(features.clone(), actions_2d.clone());
-
-        // Compute target Q-values
-        let next_features = batch.next_states.clone();
-        let next_actions = self.target_actor.forward(next_features.clone());
-        let next_q_values = self.target_critic.forward(next_features, next_actions);
-        let max_next_q: Tensor<1> = next_q_values.squeeze();
-
-        // TD target: y = r + (1 - done) * gamma * Q'(s', a')
-        // Batch dones is rank-2 [batch_size, 1], squeeze to rank-1
-        let dones_1d: Tensor<1> = batch.dones.clone().squeeze();
-        let not_done = dones_1d.clone().neg().add_scalar(1.0f32);
-        let gamma_tensor = Tensor::from_data(
-            TensorData::new(vec![self.gamma], [1]).convert::<f32>(),
-            &self.device,
-        );
-        // Batch rewards is rank-2 [batch_size, 1], squeeze to rank-1
-        let rewards_1d: Tensor<1> = batch.rewards.clone().squeeze();
-        let target_q = rewards_1d
-            .add(max_next_q.mul(not_done).mul(gamma_tensor))
-            .detach();
-
-        // Current Q-values for actions taken
-        let current_q: Tensor<1> = self.critic.forward(features, actions_2d).squeeze();
-
-        // Compute critic loss (MSE)
-        let critic_loss = current_q.sub(target_q).powf_scalar(2.0).mean();
-
-        // Get critic loss value before backward
-        let critic_loss_val: f32 = critic_loss
-            .clone()
-            .into_data()
-            .convert::<f32>()
-            .as_slice::<f32>()
-            .unwrap()[0];
-
-        // Backward pass and optimize critic
-        let grads = critic_loss.backward();
-        let grads_params = GradientsParams::from_grads(grads, &self.critic);
-        self.critic = self
-            .critic_optimizer
-            .step(self.critic_lr, self.critic.clone(), grads_params);
-
-        // Update actor (every other step for stability)
-        let actor_loss = if self.step_count.is_multiple_of(2) {
-            // Actor loss: -mean(Q(s, actor(s)))
-            let actor_actions = self.actor.forward(batch.states.clone());
-            let actor_q_values = self.critic.forward(batch.states.clone(), actor_actions);
-            let actor_loss = -actor_q_values.mean();
-
-            let actor_loss_val: f32 = actor_loss
-                .clone()
-                .into_data()
-                .convert::<f32>()
-                .as_slice::<f32>()
-                .unwrap()[0];
-
-            // Backward pass and optimize actor
-            let grads = actor_loss.backward();
-            let grads_params = GradientsParams::from_grads(grads, &self.actor);
-            self.actor = self
-                .actor_optimizer
-                .step(self.actor_lr, self.actor.clone(), grads_params);
-
-            actor_loss_val
-        } else {
-            0.0f32
-        };
-
-        // Soft update target networks
-        self.soft_update_targets();
-
-        // Loss reported to the coordinator = critic MSE only (comparable with
-        // DQN/Metis losses, always >= 0). The actor loss is -mean(Q) and is
-        // negative once the critic learns positive values — not a loss metric.
-        log::debug!("catcher actor_loss: {:.6}", actor_loss);
-        critic_loss_val
+        self.train_step_gpu_impl(batch)
     }
 
     fn maybe_update_target(&mut self, _step_count: usize) {
         // Catcher uses Polyak soft updates every train step inside train_step_gpu;
         // the periodic target_update_freq gate is kept harmlessly as a no-op.
-    }
-
-    fn train_step_gpu_native_with_prefetch(
-        &mut self,
-        steps_since_last_train: usize,
-        device: &Device,
-        warmup_batch_size: usize,
-        full_batch_size: usize,
-        prebuilt_batch: Option<TensorTransitionBatch>,
-    ) -> Option<f32> {
-        // Check training frequency using lib's canonical should_train
-        let should_train = crate::training::should_train(
-            self.is_warmup_complete(),
-            steps_since_last_train,
-            4, // train_frequency
-        );
-
-        if !should_train {
-            return None;
-        }
-
-        // Get the batch: either use the prefetched one or sample internally
-        let effective_batch_size = if self.is_warmup_complete() {
-            full_batch_size
-        } else {
-            let effective = warmup_batch_size.min(full_batch_size);
-            let buffer_len: usize = self.gpu_buffer().len();
-            if buffer_len >= full_batch_size {
-                self.set_warmup_complete(true);
-            }
-            effective
-        };
-
-        let batch = match prebuilt_batch {
-            Some(batch) => batch,
-            None => {
-                match self
-                    .gpu_buffer_mut()
-                    .sample_batch(effective_batch_size, device)
-                {
-                    Some(batch) => batch,
-                    None => {
-                        log::trace!("[STAGE:DIAG] train_step_gpu_native_with_prefetch: Not enough samples (have {}, need {}), skipping",
-                            self.gpu_buffer().len(), effective_batch_size);
-                        return None;
-                    }
-                }
-            }
-        };
-
-        // Train on the batch (same path as train_step_gpu)
-        let loss = self.train_step_gpu(&batch);
-        crate::training::GpuTrainable::increment_step_count(self);
-        self.maybe_update_target(self.step_count());
-        self.update_epsilon();
-        Some(loss)
     }
 
     fn increment_step_count(&mut self) {
@@ -963,101 +911,7 @@ impl burnme_rly::traits::GpuTrainable<HybridRingBuffer> for CatcherPolicy {
     }
 
     fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
-        // Catcher-specific GPU training logic (DDPG)
-
-        // Forward pass through actor and critic
-        let features = batch.states.clone();
-
-        // Convert actions from Int to Float for critic (actions are continuous in [-1, 1])
-        // For Catcher, actions are stored as discrete tier indices (0-9)
-        // We need to convert them back to continuous values in [-1, 1] for DDPG training
-        // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
-        // Batch actions are now rank-2 [batch_size, 1] with i32 type
-        let actions_2d: Tensor<2> = batch
-            .actions
-            .clone()
-            .float()
-            .div_scalar(9.0)
-            .mul_scalar(2.0)
-            .sub_scalar(1.0);
-
-        let _q_values = self.critic.forward(features.clone(), actions_2d.clone());
-
-        // Compute target Q-values
-        let next_features = batch.next_states.clone();
-        let next_actions = self.target_actor.forward(next_features.clone());
-        let next_q_values = self.target_critic.forward(next_features, next_actions);
-        let max_next_q: Tensor<1> = next_q_values.squeeze();
-
-        // TD target: y = r + (1 - done) * gamma * Q'(s', a')
-        // Batch dones is rank-2 [batch_size, 1], squeeze to rank-1
-        let dones_1d: Tensor<1> = batch.dones.clone().squeeze();
-        let not_done = dones_1d.clone().neg().add_scalar(1.0f32);
-        let gamma_tensor = Tensor::from_data(
-            TensorData::new(vec![self.gamma], [1]).convert::<f32>(),
-            &self.device,
-        );
-        // Batch rewards is rank-2 [batch_size, 1], squeeze to rank-1
-        let rewards_1d: Tensor<1> = batch.rewards.clone().squeeze();
-        let target_q = rewards_1d
-            .add(max_next_q.mul(not_done).mul(gamma_tensor))
-            .detach();
-
-        // Current Q-values for actions taken
-        let current_q: Tensor<1> = self.critic.forward(features, actions_2d).squeeze();
-
-        // Compute critic loss (MSE)
-        let critic_loss = current_q.sub(target_q).powf_scalar(2.0).mean();
-
-        // Get critic loss value before backward
-        let critic_loss_val: f32 = critic_loss
-            .clone()
-            .into_data()
-            .convert::<f32>()
-            .as_slice::<f32>()
-            .unwrap()[0];
-
-        // Backward pass and optimize critic
-        let grads = critic_loss.backward();
-        let grads_params = GradientsParams::from_grads(grads, &self.critic);
-        self.critic = self
-            .critic_optimizer
-            .step(self.critic_lr, self.critic.clone(), grads_params);
-
-        // Update actor (every other step for stability)
-        let actor_loss = if self.step_count.is_multiple_of(2) {
-            // Actor loss: -mean(Q(s, actor(s)))
-            let actor_actions = self.actor.forward(batch.states.clone());
-            let actor_q_values = self.critic.forward(batch.states.clone(), actor_actions);
-            let actor_loss = -actor_q_values.mean();
-
-            let actor_loss_val: f32 = actor_loss
-                .clone()
-                .into_data()
-                .convert::<f32>()
-                .as_slice::<f32>()
-                .unwrap()[0];
-
-            // Backward pass and optimize actor
-            let grads = actor_loss.backward();
-            let grads_params = GradientsParams::from_grads(grads, &self.actor);
-            self.actor = self
-                .actor_optimizer
-                .step(self.actor_lr, self.actor.clone(), grads_params);
-
-            actor_loss_val
-        } else {
-            0.0f32
-        };
-
-        // Soft update target networks
-        self.soft_update_targets();
-
-        // Loss reported to the coordinator = critic MSE only (comparable with
-        // DQN/Metis losses, always >= 0). The actor loss is -mean(Q) and is
-        // negative once the critic learns positive values — not a loss metric.
-        log::debug!("catcher actor_loss: {:.6}", actor_loss);
-        critic_loss_val
+        self.train_step_gpu_impl(batch)
     }
 
     fn device(&self) -> &Device {

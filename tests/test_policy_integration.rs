@@ -292,11 +292,10 @@ fn test_bandit_different_exploration_strategies() {
             };
 
             let loss = policy.update(&transition);
-            assert!(
-                loss.is_finite() && loss >= 0.0,
-                "{}: Loss should be valid at episode {}",
-                name,
-                episode
+            assert_eq!(
+                loss, 0.0,
+                "{}: BanditPolicy::update must be a no-op (returns 0.0) at episode {}",
+                name, episode
             );
         }
     }
@@ -403,14 +402,9 @@ fn test_bandit_short_training_run() {
         };
 
         let loss = policy.update(&transition);
-        assert!(
-            loss.is_finite(),
-            "Loss should be finite at episode {}",
-            episode
-        );
-        assert!(
-            loss >= 0.0,
-            "Loss should be non-negative at episode {}",
+        assert_eq!(
+            loss, 0.0,
+            "BanditPolicy::update must be a no-op (returns 0.0) at episode {}",
             episode
         );
 
@@ -418,8 +412,8 @@ fn test_bandit_short_training_run() {
     }
 
     assert!(
-        losses.iter().all(|&l| l.is_finite()),
-        "All losses should be finite"
+        losses.iter().all(|&l| l == 0.0),
+        "All BanditPolicy::update losses should be 0.0"
     );
 }
 

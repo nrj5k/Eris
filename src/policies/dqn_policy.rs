@@ -786,62 +786,6 @@ impl crate::training::GpuTrainable for DQNPolicy {
             self.update_target_network();
         }
     }
-
-    fn train_step_gpu_native_with_prefetch(
-        &mut self,
-        steps_since_last_train: usize,
-        device: &Device,
-        warmup_batch_size: usize,
-        full_batch_size: usize,
-        prebuilt_batch: Option<TensorTransitionBatch>,
-    ) -> Option<f32> {
-        // Check training frequency using lib's canonical should_train
-        let should_train = crate::training::should_train(
-            self.is_warmup_complete(),
-            steps_since_last_train,
-            4, // train_frequency
-        );
-
-        if !should_train {
-            return None;
-        }
-
-        // Get the batch: either use the prefetched one or sample internally
-        let effective_batch_size = if self.is_warmup_complete() {
-            full_batch_size
-        } else {
-            let effective = warmup_batch_size.min(full_batch_size);
-            let buffer_len: usize = self.gpu_buffer().len();
-            if buffer_len >= full_batch_size {
-                self.set_warmup_complete(true);
-            }
-            effective
-        };
-
-        let batch = match prebuilt_batch {
-            Some(batch) => batch,
-            None => {
-                match self
-                    .gpu_buffer_mut()
-                    .sample_batch(effective_batch_size, device)
-                {
-                    Some(batch) => batch,
-                    None => {
-                        log::trace!("[STAGE:DIAG] train_step_gpu_native_with_prefetch: Not enough samples (have {}, need {}), skipping",
-                            self.gpu_buffer().len(), effective_batch_size);
-                        return None;
-                    }
-                }
-            }
-        };
-
-        // Train on the batch (same path as train_step_gpu)
-        let loss = self.train_step_gpu(&batch);
-        self.increment_step_count();
-        self.maybe_update_target(self.step_count());
-        self.update_epsilon();
-        Some(loss)
-    }
 }
 
 // ============================================================================
