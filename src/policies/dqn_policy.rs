@@ -182,6 +182,7 @@ use burn::optim::{AdamConfig, GradientsParams, ModuleOptimizer};
 use burn::tensor::Device;
 use burn::tensor::{Int, Tensor};
 use burnme_rly::buffer::TensorTransitionBatch;
+use burnme_rly::trainers::base::DEFAULT_TARGET_UPDATE_FREQ;
 use std::error::Error;
 use std::path::Path;
 use tracing;
@@ -215,7 +216,7 @@ impl DQNExplorerConfig {
             exploration,
             learning_rate: 0.0001,
             gamma: 0.99,
-            target_update_freq: 1000,
+            target_update_freq: DEFAULT_TARGET_UPDATE_FREQ,
             batch_size: 2048, // Optimized for GPU utilization (multiple of 32 for warp alignment)
             buffer_capacity: 10_000,
             warmup_batch_size: 256,
@@ -342,6 +343,8 @@ impl DQNPolicy {
         let _ = q_network.forward(warm);
         let target_network = q_network.clone();
 
+        // KISS/DRY review (2026-11) finding A8: dev diagnostic removed from constructor (device sync per construction; OneTimeDiag utility exists for such needs).
+        /*
         // GPU DIAGNOSTIC: Benchmark network initialization with a forward pass
         {
             use burn::tensor::{Tensor, TensorData};
@@ -363,6 +366,7 @@ impl DQNPolicy {
             );
             tracing::debug!("  → GPU typically <1ms, CPU typically 1-10ms");
         }
+        */
 
         // Initialize GPU-native replay buffer
         let gpu_buffer = HybridRingBuffer::new(config.buffer_capacity, config.dqn_config.input_dim);

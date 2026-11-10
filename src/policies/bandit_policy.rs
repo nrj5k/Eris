@@ -218,12 +218,13 @@ use super::policy::{Action, CachePolicy, OnlinePolicy, PolicyType, State, Transi
 use super::tensor_utils::state_to_tensor;
 use crate::config::BanditConfig;
 use crate::models::ContextualBandit;
-use crate::training::{HybridRingBuffer, TensorTransitionBatch};
+use crate::training::HybridRingBuffer;
 use burn::module::Module;
 use burn::optim::ModuleOptimizer;
 use burn::optim::{AdamConfig, GradientsParams};
 use burn::tensor::Device;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
+use burnme_rly::buffer::TensorTransitionBatch;
 use burnme_rly::traits::BatchedActionSelector;
 use serde::{Deserialize, Serialize};
 use std::error::Error;

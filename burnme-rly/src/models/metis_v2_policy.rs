@@ -11,6 +11,7 @@
 
 use crate::buffer::{HybridRingBuffer, TensorTransitionBatch};
 use crate::models::metis_v2_model::MetisV2Model;
+use crate::trainers::base::DEFAULT_TARGET_UPDATE_FREQ;
 use burn::grad_clipping::GradientClippingConfig;
 use burn::module::Module;
 use burn::optim::ModuleOptimizer;
@@ -68,7 +69,7 @@ impl Default for MetisV2Config {
             batch_size: 2048,
             warmup_batch_size: 256,
             buffer_capacity: 100000,
-            target_update_freq: 100,
+            target_update_freq: DEFAULT_TARGET_UPDATE_FREQ, // was 100: copy-paste divergence, unified per decision #2
         }
     }
 }

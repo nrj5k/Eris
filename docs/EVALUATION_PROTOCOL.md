@@ -440,6 +440,27 @@ weights via `burn-store` in a 0.21 project if a legacy checkpoint must
 be re-used. The already-collected frozen-eval artifacts (tarballs, CSV)
 are unaffected — they are results, not checkpoints.
 
+**Era identity now includes target-update unification and multi-layer
+support (2026-11-10 migration note).** Post-2026-11-10 collections are a
+new era because of two approved configuration rulings: (a) decision #2
+unifies `target_update_freq` to the canonical 1000 steps — prior sites
+used 1000 (DQN / legacy `TrainingConfig`), 100 (MetisV2 / legacy), and 10
+(`config::TrainingParams` / combined-agent `TrainingConfig`) — so runs
+collected after this change use a different target-network cadence for
+MetisV2 and the combined-agent config; (b) decision #3 lands real
+multi-layer support in model configs, while single-layer legacy configs
+remain behavior-identical. Runs collected with the divergent defaults
+are void for direct comparison against post-2026-11-10 rows.
+
+| `target_update_freq` default by site | pre-2026-11-10 | post-2026-11-10 |
+|---|---|---|
+| `TrainerConfigBase` (burnme-rly) | 1000 | 1000 |
+| `TrainingConfig` / `CombinedAgent` (eris `training::trainer.rs`) | 1000 | 1000 |
+| `DQNExplorerConfig` (eris `policies::dqn_policy.rs`) | 1000 | 1000 |
+| `MetisV2Config` (burnme-rly `models::metis_v2_policy.rs`) | **100** | **1000** |
+| `TrainingParams` (eris `config::training_config.rs`) | **10** | **1000** |
+| `CatcherPolicy` (eris `policies::catcher.rs`) | 100 | 100 (field retained but unused; soft updates run every train step) |
+
 **Phase C collection record (2026-11-07; SUPERSEDES the 2026-10-16 state as
 the paper's data source).** The pending CUDA re-collection referenced above
 has landed, on the remediated tree (branch `review-remediation`, through the

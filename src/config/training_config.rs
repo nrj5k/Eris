@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use crate::error::{EnvError, Result};
+use burnme_rly::trainers::base::DEFAULT_TARGET_UPDATE_FREQ;
 
 /// Model architecture types
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
@@ -157,7 +158,7 @@ fn default_epsilon_decay() -> f32 {
     0.995
 }
 fn default_target_update_freq() -> usize {
-    10
+    DEFAULT_TARGET_UPDATE_FREQ // was 10: copy-paste divergence, unified per decision #2
 }
 fn default_replay_buffer_size() -> usize {
     10000

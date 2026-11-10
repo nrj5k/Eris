@@ -22,6 +22,7 @@ use tracing::Level;
 use tracing_subscriber::FmtSubscriber;
 
 use burnme_rly::coordinator::{GpuTrainingCoordinator, TrainingConfig, TrainingMetrics};
+use burnme_rly::trainers::base::DEFAULT_TARGET_UPDATE_FREQ;
 use eris::training::CombinedAgent;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -966,12 +967,14 @@ impl CoordinatorPolicy for eris::policies::BanditPolicy {
 }
 
 // KISS/DRY review (2026-11) finding E1: consolidated the four coordinator runners
-fn run_coordinator_training<P, MakePolicy, RunTraining, PostJson>(
-    args: &Args,
-    device: &Device,
-    banner: &str,
-    policy_label: &str,
-    checkpoint_stem: &str,
+/// Coordinator-runner configuration: shared plumbing knobs for the four model paths.
+/// (KISS/DRY review 2026-11, E1 follow-up: 19-arg signature bundled; behavior identical.)
+struct CoordinatorRunOpts<'a> {
+    args: &'a Args,
+    device: &'a Device,
+    banner: &'a str,
+    policy_label: &'a str,
+    checkpoint_stem: &'a str,
     exploration: Option<eris::policies::ExplorationConfig>,
     needs_effective_buffer: bool,
     validate_buffer_capacity: bool,
@@ -980,9 +983,13 @@ fn run_coordinator_training<P, MakePolicy, RunTraining, PostJson>(
     frozen_aware_results: bool,
     needs_r4_cadence_print: bool,
     needs_gpu_native_print: bool,
-    backend_info_label: Option<&str>,
-    starting_training_msg: Option<&str>,
+    backend_info_label: Option<&'a str>,
+    starting_training_msg: Option<&'a str>,
     needs_num_tiers_print: bool,
+}
+
+fn run_coordinator_training<P, MakePolicy, RunTraining, PostJson>(
+    opts: CoordinatorRunOpts<'_>,
     make_policy: MakePolicy,
     run_training_fn: RunTraining,
     post_results_json: PostJson,
@@ -999,45 +1006,45 @@ where
     ) -> Result<TrainingMetrics, String>,
     PostJson: FnOnce(&mut serde_json::Value, &Args),
 {
-    eris::training::set_sampling_seed_for_run(args.seed);
+    eris::training::set_sampling_seed_for_run(opts.args.seed);
     use eris::env::VecEnv;
 
-    println!("=== Training {} ===", banner);
-    println!("Episodes: {}", args.episodes);
-    println!("Max steps: {}", args.max_steps);
-    println!("Batch size: {}", args.batch_size);
-    println!("Learning rate: {}", args.learning_rate);
-    println!("Parallel environments: {}", args.num_envs);
-    if let Some(exploration) = exploration.as_ref() {
+    println!("=== Training {} ===", opts.banner);
+    println!("Episodes: {}", opts.args.episodes);
+    println!("Max steps: {}", opts.args.max_steps);
+    println!("Batch size: {}", opts.args.batch_size);
+    println!("Learning rate: {}", opts.args.learning_rate);
+    println!("Parallel environments: {}", opts.args.num_envs);
+    if let Some(exploration) = opts.exploration.as_ref() {
         println!("Exploration: {:?}", exploration);
     }
     println!("[TRAIN-METHOD] coordinator");
 
-    if args.num_envs == 0 {
+    if opts.args.num_envs == 0 {
         return Err("num_envs must be greater than 0".to_string());
     }
-    if validate_buffer_capacity && args.buffer_capacity < args.batch_size * 4 {
+    if opts.validate_buffer_capacity && opts.args.buffer_capacity < opts.args.batch_size * 4 {
         return Err(format!(
             "buffer_capacity ({}) must be >= batch_size * 4 ({})",
-            args.buffer_capacity,
-            args.batch_size * 4
+            opts.args.buffer_capacity,
+            opts.args.batch_size * 4
         ));
     }
 
-    let trace_path = &args.trace_file;
-    let config_path = &args.config;
+    let trace_path = &opts.args.trace_file;
+    let config_path = &opts.args.config;
 
-    println!("Creating {} parallel environments...", args.num_envs);
+    println!("Creating {} parallel environments...", opts.args.num_envs);
     let mut vec_env = VecEnv::new(
-        args.num_envs,
+        opts.args.num_envs,
         config_path,
         trace_path,
-        to_trace_format(&args.trace_format),
-        args.max_steps,
-        args.seed,
-        args.noise_std,
-        args.cache_fraction,
-        args.live_metrics,
+        to_trace_format(&opts.args.trace_format),
+        opts.args.max_steps,
+        opts.args.seed,
+        opts.args.noise_std,
+        opts.args.cache_fraction,
+        opts.args.live_metrics,
     )
     .map_err(|e| format!("Failed to create VecEnv: {}", e))?;
 
@@ -1047,36 +1054,36 @@ where
 
     println!("State dim: {}", state_dim);
     println!("Action dim: {}", action_dim);
-    if needs_num_tiers_print {
+    if opts.needs_num_tiers_print {
         println!("Num tiers: {}", num_tiers);
     }
 
     // ADJUST BUFFER CAPACITY FOR LARGE STATE DIMENSIONS
     // For large state dimensions, we need a bigger buffer for training,
     // but we cap it to avoid OOM. The minimum ensures enough samples for batching.
-    let effective_buffer_capacity = if needs_effective_buffer {
+    let effective_buffer_capacity = if opts.needs_effective_buffer {
         if state_dim > 20 {
             // Use at least 1000 samples for training, but cap at the user's setting
             // to avoid GPU memory issues.
             let minimum = 1000;
-            let adjusted = args.buffer_capacity.max(minimum);
-            if adjusted > args.buffer_capacity {
+            let adjusted = opts.args.buffer_capacity.max(minimum);
+            if adjusted > opts.args.buffer_capacity {
                 println!(
                     "[STAGE:WARMUP] Increasing buffer capacity for state_dim={}: {} → {} (minimum for training)",
-                    state_dim, args.buffer_capacity, adjusted
+                    state_dim, opts.args.buffer_capacity, adjusted
                 );
             }
             adjusted
         } else {
-            args.buffer_capacity
+            opts.args.buffer_capacity
         }
     } else {
-        args.buffer_capacity
+        opts.args.buffer_capacity
     };
 
     // HybridRingBuffer stores on CPU; GPU allocs only during sample_batch
-    if needs_effective_buffer {
-        let batch_mem_mb = (args.batch_size * state_dim * 4 * 5) / (1024 * 1024); // per batch
+    if opts.needs_effective_buffer {
+        let batch_mem_mb = (opts.args.batch_size * state_dim * 4 * 5) / (1024 * 1024); // per batch
         let buffer_mem_mb = (effective_buffer_capacity * state_dim * 4 * 2) / (1024 * 1024); // CPU storage
         println!(
             "[STAGE:STATS] Estimated memory: CPU ~{} MB (buffer), GPU ~{} MB (per batch) (capacity={}, state_dim={})",
@@ -1089,45 +1096,45 @@ where
     policy.validate_env_dims(state_dim, action_dim);
     println!("{} policy initialized!", policy.policy_initialized_label());
 
-    if needs_gpu_native_print {
+    if opts.needs_gpu_native_print {
         println!(
             "GPU-native training: batch_size={}, warmup_batch_size={}, device={:?}",
-            args.batch_size,
+            opts.args.batch_size,
             policy.warmup_batch_size(),
-            *device
+            *opts.device
         );
     }
 
-    policy.maybe_load_checkpoint(args)?;
+    policy.maybe_load_checkpoint(opts.args)?;
 
-    if let Some(label) = backend_info_label {
-        log_backend_info(label, device);
+    if let Some(label) = opts.backend_info_label {
+        log_backend_info(label, opts.device);
     }
 
     let mut training_config = TrainingConfig::new(
-        args.episodes,
-        args.max_steps * args.num_envs * args.episodes,
-        args.batch_size,
+        opts.args.episodes,
+        opts.args.max_steps * opts.args.num_envs * opts.args.episodes,
+        opts.args.batch_size,
     )
-    .with_warmup_batch_size(args.warmup_batch_size)
+    .with_warmup_batch_size(opts.args.warmup_batch_size)
     .with_train_frequency(4)
     .with_checkpoint_interval(50_000)
-    .with_progress_interval(args.progress_interval)
-    .with_seed(Some(args.seed));
-    if with_frozen {
-        training_config = training_config.with_frozen(args.frozen);
+    .with_progress_interval(opts.args.progress_interval)
+    .with_seed(Some(opts.args.seed));
+    if opts.with_frozen {
+        training_config = training_config.with_frozen(opts.args.frozen);
     }
 
     let coordinator = GpuTrainingCoordinator::new(training_config);
 
-    if let Some(msg) = starting_training_msg {
+    if let Some(msg) = opts.starting_training_msg {
         println!("\n{}", msg);
         println!(
             "Warmup: {} samples → {} samples",
             coordinator.config.warmup_batch_size, coordinator.config.batch_size
         );
     }
-    if needs_r4_cadence_print {
+    if opts.needs_r4_cadence_print {
         // R4 (accepted design, review): the coordinator advances
         // steps_since_last_train by num_envs per lockstep step, so with
         // num_envs >= train_frequency the gate is true on EVERY lockstep
@@ -1136,18 +1143,18 @@ where
         println!(
             "Train cadence: one gradient step per lockstep step while the buffer can sample (train_frequency={}, num_envs={}; the {}-step gate is always true at this num_envs)",
             coordinator.config.train_frequency,
-            args.num_envs,
+            opts.args.num_envs,
             coordinator.config.train_frequency
         );
     }
 
     let start_time = std::time::Instant::now();
-    let checkpoint_prefix = format!("checkpoints/{}", checkpoint_stem);
+    let checkpoint_prefix = format!("checkpoints/{}", opts.checkpoint_stem);
     let metrics = run_training_fn(
         &coordinator,
         &mut policy,
         &mut vec_env,
-        device,
+        opts.device,
         &checkpoint_prefix,
     )
     .map_err(|e| format!("Training failed: {}", e))?;
@@ -1155,8 +1162,8 @@ where
 
     // Final checkpoint (unconditional): mid-run step-keyed saves exist, but
     // CleanRL-style final save guarantees a model artifact for every run
-    let final_checkpoint_path = format!("checkpoints/{}_final", checkpoint_stem);
-    if frozen_aware_checkpoint && args.frozen {
+    let final_checkpoint_path = format!("checkpoints/{}_final", opts.checkpoint_stem);
+    if opts.frozen_aware_checkpoint && opts.args.frozen {
         println!("[FROZEN-EVAL] final checkpoint save skipped (frozen run)");
     } else {
         match policy.save_checkpoint(&final_checkpoint_path) {
@@ -1205,16 +1212,16 @@ where
         );
     }
 
-    policy.print_final_metrics(&metrics, elapsed, args);
+    policy.print_final_metrics(&metrics, elapsed, opts.args);
 
     // Write structured JSON results for experiment analysis
     let mut results_json = serde_json::json!({
-        "policy": policy_label,
+        "policy": opts.policy_label,
         "training_method": "coordinator",
-        "label": args.label,
+        "label": opts.args.label,
         "trace_file": trace_path.to_str().unwrap_or("unknown"),
-        "seed": args.seed,
-        "noise_std": args.noise_std,
+        "seed": opts.args.seed,
+        "noise_std": opts.args.noise_std,
         "dataset_size_bytes": cache_info.dataset_size_bytes,
         "cache_capacity_bytes": cache_info.cache_capacity_bytes,
         "working_set_fraction": cache_info.working_set_fraction,
@@ -1236,38 +1243,43 @@ where
         "num_cache_tiers": eris::env::NUM_CACHE_TIERS,
         "tier_write_counts": tier_write_counts,
         "config": {
-            "episodes": args.episodes,
-            "max_steps": args.max_steps,
-            "batch_size": args.batch_size,
-            "warmup_batch_size": args.warmup_batch_size,
-            "num_envs": args.num_envs,
-            "buffer_capacity": args.buffer_capacity,
-            "learning_rate": args.learning_rate,
-            "backend": args.backend,
+            "episodes": opts.args.episodes,
+            "max_steps": opts.args.max_steps,
+            "batch_size": opts.args.batch_size,
+            "warmup_batch_size": opts.args.warmup_batch_size,
+            "num_envs": opts.args.num_envs,
+            "buffer_capacity": opts.args.buffer_capacity,
+            "learning_rate": opts.args.learning_rate,
+            "backend": opts.args.backend,
         }
     });
-    post_results_json(&mut results_json, args);
+    post_results_json(&mut results_json, opts.args);
 
-    let results_dir = results_dir_for(args);
+    let results_dir = results_dir_for(opts.args);
     std::fs::create_dir_all(&results_dir)
         .map_err(|e| format!("Failed to create results dir: {}", e))?;
     let trace_name = trace_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("trace");
-    let frozen_suffix = if frozen_aware_results && args.frozen {
+    let frozen_suffix = if opts.frozen_aware_results && opts.args.frozen {
         "_frozen"
     } else {
         ""
     };
-    let frac_suffix = if args.cache_fraction != 1.0 {
-        format!("_frac{:.2}", args.cache_fraction)
+    let frac_suffix = if opts.args.cache_fraction != 1.0 {
+        format!("_frac{:.2}", opts.args.cache_fraction)
     } else {
         String::new()
     };
     let results_path = results_dir.join(format!(
         "{}_{}_seed{}_noise{:.2}{}{}.json",
-        policy_label, trace_name, args.seed, args.noise_std, frozen_suffix, frac_suffix
+        opts.policy_label,
+        trace_name,
+        opts.args.seed,
+        opts.args.noise_std,
+        frozen_suffix,
+        frac_suffix
     ));
     std::fs::write(
         &results_path,
@@ -1290,22 +1302,24 @@ fn run_metis_v2_training(
     _exploration: eris::policies::ExplorationConfig,
 ) -> Result<(), String> {
     run_coordinator_training(
-        args,
-        &device,
-        "MetisV2 Policy (burnme-rly)",
-        "metis-v2",
-        "metis_v2",
-        None,
-        true,
-        false,
-        true,
-        true,
-        true,
-        false,
-        false,
-        None,
-        None,
-        false,
+        CoordinatorRunOpts {
+            args,
+            device: &device,
+            banner: "MetisV2 Policy (burnme-rly)",
+            policy_label: "metis-v2",
+            checkpoint_stem: "metis_v2",
+            exploration: None,
+            needs_effective_buffer: true,
+            validate_buffer_capacity: false,
+            with_frozen: true,
+            frozen_aware_checkpoint: true,
+            frozen_aware_results: true,
+            needs_r4_cadence_print: false,
+            needs_gpu_native_print: false,
+            backend_info_label: None,
+            starting_training_msg: None,
+            needs_num_tiers_print: false,
+        },
         |state_dim, action_dim, effective_buffer_capacity| {
             use burnme_rly::models::metis_v2_model::MetisV2Model;
             use burnme_rly::models::metis_v2_policy::{MetisV2Config, MetisV2Policy};
@@ -1349,22 +1363,24 @@ fn run_metis_v2_training(
 /// Train Catcher policy (DDPG Actor-Critic with continuous actions) using VecEnv and GpuTrainingCoordinator.
 fn run_catcher_training(args: &Args, device: Device) -> Result<(), String> {
     run_coordinator_training(
-        args,
-        &device,
-        "Catcher (DDPG) with GpuTrainingCoordinator",
-        "catcher",
-        "catcher",
-        None,
-        false,
-        true,
-        false,
-        false,
-        false,
-        true,
-        true,
-        None,
-        Some("Starting Catcher training with GpuTrainingCoordinator..."),
-        false,
+        CoordinatorRunOpts {
+            args,
+            device: &device,
+            banner: "Catcher (DDPG) with GpuTrainingCoordinator",
+            policy_label: "catcher",
+            checkpoint_stem: "catcher",
+            exploration: None,
+            needs_effective_buffer: false,
+            validate_buffer_capacity: true,
+            with_frozen: false,
+            frozen_aware_checkpoint: false,
+            frozen_aware_results: false,
+            needs_r4_cadence_print: true,
+            needs_gpu_native_print: true,
+            backend_info_label: None,
+            starting_training_msg: Some("Starting Catcher training with GpuTrainingCoordinator..."),
+            needs_num_tiers_print: false,
+        },
         |state_dim, action_dim, buffer_capacity| {
             use eris::policies::CatcherPolicy;
             Ok(CatcherPolicy::with_config(
@@ -1403,22 +1419,24 @@ fn run_dqn_training(
 ) -> Result<(), String> {
     let policy_exploration = exploration.clone();
     run_coordinator_training(
-        args,
-        &device,
-        "DQN Policy with VecEnv",
-        "dqn",
-        "dqn",
-        Some(exploration),
-        true,
-        true,
-        false,
-        false,
-        false,
-        true,
-        true,
-        Some("run_dqn_training"),
-        Some("Starting training with GpuTrainingCoordinator..."),
-        false,
+        CoordinatorRunOpts {
+            args,
+            device: &device,
+            banner: "DQN Policy with VecEnv",
+            policy_label: "dqn",
+            checkpoint_stem: "dqn",
+            exploration: Some(exploration),
+            needs_effective_buffer: true,
+            validate_buffer_capacity: true,
+            with_frozen: false,
+            frozen_aware_checkpoint: false,
+            frozen_aware_results: false,
+            needs_r4_cadence_print: true,
+            needs_gpu_native_print: true,
+            backend_info_label: Some("run_dqn_training"),
+            starting_training_msg: Some("Starting training with GpuTrainingCoordinator..."),
+            needs_num_tiers_print: false,
+        },
         |state_dim, action_dim, effective_buffer_capacity| {
             use eris::policies::{DQNExplorerConfig, DQNPolicy};
             let dqn_config = eris::config::DQNConfig::builder()
@@ -1462,22 +1480,24 @@ fn run_bandit_coordinator_training(
 ) -> Result<(), String> {
     let policy_exploration = exploration.clone();
     run_coordinator_training(
-        args,
-        &device,
-        "Bandit Policy with GpuTrainingCoordinator",
-        "bandit",
-        "bandit",
-        Some(exploration),
-        true,
-        true,
-        false,
-        false,
-        false,
-        true,
-        true,
-        Some("run_bandit_coordinator_training"),
-        Some("Starting training with GpuTrainingCoordinator..."),
-        true,
+        CoordinatorRunOpts {
+            args,
+            device: &device,
+            banner: "Bandit Policy with GpuTrainingCoordinator",
+            policy_label: "bandit",
+            checkpoint_stem: "bandit",
+            exploration: Some(exploration),
+            needs_effective_buffer: true,
+            validate_buffer_capacity: true,
+            with_frozen: false,
+            frozen_aware_checkpoint: false,
+            frozen_aware_results: false,
+            needs_r4_cadence_print: true,
+            needs_gpu_native_print: true,
+            backend_info_label: Some("run_bandit_coordinator_training"),
+            starting_training_msg: Some("Starting training with GpuTrainingCoordinator..."),
+            needs_num_tiers_print: true,
+        },
         |state_dim, action_dim, effective_buffer_capacity| {
             use eris::policies::{BanditPolicy, BanditPolicyConfig};
             let num_tiers = action_dim / 2;
@@ -1888,7 +1908,7 @@ fn setup_combined_agent(
         epsilon_decay: args.epsilon_decay,
         batch_size: args.batch_size,
         buffer_capacity: args.buffer_capacity,
-        target_update_freq: 10,
+        target_update_freq: DEFAULT_TARGET_UPDATE_FREQ, // was 10: copy-paste divergence, unified per decision #2 (era note: docs/EVALUATION_PROTOCOL.md)
         tau: 0.005,
         backend: "ndarray".to_string(),
         checkpoint_interval: 10,

@@ -1,6 +1,9 @@
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::AdamConfig;
 
+// DECISION (2026-11-10, #2): canonical target-update interval — prior sites used 1000 (DQN), 100 (Metis/legacy), 10 (combined-agent bin); a copy-paste divergence (review C5). Next collections are a new era.
+pub const DEFAULT_TARGET_UPDATE_FREQ: usize = 1000;
+
 /// Base configuration struct shared by all RL trainers
 #[derive(Debug, Clone)]
 pub struct TrainerConfigBase {
@@ -28,7 +31,7 @@ impl Default for TrainerConfigBase {
             learning_rate: 0.0001,
             batch_size: 2048,
             buffer_capacity: 100_000,
-            target_update_freq: 1000,
+            target_update_freq: DEFAULT_TARGET_UPDATE_FREQ,
             max_gradient_norm: 1.0,
             loss_sync_freq: 500,
             warmup_steps: 1000,

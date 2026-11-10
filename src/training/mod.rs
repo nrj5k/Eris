@@ -9,7 +9,8 @@ pub mod hybrid_buffer;
 pub mod mock_env;
 pub mod replay_buffer;
 pub mod trainer;
-pub mod transition_batcher;
+// SWEEP (2026-11-10, decision #5, finding B3): module disabled — only consumers were the burnme re-export; TransitionBatcher itself has zero users (verified 2026-11-10)
+// pub mod transition_batcher;
 
 // pub use async_dataloader::AsyncDQNDataLoader;
 pub use batched_action_utils::{epsilon_greedy_select, observations_to_tensor};
@@ -37,4 +38,5 @@ pub use mock_env::{
 pub use replay_buffer::{ReplayBuffer, Transition, TransitionBatch};
 
 pub use trainer::{CombinedAgent, TrainingConfig};
-pub use transition_batcher::{TensorTransitionBatch, TransitionBatcher};
+// SWEEP (2026-11-10, decision #5, finding B3): re-export disabled — TensorTransitionBatch importers now use burnme_rly::buffer::TensorTransitionBatch directly
+// pub use transition_batcher::{TensorTransitionBatch, TransitionBatcher};

@@ -30,8 +30,9 @@ use crate::models::CombinedModel;
 use crate::training::checkpoint::CheckpointMetadataExt;
 use crate::training::replay_buffer::TransitionBatch;
 use crate::training::HybridRingBuffer;
-use crate::training::TensorTransitionBatch;
+use burnme_rly::buffer::TensorTransitionBatch;
 use burnme_rly::checkpoint::Checkpointable as _;
+use burnme_rly::trainers::base::DEFAULT_TARGET_UPDATE_FREQ;
 
 /// Training configuration
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -74,7 +75,7 @@ impl Default for TrainingConfig {
             epsilon_decay: 0.995,
             batch_size: 2048, // Optimized for GPU utilization (multiple of 32 for warp alignment)
             buffer_capacity: 10_000,
-            target_update_freq: 1000,
+            target_update_freq: DEFAULT_TARGET_UPDATE_FREQ,
             tau: 0.005,
             backend: "wgpu".to_string(),
             checkpoint_interval: 10,
