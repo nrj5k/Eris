@@ -176,7 +176,6 @@ use crate::models::QNetwork;
 use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt};
 use crate::training::HybridRingBuffer;
 use crate::utils::backend_diagnostics::log_backend_info;
-use crate::utils::timing::{log_step_timing, OneTimeDiag};
 use burn::module::Module;
 use burn::optim::{AdamConfig, GradientsParams, ModuleOptimizer};
 use burn::tensor::Device;
@@ -685,110 +684,6 @@ impl ReplayPolicy for DQNPolicy {
 
     fn update_target(&mut self) {
         self.update_target_network();
-    }
-}
-
-// ============================================================================
-// GpuTrainable Implementation
-// ============================================================================
-
-impl crate::training::GpuTrainable for DQNPolicy {
-    fn gpu_buffer_mut(&mut self) -> &mut HybridRingBuffer {
-        &mut self.gpu_buffer
-    }
-
-    fn gpu_buffer(&self) -> &HybridRingBuffer {
-        &self.gpu_buffer
-    }
-
-    fn full_batch_size(&self) -> usize {
-        self.config.batch_size
-    }
-
-    fn warmup_batch_size(&self) -> usize {
-        self.warmup_batch_size
-    }
-
-    fn is_warmup_complete(&self) -> bool {
-        self.warmup_complete
-    }
-
-    fn set_warmup_complete(&mut self, complete: bool) {
-        self.warmup_complete = complete;
-    }
-
-    fn target_update_freq(&self) -> usize {
-        self.config.target_update_freq
-    }
-
-    fn step_count(&self) -> usize {
-        self.step_count
-    }
-
-    fn increment_step_count(&mut self) {
-        self.step_count += 1;
-    }
-
-    fn epsilon(&self) -> f32 {
-        self.explorer.get_param()
-    }
-
-    fn update_epsilon(&mut self) {
-        self.decay_exploration();
-    }
-
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
-        static DIAG: OneTimeDiag = OneTimeDiag::new();
-
-        if DIAG.should_print() {
-            log_backend_info("DQNPolicy::train_step_gpu", &self.device);
-        }
-
-        tracing::trace!(
-            "train_step_gpu ENTRY, batch_size: {}, step_count: {}",
-            batch.states.dims()[0],
-            self.step_count
-        );
-
-        // Time the training step (periodically, every 100 steps)
-        let train_start = std::time::Instant::now();
-
-        // Train DQN using GPU tensors directly (no CPU conversion)
-        // Batch has rank-2 data format [batch_size, 1], reshape for type signature
-        tracing::trace!(
-            "Batch shapes - actions: {:?}, rewards: {:?}, dones: {:?}",
-            batch.actions.shape(),
-            batch.rewards.shape(),
-            batch.dones.shape()
-        );
-        let actions_2d = batch.actions.clone().reshape([batch.states.dims()[0], 1]);
-        let rewards_2d = batch.rewards.clone().reshape([batch.states.dims()[0], 1]);
-        let dones_2d = batch.dones.clone().reshape([batch.states.dims()[0], 1]);
-
-        tracing::debug!(
-            "Calling train_dqn_step, states shape: {:?}",
-            batch.states.shape()
-        );
-        let loss = self.train_dqn_step(
-            &batch.states,
-            &actions_2d,
-            &rewards_2d,
-            &batch.next_states,
-            &dones_2d,
-        );
-        tracing::debug!("train_dqn_step returned loss: {:.4}", loss);
-
-        let train_elapsed = train_start.elapsed();
-        log_step_timing(self.step_count, "train_step_gpu", train_elapsed, 100);
-
-        tracing::debug!("train_step_gpu EXIT, loss: {:.4}", loss);
-        loss
-    }
-
-    fn maybe_update_target(&mut self, step_count: usize) {
-        if step_count.is_multiple_of(self.config.target_update_freq) {
-            self.update_target_network();
-        }
     }
 }
 

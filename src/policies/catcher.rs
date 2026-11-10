@@ -8,7 +8,6 @@
 
 use super::policy::*;
 use crate::training::checkpoint::{CheckpointMetadata, CheckpointMetadataExt, Checkpointable};
-use crate::training::gpu_trainable::GpuTrainable;
 use crate::training::HybridRingBuffer;
 use burn::config::Config;
 use burn::module::{Module, Param, ParamId};
@@ -799,69 +798,6 @@ impl ReplayPolicy for CatcherPolicy {
     fn update_target(&mut self) {
         // Catcher uses Polyak soft updates every train step inside train_step_gpu;
         // the periodic target_update_freq gate is kept harmlessly as a no-op.
-    }
-}
-
-// ============================================================================
-// GpuTrainable Implementation
-// ============================================================================
-
-impl GpuTrainable for CatcherPolicy {
-    fn gpu_buffer_mut(&mut self) -> &mut HybridRingBuffer {
-        &mut self.gpu_buffer
-    }
-
-    fn gpu_buffer(&self) -> &HybridRingBuffer {
-        &self.gpu_buffer
-    }
-
-    fn full_batch_size(&self) -> usize {
-        self.batch_size
-    }
-
-    fn warmup_batch_size(&self) -> usize {
-        self.warmup_batch_size
-    }
-
-    fn is_warmup_complete(&self) -> bool {
-        self.warmup_complete
-    }
-
-    fn set_warmup_complete(&mut self, complete: bool) {
-        self.warmup_complete = complete;
-    }
-
-    fn target_update_freq(&self) -> usize {
-        self.target_update_freq
-    }
-
-    fn step_count(&self) -> usize {
-        self.step_count
-    }
-
-    fn epsilon(&self) -> f32 {
-        // Catcher uses deterministic policy with Gaussian noise
-        // Return noise_std as a proxy for exploration
-        self.noise_std as f32
-    }
-
-    fn update_epsilon(&mut self) {
-        // Decay exploration noise (similar to epsilon decay in DQN)
-        // Decay towards minimum noise of 0.01
-        self.noise_std = (self.noise_std * 0.995).max(0.01);
-    }
-
-    fn train_step_gpu(&mut self, batch: &TensorTransitionBatch) -> f32 {
-        self.train_step_gpu_impl(batch)
-    }
-
-    fn maybe_update_target(&mut self, _step_count: usize) {
-        // Catcher uses Polyak soft updates every train step inside train_step_gpu;
-        // the periodic target_update_freq gate is kept harmlessly as a no-op.
-    }
-
-    fn increment_step_count(&mut self) {
-        self.step_count += 1;
     }
 }
 
@@ -1669,8 +1605,8 @@ mod tests {
         );
         assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
 
-        // Second call exercises the eris trait site on the non-actor branch.
-        let loss2 = crate::training::GpuTrainable::train_step_gpu(&mut policy, &batch);
+        // Second call exercises the burnme trait site on the non-actor branch.
+        let loss2 = burnme_rly::traits::GpuTrainable::train_step_gpu(&mut policy, &batch);
         assert!(
             loss2.is_finite(),
             "eris train_step_gpu must return finite critic MSE, got {}",

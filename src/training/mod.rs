@@ -4,7 +4,8 @@ pub mod batched_action_utils;
 // SWEEP (2026-11-10, decision #5): disabled — review finding F7 (no consumer post-Learner-deletion)
 // pub mod burn_metrics;
 pub mod checkpoint;
-pub mod gpu_trainable;
+// REMOVED (2026-11-10, decision #4 / finding A3): eris GpuTrainable deleted — burnme_rly::traits::GpuTrainable is the single trait (libdocs/dual-trait-consolidation-plan.md Option 1 completed)
+// pub mod gpu_trainable;
 pub mod hybrid_buffer;
 pub mod mock_env;
 pub mod replay_buffer;
@@ -25,7 +26,6 @@ pub use checkpoint::CheckpointMetadata;
 // state and is deleted. The live coordinator is burnme_rly::coordinator::
 // GpuTrainingCoordinator; the batched-selection/env traits are
 // burnme_rly::traits::{BatchedActionSelector, VecEnvironment}.
-pub use gpu_trainable::{should_train, train_step_with_warmup, GpuTrainable};
 pub use hybrid_buffer::{
     sampling_rng, set_sampling_seed, set_sampling_seed_for_run, HybridRingBuffer,
 };

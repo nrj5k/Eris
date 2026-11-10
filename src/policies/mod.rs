@@ -26,6 +26,3 @@ pub use rlcm::RlcmPolicy;
 
 // Re-export PolicyType variants for convenience
 pub use policy::PolicyType;
-
-// Re-export GpuTrainable trait for policies
-pub use crate::training::GpuTrainable;

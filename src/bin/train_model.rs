@@ -845,11 +845,11 @@ impl CoordinatorPolicy for eris::policies::CatcherPolicy {
     }
 
     fn warmup_batch_size(&self) -> usize {
-        eris::training::GpuTrainable::warmup_batch_size(self)
+        burnme_rly::traits::GpuTrainable::warmup_batch_size(self)
     }
 
     fn final_epsilon(&self) -> f64 {
-        eris::training::GpuTrainable::epsilon(self) as f64
+        burnme_rly::traits::GpuTrainable::epsilon(self) as f64
     }
 
     fn validate_env_dims(&self, state_dim: usize, _action_dim: usize) {
@@ -894,7 +894,7 @@ impl CoordinatorPolicy for eris::policies::DQNPolicy {
     }
 
     fn warmup_batch_size(&self) -> usize {
-        eris::training::GpuTrainable::warmup_batch_size(self)
+        burnme_rly::traits::GpuTrainable::warmup_batch_size(self)
     }
 
     fn final_epsilon(&self) -> f64 {
