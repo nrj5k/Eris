@@ -154,39 +154,8 @@ pub trait GpuTrainable {
     /// Loss value from training step
     fn train_step_gpu(&mut self, batch: &crate::buffer::TensorTransitionBatch) -> f32;
 
-    /// Perform a training step with an optional pre-built batch.
-    ///
-    /// When `prebuilt_batch` is `Some(batch)`, uses that batch directly.
-    /// When `None`, falls back to internal sampling.
-    ///
-    /// This enables double-buffering: while the GPU trains on batch N, the CPU can
-    /// prepare batch N+1 via `PrefetchBuffer`, then pass it here.
-    ///
-    /// # Arguments
-    /// * `steps_since_last_train` - Number of steps since last training
-    /// * `device` - GPU device for tensor operations
-    /// * `prebuilt_batch` - Optional pre-built batch from prefetch buffer
-    ///
-    /// # Returns
-    /// * `Some(loss)` if training occurred
-    /// * `None` if training was skipped (e.g., during warmup, insufficient samples)
-    fn train_step_gpu_native_with_prefetch(
-        &mut self,
-        steps_since_last_train: usize,
-        device: &Device,
-        prebuilt_batch: Option<crate::buffer::TensorTransitionBatch>,
-    ) -> Option<f32> {
-        match prebuilt_batch {
-            Some(batch) => {
-                let loss = self.train_step_gpu(&batch);
-                self.increment_step_count();
-                self.maybe_update_target();
-                self.update_epsilon();
-                Some(loss)
-            }
-            None => self.train_step_gpu_native(steps_since_last_train, device),
-        }
-    }
+    // P06b (2026-11-11): zero-consumer entry point removed (verified no callers repo-wide);
+    // train_step_gpu/train_step_gpu_native remain the seams.
 
     /// Get the device for tensor operations.
     fn device(&self) -> &Device;
