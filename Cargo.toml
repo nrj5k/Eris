@@ -31,8 +31,15 @@ wgpu = [
   "burn/std",
   "burn/train",
   "burn/dataset",
-  "burn/fusion",
+  # "burn/fusion" removed — see cuda list comment
 ]
+# "burn/fusion" REMOVED (2026-11-10): burn-cubecl-fusion 0.22.1's fused-matmul
+# autotune candidate performs OOB global reads on SM86 under deep-async
+# enqueue (device poisoned -> cuModuleLoadData 700). Evidence:
+# /tmp/opencode/cuda_verify/RESULTS.md (C-series A/B + sanitizer
+# kernel+offset), logs-v6/smoke/. Non-fused matmul path verified clean.
+# Re-add per backend once upstream (tracel-ai/cubek) fixes the
+# autotune-bench OOB.
 cuda = [
   "burn/cuda",
   "burn/autodiff",
@@ -40,7 +47,6 @@ cuda = [
   "burn/std",
   "burn/train",
   "burn/dataset",
-  "burn/fusion",
 ]
 rocm = [
   "burn/rocm",
@@ -49,7 +55,7 @@ rocm = [
   "burn/std",
   "burn/train",
   "burn/dataset",
-  "burn/fusion",
+  # "burn/fusion" removed — see cuda list comment
 ]
 
 # Profiling feature (requires Tracy server running)
