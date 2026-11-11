@@ -46,7 +46,8 @@ use super::Space;
 /// # Panics
 ///
 /// - Panics in [`new()`](BoxSpace::new) if bounds are invalid (low > high)
-/// - Panics in [`contains()`](Space::contains) if dimension mismatch
+/// - Returns `false` in [`contains()`](Space::contains) for dimension-mismatched inputs
+///   (see `test_contains_bounds_inclusive_and_rejects_invalid`)
 pub struct BoxSpace {
     /// Lower bounds for each dimension
     pub low: Vec<f64>,

@@ -241,14 +241,14 @@ sweep is in flight; the listing above documents the intended live surface.
 Create a `config/tiers.toml` file:
 
 For policy-specific configuration examples, see:
-- [`config/dqn_example.toml`](../config/dqn_example.toml) - DQN configuration template
-- [`config/bandit_example.toml`](../config/bandit_example.toml) - Bandit configuration template
-- [`config/comparison_example.toml`](../config/comparison_example.toml) - Policy comparison setup
+- [`config/dqn_example.toml`](config/dqn_example.toml) - DQN configuration template
+- [`config/bandit_example.toml`](config/bandit_example.toml) - Bandit configuration template
+- [`config/comparison_example.toml`](config/comparison_example.toml) - Policy comparison setup
 
 For training scripts, see:
-- [`examples/train_dqn.sh`](../examples/train_dqn.sh) - DQN training with multiple exploration strategies
-- [`examples/train_bandit.sh`](../examples/train_bandit.sh) - Bandit training
-- [`examples/compare_policies.sh`](../examples/compare_policies.sh) - Policy comparison
+- [`examples/train_dqn.sh`](examples/train_dqn.sh) - DQN training with multiple exploration strategies
+- [`examples/train_bandit.sh`](examples/train_bandit.sh) - Bandit training
+- [`examples/compare_policies.sh`](examples/compare_policies.sh) - Policy comparison
 
 Create a `config/tiers.toml` file:
 
@@ -303,7 +303,7 @@ description = "Cold storage - tape archive"
 | Document | Description |
 |----------|-------------|
 | [README.md](README.md) | This file - project overview |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | System architecture deep dive |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System architecture deep dive |
 | [TRAINING_REGIMES.md](docs/TRAINING_REGIMES.md) | Coordinator vs. light-loop training contract |
 | [ENV_SEMANTICS.md](docs/ENV_SEMANTICS.md) | Environment, reward, and feature semantics |
 | [REVIEW_REMEDIATION_PLAN.md](docs/REVIEW_REMEDIATION_PLAN.md) | v2 review rulings, work packages, and migration record |
@@ -665,7 +665,7 @@ MIT License - see LICENSE file for details.
 
 ## Contributing
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for contribution guidelines.
+See [DEVELOPMENT.md](docs/DEVELOPMENT.md) for contribution guidelines.
 
 ## Acknowledgments
 

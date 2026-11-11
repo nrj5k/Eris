@@ -39,7 +39,7 @@ pub const TIER_UTIL_3: usize = 3;
 pub const TIER_UTIL_4: usize = 4;
 
 // Blob feature slots, in the exact order produced by BlobFeatures::to_vec().
-pub const RECENCY: usize = TIER_UTIL_COUNT + 0;
+pub const RECENCY: usize = TIER_UTIL_COUNT;
 pub const FREQUENCY: usize = TIER_UTIL_COUNT + 1;
 pub const MEAN_INTERVAL: usize = TIER_UTIL_COUNT + 2;
 pub const STD_INTERVAL: usize = TIER_UTIL_COUNT + 3;
@@ -130,8 +130,8 @@ mod tests {
             epsilon = 1e-6
         );
         // Padding after the 15 meaningful dimensions must be zero.
-        for i in (TIER_UTIL_COUNT + BLOB_FEATURE_COUNT)..STATE_DIM {
-            assert_relative_eq!(state[i], 0.0, epsilon = 1e-6);
+        for &v in &state[TIER_UTIL_COUNT + BLOB_FEATURE_COUNT..STATE_DIM] {
+            assert_relative_eq!(v, 0.0, epsilon = 1e-6);
         }
     }
 }
