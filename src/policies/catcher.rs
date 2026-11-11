@@ -478,7 +478,7 @@ impl CatcherPolicy {
     /// # Returns
     /// * Continuous action in range [-1, 1]
     pub fn select_action_with_noise(&self, state: &State, add_noise: bool) -> Action {
-        let state_tensor = state_to_tensor(state, &self.device);
+        let state_tensor = state_to_tensor(state, &self.device, self.state_dim);
 
         // Actor forward pass (deterministic)
         let action = self.actor.forward(state_tensor);
@@ -783,7 +783,8 @@ impl ReplayPolicy for CatcherPolicy {
         }
 
         // Convert batch to tensors
-        let (states, actions, rewards, next_states, dones) = batch_to_tensors(batch, &self.device);
+        let (states, actions, rewards, next_states, dones) =
+            batch_to_tensors(batch, &self.device, self.state_dim);
 
         let (critic_loss, actor_loss) =
             self.train_ddpg(states, actions, rewards, next_states, dones);
@@ -1030,37 +1031,38 @@ impl burnme_rly::traits::BatchedActionSelector for CatcherPolicy {
 /// # Arguments
 /// * `state` - Policy state (Raw for address history)
 /// * `device` - Compute device
+/// * `state_dim` - Policy state dimension (width the actor/critic expect)
 ///
 /// # Returns
 /// * Tensor of shape [1, state_dim]
-fn state_to_tensor(state: &State, device: &Device) -> Tensor<2> {
+fn state_to_tensor(state: &State, device: &Device, state_dim: usize) -> Tensor<2> {
     match state {
         State::Raw(data) => {
-            // Pad or truncate to 128 elements
+            // KISS/DRY review (2026-11) finding C-1/A7 follow-up: width follows policy state_dim (was hard-coded 128; select_action panicked for state_dim != 128).
             let mut vec: Vec<f32> = data.iter().map(|&x| x as f32).collect();
 
-            if vec.len() < 128 {
-                vec.extend(std::iter::repeat_n(0.0, 128 - vec.len()));
-            } else if vec.len() > 128 {
-                vec.truncate(128);
+            if vec.len() < state_dim {
+                vec.extend(std::iter::repeat_n(0.0, state_dim - vec.len()));
+            } else if vec.len() > state_dim {
+                vec.truncate(state_dim);
             }
 
-            let data = TensorData::new(vec, [1, 128]).convert::<f32>();
+            let data = TensorData::new(vec, [1, state_dim]).convert::<f32>();
             Tensor::from_data(data, device)
         }
         State::Features(feat) => {
-            // Use features as state (pad/truncate to 128)
+            // Use features as state (pad/truncate to state_dim)
             let mut vec = feat.clone();
-            if vec.len() < 128 {
-                vec.extend(std::iter::repeat_n(0.0, 128 - vec.len()));
-            } else if vec.len() > 128 {
-                vec.truncate(128);
+            if vec.len() < state_dim {
+                vec.extend(std::iter::repeat_n(0.0, state_dim - vec.len()));
+            } else if vec.len() > state_dim {
+                vec.truncate(state_dim);
             }
 
-            let data = TensorData::new(vec, [1, 128]).convert::<f32>();
+            let data = TensorData::new(vec, [1, state_dim]).convert::<f32>();
             Tensor::from_data(data, device)
         }
-        State::Empty => Tensor::zeros([1, 128], device),
+        State::Empty => Tensor::zeros([1, state_dim], device),
     }
 }
 
@@ -1097,17 +1099,18 @@ type TensorBatch = (Tensor<2>, Tensor<2>, Tensor<1>, Tensor<2>, Tensor<1>);
 /// # Arguments
 /// * `batch` - Slice of transitions
 /// * `device` - Compute device
+/// * `state_dim` - Policy state dimension (width the actor/critic expect)
 ///
 /// # Returns
 /// * (states, actions, rewards, next_states, dones) tensors
-fn batch_to_tensors(batch: &[Transition], device: &Device) -> TensorBatch {
+fn batch_to_tensors(batch: &[Transition], device: &Device, state_dim: usize) -> TensorBatch {
     let batch_size = batch.len();
 
     // Collect data
-    let mut states_flat = Vec::with_capacity(batch_size * 128);
+    let mut states_flat = Vec::with_capacity(batch_size * state_dim);
     let mut actions_flat = Vec::with_capacity(batch_size);
     let mut rewards_flat = Vec::with_capacity(batch_size);
-    let mut next_states_flat = Vec::with_capacity(batch_size * 128);
+    let mut next_states_flat = Vec::with_capacity(batch_size * state_dim);
     let mut dones_flat = Vec::with_capacity(batch_size);
 
     for transition in batch {
@@ -1115,9 +1118,9 @@ fn batch_to_tensors(batch: &[Transition], device: &Device) -> TensorBatch {
         let state_vec = match &transition.state {
             State::Raw(d) => d.iter().map(|&x| x as f32).collect::<Vec<_>>(),
             State::Features(f) => f.clone(),
-            State::Empty => vec![0.0; 128],
+            State::Empty => vec![0.0; state_dim],
         };
-        for i in 0..128 {
+        for i in 0..state_dim {
             states_flat.push(if i < state_vec.len() {
                 state_vec[i]
             } else {
@@ -1139,9 +1142,9 @@ fn batch_to_tensors(batch: &[Transition], device: &Device) -> TensorBatch {
         let next_state_vec = match &transition.next_state {
             State::Raw(d) => d.iter().map(|&x| x as f32).collect::<Vec<_>>(),
             State::Features(f) => f.clone(),
-            State::Empty => vec![0.0; 128],
+            State::Empty => vec![0.0; state_dim],
         };
-        for i in 0..128 {
+        for i in 0..state_dim {
             next_states_flat.push(if i < next_state_vec.len() {
                 next_state_vec[i]
             } else {
@@ -1155,7 +1158,7 @@ fn batch_to_tensors(batch: &[Transition], device: &Device) -> TensorBatch {
 
     // Create tensors
     let states = Tensor::from_data(
-        TensorData::new(states_flat, [batch_size, 128]).convert::<f32>(),
+        TensorData::new(states_flat, [batch_size, state_dim]).convert::<f32>(),
         device,
     );
     let actions = Tensor::from_data(
@@ -1167,7 +1170,7 @@ fn batch_to_tensors(batch: &[Transition], device: &Device) -> TensorBatch {
         device,
     );
     let next_states = Tensor::from_data(
-        TensorData::new(next_states_flat, [batch_size, 128]).convert::<f32>(),
+        TensorData::new(next_states_flat, [batch_size, state_dim]).convert::<f32>(),
         device,
     );
     let dones = Tensor::from_data(
@@ -1298,22 +1301,81 @@ mod tests {
     }
 
     #[test]
+    fn test_select_action_non_128_state_dim() {
+        // Regression for KISS/DRY review finding C-1/A7: CatcherPolicy's tensor
+        // helpers used a hard-coded width of 128, so a policy built with
+        // state_dim != 128 panicked in select_action (shape mismatch).
+        let device = Device::flex().autodiff();
+        let policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 32);
+
+        let state = State::Features(vec![1.0; 32]);
+        let action = policy.select_action(&state);
+
+        match action {
+            Action::Continuous(v) => {
+                assert_eq!(v.len(), 1);
+                assert!(
+                    v[0] >= -1.0 && v[0] <= 1.0,
+                    "Action {} not in [-1, 1]",
+                    v[0]
+                );
+            }
+            Action::Discrete(_) => panic!("Expected continuous action"),
+        }
+
+        // The tensor helper must emit [1, state_dim], not [1, 128].
+        let tensor = state_to_tensor(&state, &device, 32);
+        assert_eq!(tensor.dims(), [1, 32]);
+
+        // Raw and shorter/larger-than-state_dim inputs also pad/truncate correctly.
+        let raw_short = State::Raw(vec![0.5; 16]);
+        assert_eq!(state_to_tensor(&raw_short, &device, 32).dims(), [1, 32]);
+
+        let raw_long = State::Raw(vec![0.5; 64]);
+        assert_eq!(state_to_tensor(&raw_long, &device, 32).dims(), [1, 32]);
+    }
+
+    #[test]
+    fn test_batch_to_tensors_non_128_state_dim() {
+        // Regression for KISS/DRY review finding C-1/A7 sibling site.
+        let device = Device::flex().autodiff();
+        let transitions: Vec<Transition> = (0..4)
+            .map(|i| Transition {
+                state: State::Features(vec![i as f32; 32]),
+                action: Action::Continuous(vec![0.5]),
+                reward: 0.0,
+                next_state: State::Features(vec![i as f32; 32]),
+                done: false,
+            })
+            .collect();
+
+        let (states, actions, rewards, next_states, dones) =
+            batch_to_tensors(&transitions, &device, 32);
+
+        assert_eq!(states.dims(), [4, 32]);
+        assert_eq!(actions.dims(), [4, 1]);
+        assert_eq!(rewards.dims(), [4]);
+        assert_eq!(next_states.dims(), [4, 32]);
+        assert_eq!(dones.dims(), [4]);
+    }
+
+    #[test]
     fn test_state_to_tensor_conversion() {
         let device = Device::flex().autodiff();
 
         // Test Raw state conversion
         let raw_state = State::Raw(vec![1.0; 100]); // Shorter than 128
-        let tensor = state_to_tensor(&raw_state, &device);
+        let tensor = state_to_tensor(&raw_state, &device, 128);
         assert_eq!(tensor.dims(), [1, 128]);
 
         // Test Features state conversion
         let feat_state = State::Features(vec![0.5; 200]); // Longer than 128
-        let tensor = state_to_tensor(&feat_state, &device);
+        let tensor = state_to_tensor(&feat_state, &device, 128);
         assert_eq!(tensor.dims(), [1, 128]);
 
         // Test Empty state
         let empty_state = State::Empty;
-        let tensor = state_to_tensor(&empty_state, &device);
+        let tensor = state_to_tensor(&empty_state, &device, 128);
         assert_eq!(tensor.dims(), [1, 128]);
     }
 
