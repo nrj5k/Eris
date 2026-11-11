@@ -62,7 +62,7 @@ pub fn set_sampling_seed(seed: u64) {
 
 /// Read the currently configured sampling seed.
 #[inline]
-fn sampling_seed() -> u64 {
+pub fn sampling_seed() -> u64 {
     SAMPLING_SEED.load(Ordering::Relaxed)
 }
 
@@ -86,7 +86,7 @@ fn sampling_rng_advanced() -> StdRng {
 /// The returned RNG advances a per-thread draw counter so that successive
 /// calls produce distinct (but run-reproducible) samples.
 #[inline]
-fn sampling_rng() -> StdRng {
+pub fn sampling_rng() -> StdRng {
     sampling_rng_advanced()
 }
 
@@ -955,6 +955,11 @@ pub struct HybridRingBuffer {
 impl HybridRingBuffer {
     /// Create a new hybrid ring buffer with CPU storage.
     pub fn new(capacity: usize, state_dim: usize) -> Self {
+        // Unification B4 (plan P04b, 2026-11-11): capacity fail-fast message aligned with eris's pinned contract.
+        assert!(
+            capacity > 0,
+            "HybridRingBuffer capacity must be > 0 (got {capacity})"
+        );
         Self {
             states: Vec::with_capacity(capacity),
             actions: Vec::with_capacity(capacity),
@@ -1133,16 +1138,37 @@ impl HybridRingBuffer {
         batch_size: usize,
         device: &Device,
     ) -> Option<TensorTransitionBatch> {
+        self.sample_batch_with_seed(batch_size, device, None)
+    }
+
+    /// Sample a random batch with an explicit per-call seed.
+    ///
+    /// If `seed` is `Some`, the batch is sampled using a fresh RNG seeded from
+    /// that value, independent of the process-global sampling seed. This is
+    /// deterministic per call and does not advance any shared draw counter.
+    /// If `seed` is `None`, the global sampling seed is used (counter-advanced
+    /// for reproducible training runs).
+    pub fn sample_batch_with_seed(
+        &self,
+        batch_size: usize,
+        device: &Device,
+        seed: Option<u64>,
+    ) -> Option<TensorTransitionBatch> {
         if self.core.len() < batch_size {
             return None;
         }
 
         use rand::seq::IteratorRandom;
-        let mut rng: Box<dyn Rng> = if sampling_seed() == 0 {
-            // Tests / default usage: unseeded randomness.
-            Box::new(rand::rng()) as Box<dyn Rng>
-        } else {
-            Box::new(sampling_rng_advanced()) as Box<dyn Rng>
+        let mut rng: Box<dyn Rng> = match seed {
+            Some(s) => Box::new(StdRng::seed_from_u64(s)) as Box<dyn Rng>,
+            None => {
+                if sampling_seed() == 0 {
+                    // Tests / default usage: unseeded randomness.
+                    Box::new(rand::rng()) as Box<dyn Rng>
+                } else {
+                    Box::new(sampling_rng_advanced()) as Box<dyn Rng>
+                }
+            }
         };
         let indices: Vec<usize> = (0..self.core.len()).sample(&mut rng, batch_size);
         if indices.len() < batch_size {
@@ -4164,6 +4190,345 @@ mod tests {
         assert_eq!(
             decoded.dones,
             vec![0.0f32.to_bits(), 1.0f32.to_bits(), 0.0f32.to_bits()]
+        );
+    }
+
+    // ==================== Unification B4 (plan P04b, 2026-11-11) ====================
+    //
+    // Invariants ported from eris's hybrid_buffer.rs to burnme-rly so the later
+    // eris → burnme switch is a one-file change. All tests reference only
+    // burnme-local APIs and reuse the data-integrity helpers above.
+
+    /// Invariant (capacity): constructing a HybridRingBuffer with zero
+    /// capacity fails fast with the same message as eris's pinned contract.
+    #[test]
+    #[should_panic(expected = "HybridRingBuffer capacity must be > 0")]
+    fn test_hybrid_buffer_zero_capacity_push_panics() {
+        let _ = HybridRingBuffer::new(0, 4);
+    }
+
+    /// Invariant (O(1) push): pushing far past capacity stays linear and the
+    /// buffer retains exactly the last `capacity` transitions.
+    #[test]
+    fn test_hybrid_buffer_o1_push() {
+        let mut buffer = HybridRingBuffer::new(10000, 32);
+
+        for i in 0..50000 {
+            buffer.push(
+                vec![i as f32; 32],
+                i % 10,
+                i as f32,
+                vec![(i + 1) as f32; 32],
+                false,
+            );
+        }
+
+        assert_eq!(buffer.len(), 10000);
+        assert!(buffer.is_full());
+    }
+
+    /// Invariant (sampling contract): `sample_batch` returns None when the
+    /// buffer has fewer transitions than requested, and Some otherwise.
+    #[test]
+    fn test_hybrid_buffer_sample_none_when_insufficient() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(100, 4);
+
+        for i in 0..5 {
+            buffer.push(
+                vec![i as f32; 4],
+                i,
+                i as f32,
+                vec![(i + 1) as f32; 4],
+                false,
+            );
+        }
+
+        assert!(buffer.sample_batch(10, &device).is_none());
+        let batch = buffer.sample_batch(3, &device);
+        assert!(batch.is_some());
+    }
+
+    /// Invariant (edges): capacity 1 and 2 keep exactly the newest
+    /// transition(s); the oldest is evicted as soon as the buffer is full.
+    #[test]
+    fn test_hybrid_capacity_one_and_two() {
+        let device = Device::flex().autodiff();
+
+        let mut one = HybridRingBuffer::new(1, 4);
+        assert!(one.is_empty());
+        push_by_id(&mut one, 0);
+        push_by_id(&mut one, 1);
+        assert_eq!(one.len(), 1);
+        assert!(one.is_full());
+        let decoded = decode_batch(
+            one.sample_batch_with_seed(one.len(), &device, Some(1))
+                .expect("batch == len must always sample"),
+        );
+        assert_row_matches(&decoded, 0, 1); // id 0 must be gone
+
+        let mut two = HybridRingBuffer::new(2, 4);
+        for id in 0..3u32 {
+            push_by_id(&mut two, id);
+        }
+        assert_eq!(two.len(), 2);
+        assert!(two.is_full());
+        let decoded = decode_batch(
+            two.sample_batch_with_seed(two.len(), &device, Some(1))
+                .expect("batch == len must always sample"),
+        );
+        let mut ids: Vec<u32> = decoded
+            .states
+            .iter()
+            .map(|s| f32::from_bits(s[0]) as u32)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2], "oldest id 0 must be evicted");
+    }
+
+    /// Invariant (corruption): against a shadow-`VecDeque` oracle driven by a
+    /// seeded RNG through thousands of interleaved push / push_batch / sample
+    /// ops, every sampled row must bit-equal a LIVE transition — stale-slot
+    /// reads of evicted data, index aliasing, and partial writes all fail.
+    #[test]
+    fn test_hybrid_oracle_fidelity_interleaved_push_sample() {
+        use rand::RngExt;
+
+        let device = Device::flex().autodiff();
+        const CAP: usize = 64;
+        const BATCH: usize = 8;
+        let mut buffer = HybridRingBuffer::new(CAP, 4);
+        let mut oracle: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+        let mut rng = StdRng::seed_from_u64(2026_1111);
+        let mut next_id: u32 = 0;
+
+        for op in 0..2000u64 {
+            let choice: u32 = rng.random_range(0..100);
+            if choice < 72 {
+                push_by_id(&mut buffer, next_id);
+                if oracle.len() == CAP {
+                    oracle.pop_front();
+                }
+                oracle.push_back(next_id);
+                next_id += 1;
+            } else if choice < 84 {
+                let ids = [next_id, next_id + 1, next_id + 2];
+                next_id += 3;
+                let mut states = Vec::with_capacity(3);
+                let mut actions = Vec::with_capacity(3);
+                let mut rewards = Vec::with_capacity(3);
+                let mut next_states = Vec::with_capacity(3);
+                let mut dones = Vec::with_capacity(3);
+                for &id in &ids {
+                    let t = make_transition(id);
+                    states.push(t.state);
+                    actions.push(t.action);
+                    rewards.push(t.reward);
+                    next_states.push(t.next_state);
+                    dones.push(t.done);
+                }
+                buffer.push_batch(states, actions, rewards, next_states, dones);
+                for &id in &ids {
+                    if oracle.len() == CAP {
+                        oracle.pop_front();
+                    }
+                    oracle.push_back(id);
+                }
+            } else {
+                let batch = buffer.sample_batch_with_seed(BATCH, &device, Some(op));
+                if oracle.len() < BATCH {
+                    assert!(
+                        batch.is_none(),
+                        "sample must be None while len ({}) < batch_size ({})",
+                        oracle.len(),
+                        BATCH
+                    );
+                    continue;
+                }
+                let decoded = decode_batch(batch.expect("oracle len >= batch_size"));
+                assert_eq!(decoded.states.len(), BATCH);
+                let live: std::collections::HashSet<_> = oracle.iter().copied().collect();
+                for row in 0..BATCH {
+                    let id = f32::from_bits(decoded.states[row][0]) as u32;
+                    assert!(live.contains(&id), "id {} is not live (stale slot?)", id);
+                    assert_row_matches(&decoded, row, id);
+                }
+            }
+            assert_eq!(buffer.len(), oracle.len(), "len mirror at op {}", op);
+            assert_eq!(
+                buffer.can_sample(BATCH),
+                oracle.len() >= BATCH,
+                "can_sample mirror at op {}",
+                op
+            );
+        }
+        assert!(next_id > 1000, "the interleaved drive must be substantial");
+    }
+
+    /// Invariant: the manual `Clone` impl copies every storage vector — a
+    /// clone's contents (not just its len) match the original bit-exactly.
+    #[test]
+    fn test_hybrid_clone_preserves_contents() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(6, 4);
+        for id in 0..7u32 {
+            push_by_id(&mut buffer, id); // wraps once
+        }
+        let clone = buffer.clone();
+        assert_eq!(clone.len(), buffer.len());
+        assert_eq!(clone.capacity(), buffer.capacity());
+        assert_eq!(clone.state_dim(), buffer.state_dim());
+
+        let original = decode_batch(
+            buffer
+                .sample_batch_with_seed(buffer.len(), &device, Some(1))
+                .expect("batch == len must always sample"),
+        );
+        let copied = decode_batch(
+            clone
+                .sample_batch_with_seed(clone.len(), &device, Some(1))
+                .expect("batch == len must always sample"),
+        );
+        assert_eq!(original.states, copied.states);
+        assert_eq!(original.actions, copied.actions);
+        assert_eq!(original.rewards, copied.rewards);
+        assert_eq!(original.next_states, copied.next_states);
+        assert_eq!(original.dones, copied.dones);
+    }
+
+    /// Invariant (warmup): prefill never evicts transitions pushed before the
+    /// fill, and caps at the remaining capacity.
+    #[test]
+    fn test_hybrid_buffer_fill_preserves_existing_transitions() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(16, 4);
+        for id in 0..5u32 {
+            push_by_id(&mut buffer, id);
+        }
+        buffer.fill_random_seeded(10, 8, 4, Some(321));
+        assert_eq!(buffer.len(), 15);
+
+        let decoded = decode_batch(
+            buffer
+                .sample_batch_with_seed(buffer.len(), &device, Some(1))
+                .expect("batch == len must always sample"),
+        );
+        for row in 0..5u32 {
+            assert_row_matches(&decoded, row as usize, row);
+        }
+        for row in 5..15 {
+            assert_eq!(decoded.rewards[row], 0.0f32.to_bits(), "warmup reward");
+            assert_eq!(decoded.dones[row], 0.0f32.to_bits(), "warmup done");
+        }
+
+        buffer.fill_random_seeded(10, 8, 4, Some(999));
+        assert_eq!(buffer.len(), 16);
+        let decoded = decode_batch(
+            buffer
+                .sample_batch_with_seed(buffer.len(), &device, Some(1))
+                .expect("batch == len must always sample"),
+        );
+        for row in 0..5u32 {
+            assert_row_matches(&decoded, row as usize, row);
+        }
+        assert!(
+            decoded.rewards[5..].iter().all(|&r| r == 0.0f32.to_bits()),
+            "rows after the pre-pushed block must be warmup fills"
+        );
+    }
+
+    /// Invariant (seed machinery): re-setting the same global seed and running
+    /// the identical fill+sample sequence on a fresh buffer reproduces the
+    /// previous sequence bit-exactly; a different seed yields different data.
+    #[test]
+    fn test_seed_reset_reproduces_fill_sequence() {
+        let device = Device::flex().autodiff();
+        const S: u64 = 0x5EED_BEEF;
+
+        let run_with_seed = |seed: u64| {
+            set_sampling_seed(seed);
+            let mut buffer = HybridRingBuffer::new(64, 4);
+            buffer.fill_random(48, 10, 4);
+            let batch = buffer
+                .sample_batch(48, &device)
+                .expect("batch == len must always sample");
+            let states: Vec<f32> = batch
+                .states
+                .into_data()
+                .convert::<f32>()
+                .try_to_vec::<f32>()
+                .expect("decode states");
+            let actions: Vec<i32> = batch
+                .actions
+                .into_data()
+                .convert::<i32>()
+                .try_to_vec::<i32>()
+                .expect("decode actions");
+            let rewards: Vec<f32> = batch
+                .rewards
+                .into_data()
+                .convert::<f32>()
+                .try_to_vec::<f32>()
+                .expect("decode rewards");
+            let next_states: Vec<f32> = batch
+                .next_states
+                .into_data()
+                .convert::<f32>()
+                .try_to_vec::<f32>()
+                .expect("decode next_states");
+            let dones: Vec<f32> = batch
+                .dones
+                .into_data()
+                .convert::<f32>()
+                .try_to_vec::<f32>()
+                .expect("decode dones");
+            (states, actions, rewards, next_states, dones)
+        };
+
+        let first = run_with_seed(S);
+        let second = run_with_seed(S);
+        let different = run_with_seed(S ^ 0xFFFF);
+
+        assert_eq!(
+            first, second,
+            "same global seed must reproduce the fill+sample sequence"
+        );
+        assert_ne!(
+            first, different,
+            "different seeds must produce different fill+sample sequences"
+        );
+
+        // Restore the default seed for other tests.
+        set_sampling_seed(0);
+    }
+
+    /// Invariant (seed machinery): the sampling seed is process-global — a
+    /// fresh thread does NOT re-seed; its first draw replays the same
+    /// seed+counter(=0) stream as the setter thread's first draw, pinning
+    /// that the seed is global while the draw counter is thread-local.
+    #[test]
+    fn test_sampling_rng_seed_global_counter_thread_local() {
+        use rand::RngExt;
+
+        set_sampling_seed(0x0DD_BA11);
+        let main_draws: Vec<u64> = {
+            let mut rng = sampling_rng();
+            (0..2).map(|_| rng.random_range(0..1_000_000u64)).collect()
+        };
+        let other_thread_draws = std::thread::spawn(|| {
+            let mut rng = sampling_rng();
+            (0..2)
+                .map(|_| rng.random_range(0..1_000_000u64))
+                .collect::<Vec<u64>>()
+        })
+        .join()
+        .expect("sampling thread must not panic");
+        // Restore the default seed for other tests.
+        set_sampling_seed(0);
+
+        assert_eq!(
+            main_draws, other_thread_draws,
+            "seed must be process-global; fresh-thread counter starts at 0"
         );
     }
 }

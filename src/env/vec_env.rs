@@ -83,7 +83,7 @@ impl VecEnv {
         println!("Created {} environments with shared trace", num_envs);
 
         // Get spaces from first env
-        let action_space = envs[0].action_space().clone();
+        let action_space = envs[0].action_space();
         let burnme_action_space = burnme_rly::space::DiscreteSpace { n: action_space.n };
         let observation_dim = envs[0].observation_space().dim();
 
@@ -418,6 +418,11 @@ impl BurnmeRlyVecEnvironment for VecEnv {
         self.num_envs
     }
 
+    // D2 made both space fields the same type, so clippy now suggests returning
+    // `&self.action_space` here (misnamed_getters). The burnme mirror field is
+    // the pre-unification type bridge and is scheduled to die with it in P05a;
+    // until then keep returning the mirror and allow the lint.
+    #[allow(clippy::misnamed_getters)]
     fn action_space(&self) -> &burnme_rly::space::DiscreteSpace {
         &self.burnme_action_space
     }
