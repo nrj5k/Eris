@@ -200,3 +200,78 @@ impl Space for BoxSpace {
             .all(|((&v, &lo), &hi)| v >= lo && v <= hi)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::EnvError;
+
+    /// Invariant: contains() is bounds-inclusive at exactly low/high and
+    /// rejects out-of-bounds, dimension-mismatched, and NaN inputs. Note:
+    /// the module doc claims contains() panics on dimension mismatch, but
+    /// the implementation returns false — this pins the actual behavior.
+    #[test]
+    fn test_contains_bounds_inclusive_and_rejects_invalid() {
+        let space = BoxSpace::uniform(3, -2.0, 5.0);
+        assert_eq!(space.dim(), 3);
+        assert!(
+            space.contains(&[-2.0, 0.0, 5.0]),
+            "exact bounds are inclusive"
+        );
+        assert!(space.contains(&[5.0, -2.0, 5.0]));
+        assert!(
+            !space.contains(&[-2.0001, 0.0, 0.0]),
+            "below low is invalid"
+        );
+        assert!(
+            !space.contains(&[0.0, 0.0, 5.0001]),
+            "above high is invalid"
+        );
+        assert!(!space.contains(&[0.0, 0.0]), "short vectors are invalid");
+        assert!(
+            !space.contains(&[0.0, 0.0, 0.0, 0.0]),
+            "long vectors are invalid"
+        );
+        assert!(
+            !space.contains(&[f64::NAN, 0.0, 0.0]),
+            "NaN is never a member"
+        );
+        assert!(!space.contains(&[0.0, f64::NAN, 0.0]));
+    }
+
+    /// Invariant: BoxSpace::new validates shape/low/high consistency and
+    /// bound ordering, returning InvalidSpace errors (not panics).
+    #[test]
+    fn test_new_rejects_invalid_configs() {
+        // low length does not match the shape product.
+        let mismatched_low = BoxSpace::new(vec![0.0; 3], vec![1.0; 3], vec![4]);
+        assert!(matches!(mismatched_low, Err(EnvError::InvalidSpace(_))));
+        // high length does not match low length.
+        let mismatched_high = BoxSpace::new(vec![0.0; 3], vec![1.0; 2], vec![3]);
+        assert!(matches!(mismatched_high, Err(EnvError::InvalidSpace(_))));
+        // low > high at any dimension is invalid.
+        let inverted = BoxSpace::new(vec![1.0, 0.0], vec![0.0, 1.0], vec![2]);
+        assert!(matches!(inverted, Err(EnvError::InvalidSpace(_))));
+        // Valid multi-dim shape broadcasts to the product of its dims.
+        let valid = BoxSpace::new(vec![0.0; 6], vec![1.0; 6], vec![2, 3]).unwrap();
+        assert_eq!(valid.dim(), 6);
+        assert_eq!(valid.shape, vec![2, 3]);
+    }
+
+    /// Invariant: every sampled point lies within [low, high] on all dims and
+    /// is accepted by contains().
+    #[test]
+    fn test_sample_stays_within_bounds() {
+        let space = BoxSpace::uniform(4, -1.0, 3.0);
+        for _ in 0..200 {
+            let sample = space.sample();
+            assert_eq!(sample.len(), 4);
+            assert!(
+                sample.iter().all(|&v| (-1.0..=3.0).contains(&v)),
+                "sample out of bounds: {:?}",
+                sample
+            );
+            assert!(space.contains(&sample), "sample must satisfy contains");
+        }
+    }
+}

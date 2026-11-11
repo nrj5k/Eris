@@ -3466,4 +3466,704 @@ mod tests {
             variance
         );
     }
+
+    // ==================== Data-integrity tests (audit 2026-11-11) ====================
+    //
+    // These pin the data-loss / data-corruption invariants: strict FIFO
+    // overwrite order, sampled-content fidelity, CPU→tensor bit-exact
+    // round-trips, each sampling path's replacement policy, and the warmup
+    // prefill path. They complement the shape/len tests above.
+
+    /// f32 bits (u32) of a slice — f32 `==` would let -0.0 / +0.0 corruption
+    /// and partial writes pass unnoticed.
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// One (state, action, reward, next_state, done) fixture row.
+    type TestTransition = (Vec<f32>, usize, f32, Vec<f32>, bool);
+
+    /// Deterministic transition contents derived from a unique id.
+    ///
+    /// Every field is exactly representable in f32 from small-integer
+    /// arithmetic, so expected values can be recomputed and compared with
+    /// `to_bits()`. Includes boundary values: action 0 and 9, done=true,
+    /// zero / negative rewards, and a -0.0 element probing sign preservation.
+    fn make_transition(id: u32) -> Transition {
+        let state = vec![
+            id as f32,
+            (id % 97) as f32 * 0.5,
+            -(id as f32),
+            0.25 + (id % 7) as f32 * 0.5,
+        ];
+        let action = (id as usize) % 10;
+        let reward = match id % 3 {
+            0 => 0.0,
+            1 => (id % 13) as f32 * 0.5,
+            _ => -((id % 11) as f32) * 0.25,
+        };
+        let next_state = vec![(id as f32) * 0.5, 0.0, -0.0, (id % 5) as f32];
+        Transition::new(state, action, reward, next_state, id.is_multiple_of(5))
+    }
+
+    fn push_by_id(buffer: &mut HybridRingBuffer, id: u32) {
+        let t = make_transition(id);
+        buffer.push(t.state, t.action, t.reward, t.next_state, t.done);
+    }
+
+    /// Assert a sampled `Transition` equals the canonical transition for its
+    /// id, bit-exactly.
+    fn assert_transition_matches(transition: &Transition, id: u32) {
+        let expected = make_transition(id);
+        assert_eq!(
+            bits(&transition.state),
+            bits(&expected.state),
+            "state bits id {}",
+            id
+        );
+        assert_eq!(transition.action, expected.action, "action id {}", id);
+        assert_eq!(
+            transition.reward.to_bits(),
+            expected.reward.to_bits(),
+            "reward bits id {}",
+            id
+        );
+        assert_eq!(
+            bits(&transition.next_state),
+            bits(&expected.next_state),
+            "next_state bits id {}",
+            id
+        );
+        assert_eq!(transition.done, expected.done, "done id {}", id);
+    }
+
+    /// Full decode of a `TensorTransitionBatch` back to CPU, keeping raw f32
+    /// bits (u32) so comparisons are bit-exact.
+    struct DecodedBatch {
+        states: Vec<Vec<u32>>,
+        actions: Vec<i32>,
+        rewards: Vec<u32>,
+        next_states: Vec<Vec<u32>>,
+        dones: Vec<u32>,
+    }
+
+    fn decode_batch(batch: TensorTransitionBatch) -> DecodedBatch {
+        let state_dim = batch.state_dim();
+        let flat_states: Vec<f32> = batch
+            .states
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode states");
+        let flat_next_states: Vec<f32> = batch
+            .next_states
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode next_states");
+        let actions: Vec<i32> = batch
+            .actions
+            .into_data()
+            .convert::<i32>()
+            .try_to_vec::<i32>()
+            .expect("decode actions");
+        let rewards: Vec<f32> = batch
+            .rewards
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode rewards");
+        let dones: Vec<f32> = batch
+            .dones
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode dones");
+        let to_bit_rows =
+            |flat: Vec<f32>| -> Vec<Vec<u32>> { flat.chunks(state_dim).map(bits).collect() };
+
+        DecodedBatch {
+            states: to_bit_rows(flat_states),
+            actions,
+            rewards: rewards.iter().map(|v| v.to_bits()).collect(),
+            next_states: to_bit_rows(flat_next_states),
+            dones: dones.iter().map(|v| v.to_bits()).collect(),
+        }
+    }
+
+    /// Deterministic full read: when batch_size == len, rand's reservoir
+    /// sampling keeps every index, so the batch decodes every live slot in
+    /// storage order regardless of the seed.
+    fn full_read(buffer: &HybridRingBuffer, device: &Device) -> DecodedBatch {
+        let batch = buffer
+            .sample_batch(buffer.len(), device)
+            .expect("batch == len must always sample");
+        decode_batch(batch)
+    }
+
+    /// Assert a decoded row equals the canonical transition for `id`.
+    fn assert_row_matches(decoded: &DecodedBatch, row: usize, id: u32) {
+        let t = make_transition(id);
+        assert_eq!(decoded.states[row], bits(&t.state), "state bits id {}", id);
+        assert_eq!(decoded.actions[row], t.action as i32, "action id {}", id);
+        assert_eq!(
+            decoded.rewards[row],
+            t.reward.to_bits(),
+            "reward bits id {}",
+            id
+        );
+        assert_eq!(
+            decoded.next_states[row],
+            bits(&t.next_state),
+            "next_state bits id {}",
+            id
+        );
+        let expected_done = if t.done { 1.0f32 } else { 0.0f32 };
+        assert_eq!(
+            decoded.dones[row],
+            expected_done.to_bits(),
+            "done id {}",
+            id
+        );
+    }
+
+    /// Invariant (lifecycle): len/is_full track the exact wrap boundaries
+    /// (c-1, c, c+1, 2c, 2c+1 pushes into capacity c).
+    #[test]
+    fn test_cpu_ring_buffer_len_at_wrap_boundaries() {
+        for (cap, pushes) in [(8, 7), (8, 8), (8, 9), (8, 16), (8, 17)] {
+            let mut buffer = CpuRingBuffer::new(cap);
+            for id in 0..pushes as u32 {
+                buffer.push(make_transition(id));
+            }
+            assert_eq!(
+                buffer.len(),
+                pushes.min(cap),
+                "len after {} pushes into capacity {}",
+                pushes,
+                cap
+            );
+            assert_eq!(
+                buffer.is_full(),
+                pushes >= cap,
+                "is_full at {} pushes",
+                pushes
+            );
+            assert_eq!(
+                buffer.is_empty(),
+                pushes == 0,
+                "is_empty at {} pushes",
+                pushes
+            );
+        }
+    }
+
+    /// Invariant (data loss): pushing capacity + k evicts the OLDEST k —
+    /// evicted ids never resurface in samples, every survivor is observed,
+    /// and each sampled transition bit-matches its canonical content.
+    #[test]
+    fn test_cpu_ring_buffer_overwrite_order_survivors() {
+        const CAP: usize = 16;
+        let mut buffer = CpuRingBuffer::new(CAP);
+        for id in 0..24u32 {
+            buffer.push(make_transition(id));
+        }
+        assert_eq!(buffer.len(), CAP);
+        assert!(buffer.is_full());
+
+        let mut seen = std::collections::HashSet::new();
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..60 {
+            let batch = buffer.sample_with_rng(CAP, &mut rng).expect("len == batch");
+            for t in &batch {
+                let id = t.state[0] as u32;
+                assert!((8..24).contains(&id), "evicted id {} resurfaced", id);
+                assert_transition_matches(t, id);
+                seen.insert(id);
+            }
+        }
+        assert_eq!(seen.len(), CAP, "all survivors must be sampled");
+    }
+
+    /// Invariant (edges): capacity 1 keeps only the newest transition; capacity 2
+    /// keeps the newest two.
+    #[test]
+    fn test_cpu_ring_buffer_capacity_one_and_two() {
+        let mut one = CpuRingBuffer::new(1);
+        one.push(make_transition(0));
+        one.push(make_transition(1));
+        assert_eq!(one.len(), 1);
+        assert!(one.is_full());
+        let mut rng = StdRng::seed_from_u64(1);
+        assert!(one.sample_with_rng(2, &mut rng).is_none(), "batch > len");
+        let batch = one.sample_with_rng(1, &mut rng).expect("len == batch");
+        assert_transition_matches(&batch[0], 1); // id 0 must be gone
+
+        let mut two = CpuRingBuffer::new(2);
+        for id in 0..3u32 {
+            two.push(make_transition(id));
+        }
+        assert_eq!(two.len(), 2);
+        assert!(two.is_full());
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..40 {
+            let batch = two.sample_with_rng(2, &mut rng).expect("len == batch");
+            for t in &batch {
+                let id = t.state[0] as u32;
+                assert!((1..3).contains(&id), "evicted id {} resurfaced", id);
+                assert_transition_matches(t, id);
+                seen.insert(id);
+            }
+        }
+        assert_eq!(seen.len(), 2);
+    }
+
+    /// Invariant (loss): after clear() + refill, pre-clear transitions must
+    /// never resurface; only newly pushed data is observable.
+    #[test]
+    fn test_cpu_ring_buffer_clear_reuse_no_stale_data() {
+        let mut buffer = CpuRingBuffer::new(16);
+        for id in 0..16u32 {
+            buffer.push(make_transition(id));
+        }
+        buffer.clear();
+        assert_eq!(buffer.len(), 0);
+        assert!(buffer.is_empty());
+        let mut rng = StdRng::seed_from_u64(1);
+        assert!(
+            buffer.sample_with_rng(1, &mut rng).is_none(),
+            "cleared buffer"
+        );
+
+        for id in 100..110u32 {
+            buffer.push(make_transition(id));
+        }
+        assert_eq!(buffer.len(), 10);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            let batch = buffer.sample_with_rng(10, &mut rng).expect("len == batch");
+            for t in &batch {
+                let id = t.state[0] as u32;
+                assert!((100..110).contains(&id), "stale id {} resurfaced", id);
+                assert_transition_matches(t, id);
+                seen.insert(id);
+            }
+        }
+        assert_eq!(seen.len(), 10, "all new transitions must be sampled");
+    }
+
+    /// Invariant (sampling contract): `sample`/`sample_with_rng` sample i.i.d.
+    /// WITH replacement (as documented for CpuRingBuffer) — duplicates within
+    /// a batch are expected, unlike the distinct-index `sample_batch` path.
+    #[test]
+    fn test_cpu_ring_buffer_sample_with_replacement_policy() {
+        const N: usize = 64;
+        let mut buffer = CpuRingBuffer::new(N);
+        for id in 0..N as u32 {
+            buffer.push(make_transition(id));
+        }
+        let mut rng = StdRng::seed_from_u64(42);
+        let batch = buffer.sample_with_rng(N, &mut rng).expect("len == batch");
+        assert_eq!(batch.len(), N);
+        let distinct: std::collections::HashSet<_> =
+            batch.iter().map(|t| t.state[0].to_bits()).collect();
+        // P(64 i.i.d. draws from 64 are all distinct) = 64!/64^64 ≈ e^-61 —
+        // duplicates here are a certainty, pinning the replacement policy.
+        assert!(
+            distinct.len() < N,
+            "with-replacement sampling must produce duplicates in a 64-of-64 draw"
+        );
+        for t in &batch {
+            let id = t.state[0] as u32;
+            assert_transition_matches(t, id);
+        }
+    }
+
+    /// Invariant (warmup): `fill_random_seeded(Some(seed))` produces exactly N
+    /// deterministic, valid transitions (states within [-1, 1], action <
+    /// action_dim, reward == 0.0, done == false) without evicting pre-existing
+    /// data.
+    #[test]
+    fn test_cpu_ring_buffer_fill_random_seeded_contents_valid() {
+        let mut buffer = CpuRingBuffer::new(64);
+        // Pre-existing id-5 transition must survive the warmup fill
+        // (state[0] == 5.0 can never come from fills, which draw [-1, 1)).
+        buffer.push(make_transition(5));
+        buffer.fill_random_seeded(47, 10, 4, Some(777));
+        assert_eq!(buffer.len(), 48);
+
+        let mut distinct = std::collections::HashSet::new();
+        let mut rng = StdRng::seed_from_u64(21);
+        for _ in 0..100 {
+            let batch = buffer.sample_with_rng(48, &mut rng).expect("len == batch");
+            for t in &batch {
+                distinct.insert(bits(&t.state));
+                if t.state[0] == 5.0 {
+                    assert_transition_matches(t, 5);
+                } else {
+                    assert_eq!(t.state.len(), 4, "fill state dim");
+                    assert!(
+                        t.state.iter().all(|v| (-1.0..=1.0).contains(v)),
+                        "fill state out of range"
+                    );
+                    assert!(
+                        t.next_state.iter().all(|v| (-1.0..=1.0).contains(v)),
+                        "fill next_state out of range"
+                    );
+                    assert!(t.action < 10, "fill action out of range");
+                    assert_eq!(t.reward.to_bits(), 0.0f32.to_bits(), "fill reward");
+                    assert!(!t.done, "fill done");
+                }
+            }
+        }
+        assert_eq!(distinct.len(), 48, "every transition must be observed");
+    }
+
+    /// Invariant (sampling contract, Vec path): `HybridRingBuffer::sample`
+    /// returns None while len < batch_size and otherwise returns transitions
+    /// that bit-match live storage. Policy pin: this path samples WITH
+    /// replacement (i.i.d.) — duplicates within a batch are expected, unlike
+    /// the distinct-index `sample_batch` tensor path.
+    #[test]
+    fn test_hybrid_buffer_sample_vec_contract_and_contents() {
+        let mut buffer = HybridRingBuffer::new(64, 4);
+        assert!(buffer.sample(8).is_none(), "empty buffer must not sample");
+        for id in 0..5u32 {
+            push_by_id(&mut buffer, id);
+        }
+        assert!(buffer.sample(6).is_none(), "len < batch_size must be None");
+        let batch = buffer.sample(5).expect("len == batch");
+        assert_eq!(batch.len(), 5);
+        for t in &batch {
+            let id = t.state[0] as u32;
+            assert!((0..5).contains(&id), "sampled id {} out of range", id);
+            assert_transition_matches(t, id);
+        }
+
+        // Fill to 64 distinct transitions; a 64-of-64 draw must contain
+        // duplicates with probability 1 - 64!/64^64 (seeded or entropy source
+        // alike), pinning the with-replacement policy of this path.
+        for id in 5..64u32 {
+            push_by_id(&mut buffer, id);
+        }
+        let full = buffer.sample(64).expect("len == batch");
+        assert_eq!(full.len(), 64);
+        let distinct: std::collections::HashSet<_> =
+            full.iter().map(|t| t.state[0].to_bits()).collect();
+        assert!(
+            distinct.len() < 64,
+            "with-replacement sampling must produce duplicates in a 64-of-64 draw"
+        );
+        for t in &full {
+            let id = t.state[0] as u32;
+            assert_transition_matches(t, id);
+        }
+    }
+
+    /// Invariant (data loss): at the exact wrap boundaries the stored set is
+    /// exactly the last `capacity` pushes in FIFO order — the oldest k are
+    /// gone. Rows are read deterministically (batch == len keeps every index).
+    #[test]
+    fn test_hybrid_buffer_wrap_boundary_contents_and_len() {
+        let device = Device::flex().autodiff();
+        const CAP: usize = 16;
+        for &pushes in &[CAP - 1, CAP, CAP + 1, 2 * CAP, 2 * CAP + 1] {
+            let mut buffer = HybridRingBuffer::new(CAP, 4);
+            for id in 0..pushes as u32 {
+                push_by_id(&mut buffer, id);
+            }
+            assert_eq!(buffer.len(), pushes.min(CAP), "len after {} pushes", pushes);
+            assert_eq!(buffer.is_full(), pushes >= CAP);
+
+            let decoded = full_read(&buffer, &device);
+            let mut ids: Vec<u32> = decoded
+                .states
+                .iter()
+                .map(|s| f32::from_bits(s[0]) as u32)
+                .collect();
+            for (row, &id) in ids.iter().enumerate() {
+                assert_row_matches(&decoded, row, id);
+            }
+            ids.sort_unstable();
+            let expected: Vec<u32> = (pushes.saturating_sub(CAP) as u32..pushes as u32).collect();
+            assert_eq!(ids, expected, "FIFO survivors, {} pushes", pushes);
+        }
+    }
+
+    /// Invariant (hybrid core): pushed transitions survive the CPU→tensor
+    /// →decode round-trip bit-exactly — including -0.0, the smallest
+    /// subnormal, boundary actions 0 / 9, zero / negative / negative-zero
+    /// rewards, and done=true — at an odd state_dim.
+    #[test]
+    fn test_hybrid_buffer_sample_batch_round_trip_bit_fidelity() {
+        let device = Device::flex().autodiff();
+        let specials: Vec<TestTransition> = vec![
+            (vec![-0.0, 1.0, 2.0], 0, 0.0, vec![0.5, -0.0, 1.5], false),
+            (
+                vec![f32::from_bits(1), -1.5, 3.25],
+                9,
+                -0.0,
+                vec![-2.5, 0.0, 0.25],
+                true,
+            ),
+            (
+                vec![16777216.0, 0.5, -3.5],
+                5,
+                -7.125,
+                vec![0.0, -0.0, 2.0],
+                false,
+            ),
+            (vec![7.0, -0.0, 9.5], 3, 3.5, vec![0.25, 1.25, 2.0], true),
+            (
+                vec![100.0, -1000.0, 0.0],
+                1,
+                -2.75,
+                vec![3.0, -0.0, 0.5],
+                false,
+            ),
+            (vec![0.0, 0.0, 0.0], 8, 0.0, vec![0.0, 0.0, 0.0], false),
+            (
+                vec![-1.0, -2.0, -3.0],
+                2,
+                -0.0,
+                vec![-0.5, -1.5, -2.5],
+                true,
+            ),
+            (vec![5.0, 2.25, 0.75], 7, 2.5, vec![1.0, 2.0, 3.0], false),
+        ];
+        let mut buffer = HybridRingBuffer::new(8, 3); // odd state_dim
+        for (s, a, r, ns, d) in specials.clone() {
+            buffer.push(s, a, r, ns, d);
+        }
+
+        let decoded = full_read(&buffer, &device);
+        for (row, (s, a, r, ns, d)) in specials.iter().enumerate() {
+            assert_eq!(decoded.states[row], bits(s), "state bits row {}", row);
+            assert_eq!(decoded.actions[row], *a as i32, "action row {}", row);
+            assert_eq!(decoded.rewards[row], r.to_bits(), "reward bits row {}", row);
+            assert_eq!(
+                decoded.next_states[row],
+                bits(ns),
+                "nstate bits row {}",
+                row
+            );
+            let expected_done = if *d { 1.0f32 } else { 0.0f32 };
+            assert_eq!(
+                decoded.dones[row],
+                expected_done.to_bits(),
+                "done row {}",
+                row
+            );
+        }
+    }
+
+    /// Invariant (sampling contract, tensor path): `sample_batch` draws
+    /// distinct transitions (WITHOUT replacement) and over many draws covers
+    /// every stored one.
+    #[test]
+    fn test_hybrid_buffer_sample_batch_distinct_and_covers() {
+        let device = Device::flex().autodiff();
+        const N: usize = 32;
+        let mut buffer = HybridRingBuffer::new(N, 4);
+        for id in 0..N as u32 {
+            push_by_id(&mut buffer, id);
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..60 {
+            let batch = buffer.sample_batch(N / 2, &device).expect("len >= batch");
+            let decoded = decode_batch(batch);
+            let mut batch_ids: Vec<u32> = decoded
+                .states
+                .iter()
+                .map(|s| f32::from_bits(s[0]) as u32)
+                .collect();
+            let distinct: std::collections::HashSet<_> = batch_ids.iter().collect();
+            assert_eq!(
+                distinct.len(),
+                N / 2,
+                "sample_batch must be without replacement"
+            );
+            for (row, &id) in batch_ids.iter().enumerate() {
+                assert_row_matches(&decoded, row, id);
+            }
+            seen.extend(batch_ids.drain(..));
+        }
+        assert_eq!(
+            seen.len(),
+            N,
+            "every transition must be drawn at least once"
+        );
+    }
+
+    /// Invariant (loss): clear() wipes all live data — after clear + refill
+    /// (including a further wrap past capacity) only the new transitions are
+    /// ever observable; pre-clear data must not resurface.
+    #[test]
+    fn test_hybrid_buffer_clear_reuse_no_stale_data() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(8, 4);
+        for id in 0..8u32 {
+            push_by_id(&mut buffer, id);
+        }
+        buffer.clear();
+        assert_eq!(buffer.len(), 0);
+        assert!(buffer.is_empty());
+        assert!(buffer.sample_batch(1, &device).is_none(), "cleared buffer");
+
+        // 12 pushes into capacity 8: the last 8 survive, all from the new era.
+        for id in 100..112u32 {
+            push_by_id(&mut buffer, id);
+        }
+        assert_eq!(buffer.len(), 8);
+        assert!(buffer.is_full());
+        let decoded = full_read(&buffer, &device);
+        let mut ids: Vec<u32> = decoded
+            .states
+            .iter()
+            .map(|s| f32::from_bits(s[0]) as u32)
+            .collect();
+        for (row, &id) in ids.iter().enumerate() {
+            assert!((104..112).contains(&id), "stale id {} resurfaced", id);
+            assert_row_matches(&decoded, row, id);
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, (104..112).collect::<Vec<u32>>());
+    }
+
+    /// Invariant (warmup): `fill_random_seeded(Some(seed))` fills exactly N
+    /// valid transitions (states within [-1, 1], action < action_dim,
+    /// reward == 0.0, done == false) and preserves pre-existing data.
+    #[test]
+    fn test_hybrid_buffer_fill_random_seeded_contents_valid() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(16, 4);
+        // Pre-existing id-5 transition must survive the warmup fill
+        // (state[0] == 5.0 can never come from fills, which draw [-1, 1)).
+        push_by_id(&mut buffer, 5);
+        buffer.fill_random_seeded(10, 8, 4, Some(321));
+        assert_eq!(buffer.len(), 11);
+
+        let decoded = full_read(&buffer, &device);
+        assert_row_matches(&decoded, 0, 5);
+        for row in 1..11 {
+            for &v in &decoded.states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "state out of range: {}",
+                    value
+                );
+            }
+            for &v in &decoded.next_states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "nstate out of range: {}",
+                    value
+                );
+            }
+            assert!(
+                (0..8).contains(&(decoded.actions[row] as usize)),
+                "action out of range: {}",
+                decoded.actions[row]
+            );
+            assert_eq!(decoded.rewards[row], 0.0f32.to_bits(), "warmup reward");
+            assert_eq!(decoded.dones[row], 0.0f32.to_bits(), "warmup done");
+        }
+    }
+
+    /// Invariant (production warmup path): `fill_with_strategy` with a seeded
+    /// Stratified strategy pushes exactly 8 strata × samples_per_stratum
+    /// valid transitions (action < action_dim, done == false, reward ±1.0,
+    /// values clamped into [-1, 1]).
+    #[test]
+    fn test_hybrid_buffer_fill_with_strategy_contents_valid() {
+        use crate::warmup::{WarmupConfig, WarmupStrategy};
+
+        let device = Device::flex().autodiff();
+        let config = WarmupConfig::new(10, 4)
+            .with_strategy(WarmupStrategy::stratified(6))
+            .with_seed(99);
+        let mut buffer = HybridRingBuffer::new(64, 4);
+        buffer.fill_with_strategy(&config);
+        assert_eq!(buffer.len(), 6 * 8);
+
+        let decoded = full_read(&buffer, &device);
+        for row in 0..48 {
+            assert!(
+                (0..10).contains(&(decoded.actions[row] as usize)),
+                "stratified action out of range: {}",
+                decoded.actions[row]
+            );
+            assert_eq!(decoded.dones[row], 0.0f32.to_bits(), "stratified done");
+            let reward_bits = decoded.rewards[row];
+            assert!(
+                reward_bits == 1.0f32.to_bits() || reward_bits == (-1.0f32).to_bits(),
+                "stratified reward must be ±1.0, bits {:x}",
+                reward_bits
+            );
+            for &v in &decoded.states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "state out of range: {}",
+                    value
+                );
+            }
+            for &v in &decoded.next_states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "nstate out of range: {}",
+                    value
+                );
+            }
+        }
+    }
+
+    /// Invariant: `from_transitions` pads short states with +0.0 and truncates
+    /// long ones, preserving every retained f32 bit-exactly — including -0.0
+    /// and the smallest subnormal — at an odd state_dim.
+    #[test]
+    fn test_tensor_transition_batch_round_trip_bit_fidelity_odd_dim() {
+        let device = Device::flex().autodiff();
+        let transitions = vec![
+            Transition::new(vec![-0.0], 0, -0.0, vec![f32::from_bits(1)], false),
+            Transition::new(vec![1.0, -0.0, 2.5], 4, 3.5, vec![0.5, -0.0], true),
+            Transition::new(
+                vec![7.0, -0.0, 9.5, 100.0, -1000.0],
+                9,
+                -2.75,
+                vec![0.25, 1.25, 2.0, 3.0],
+                false,
+            ),
+        ];
+        let batch = TensorTransitionBatch::from_transitions(&transitions, 3, &device);
+        assert_eq!(batch.batch_size(), 3);
+        assert_eq!(batch.state_dim(), 3);
+        let decoded = decode_batch(batch);
+
+        // Row 0: len-1 state padded to [-0.0, +0.0, +0.0] — the -0.0 bit
+        // survives and the padding itself is +0.0.
+        assert_eq!(decoded.states[0], bits(&[-0.0, 0.0, 0.0]));
+        assert_eq!(decoded.next_states[0], bits(&[f32::from_bits(1), 0.0, 0.0]));
+        // Row 1: len-3 state kept as-is; len-2 next_state padded with +0.0.
+        assert_eq!(decoded.states[1], bits(&[1.0, -0.0, 2.5]));
+        assert_eq!(decoded.next_states[1], bits(&[0.5, -0.0, 0.0]));
+        // Row 2: len-5 state and len-4 next_state truncated to the first 3
+        // elements, preserving -0.0 exactly.
+        assert_eq!(decoded.states[2], bits(&[7.0, -0.0, 9.5]));
+        assert_eq!(decoded.next_states[2], bits(&[0.25, 1.25, 2.0]));
+        // Scalar fields are bit-exact, including boundary actions 0 / 9.
+        assert_eq!(decoded.actions, vec![0, 4, 9]);
+        assert_eq!(
+            decoded.rewards,
+            vec![(-0.0f32).to_bits(), 3.5f32.to_bits(), (-2.75f32).to_bits()]
+        );
+        assert_eq!(
+            decoded.dones,
+            vec![0.0f32.to_bits(), 1.0f32.to_bits(), 0.0f32.to_bits()]
+        );
+    }
 }

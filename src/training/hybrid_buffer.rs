@@ -112,6 +112,12 @@ impl HybridRingBuffer {
     /// * `capacity` - Maximum number of transitions to store
     /// * `state_dim` - Dimension of state vectors
     pub fn new(capacity: usize, state_dim: usize) -> Self {
+        // KISS/DRY + invariant-suite finding 1 (2026-11-11): fail fast at construction
+        // (was: opaque index-out-of-bounds panic at first push; burnme already guards this).
+        assert!(
+            capacity > 0,
+            "HybridRingBuffer capacity must be > 0 (got {capacity})"
+        );
         Self {
             states: Vec::with_capacity(capacity),
             actions: Vec::with_capacity(capacity),
@@ -772,5 +778,665 @@ mod tests {
             "seed-0 guard must derive a nonzero seed"
         );
         set_sampling_seed(0);
+    }
+
+    // ==================== Data-integrity tests (audit 2026-11-11) ====================
+    //
+    // These pin the data-loss / data-corruption invariants of the hybrid ring
+    // buffer: strict FIFO overwrite order, sampled-content fidelity against a
+    // shadow oracle, CPU→tensor bit-exact round-trips, the sampling contract,
+    // the warmup prefill path, and the cross-crate seed lockstep (review
+    // finding B4). They complement the shape/len tests above.
+
+    /// f32 bits (u32) of a slice — f32 `==` would let -0.0 / +0.0 corruption
+    /// and partial writes pass unnoticed.
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// One (state, action, reward, next_state, done) fixture row.
+    type TestTransition = (Vec<f32>, usize, f32, Vec<f32>, bool);
+
+    /// Deterministic transition contents derived from a unique id.
+    ///
+    /// Every field is exactly representable in f32 from small-integer
+    /// arithmetic, so expected values can be recomputed and compared with
+    /// `to_bits()`. Includes boundary values: action 0 and 9, done=true,
+    /// zero / negative rewards, and a -0.0 element probing sign preservation.
+    fn make_transition(id: u32) -> (Vec<f32>, usize, f32, Vec<f32>, bool) {
+        let state = vec![
+            id as f32,
+            (id % 97) as f32 * 0.5,
+            -(id as f32),
+            0.25 + (id % 7) as f32 * 0.5,
+        ];
+        let action = (id as usize) % 10;
+        let reward = match id % 3 {
+            0 => 0.0,
+            1 => (id % 13) as f32 * 0.5,
+            _ => -((id % 11) as f32) * 0.25,
+        };
+        let next_state = vec![(id as f32) * 0.5, 0.0, -0.0, (id % 5) as f32];
+        (state, action, reward, next_state, id.is_multiple_of(5))
+    }
+
+    fn push_by_id(buffer: &mut HybridRingBuffer, id: u32) {
+        let (state, action, reward, next_state, done) = make_transition(id);
+        buffer.push(state, action, reward, next_state, done)
+    }
+
+    /// Full decode of a `TensorTransitionBatch` back to CPU, keeping raw f32
+    /// bits (u32) so comparisons are bit-exact.
+    struct DecodedBatch {
+        states: Vec<Vec<u32>>,
+        actions: Vec<i32>,
+        rewards: Vec<u32>,
+        next_states: Vec<Vec<u32>>,
+        dones: Vec<u32>,
+    }
+
+    fn decode_batch(batch: TensorTransitionBatch) -> DecodedBatch {
+        let state_dim = batch.state_dim();
+        let flat_states: Vec<f32> = batch
+            .states
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode states");
+        let flat_next_states: Vec<f32> = batch
+            .next_states
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode next_states");
+        let actions: Vec<i32> = batch
+            .actions
+            .into_data()
+            .convert::<i32>()
+            .try_to_vec::<i32>()
+            .expect("decode actions");
+        let rewards: Vec<f32> = batch
+            .rewards
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode rewards");
+        let dones: Vec<f32> = batch
+            .dones
+            .into_data()
+            .convert::<f32>()
+            .try_to_vec::<f32>()
+            .expect("decode dones");
+        let to_bit_rows =
+            |flat: Vec<f32>| -> Vec<Vec<u32>> { flat.chunks(state_dim).map(bits).collect() };
+
+        DecodedBatch {
+            states: to_bit_rows(flat_states),
+            actions,
+            rewards: rewards.iter().map(|v| v.to_bits()).collect(),
+            next_states: to_bit_rows(flat_next_states),
+            dones: dones.iter().map(|v| v.to_bits()).collect(),
+        }
+    }
+
+    /// Deterministic full read: when batch_size == len, rand's reservoir
+    /// sampling keeps every index, so the batch decodes every live slot in
+    /// storage order regardless of the seed.
+    fn full_read(buffer: &HybridRingBuffer, device: &Device) -> DecodedBatch {
+        let batch = buffer
+            .sample_batch_with_seed(buffer.len(), device, Some(1))
+            .expect("batch == len must always sample");
+        decode_batch(batch)
+    }
+
+    /// Assert a decoded row equals the canonical transition for `id`.
+    fn assert_row_is_live_transition(decoded: &DecodedBatch, row: usize, id: u32) {
+        let (state, action, reward, next_state, done) = make_transition(id);
+        assert_eq!(decoded.states[row], bits(&state), "state bits id {}", id);
+        assert_eq!(decoded.actions[row], action as i32, "action id {}", id);
+        assert_eq!(
+            decoded.rewards[row],
+            reward.to_bits(),
+            "reward bits id {}",
+            id
+        );
+        assert_eq!(
+            decoded.next_states[row],
+            bits(&next_state),
+            "next_state bits id {}",
+            id
+        );
+        let expected_done = if done { 1.0f32 } else { 0.0f32 };
+        assert_eq!(
+            decoded.dones[row],
+            expected_done.to_bits(),
+            "done id {}",
+            id
+        );
+    }
+
+    /// Invariant (data loss): after pushing past capacity the oldest
+    /// transitions are evicted in strict FIFO order — the stored set is
+    /// exactly the last `capacity` pushes, at every wrap boundary
+    /// (c-1, c, c+1, 2c, 2c+1 pushes).
+    #[test]
+    fn test_hybrid_overwrite_order_at_wrap_boundaries() {
+        let device = Device::flex().autodiff();
+        const CAP: usize = 16;
+
+        for &pushes in &[CAP - 1, CAP, CAP + 1, 2 * CAP, 2 * CAP + 1] {
+            let mut buffer = HybridRingBuffer::new(CAP, 4);
+            for id in 0..pushes as u32 {
+                push_by_id(&mut buffer, id);
+            }
+            assert_eq!(buffer.len(), pushes.min(CAP), "len after {} pushes", pushes);
+            assert_eq!(buffer.is_full(), pushes >= CAP);
+
+            let decoded = full_read(&buffer, &device);
+            let mut ids: Vec<u32> = decoded
+                .states
+                .iter()
+                .map(|s| f32::from_bits(s[0]) as u32)
+                .collect();
+            for (row, &id) in ids.iter().enumerate() {
+                assert_row_is_live_transition(&decoded, row, id);
+            }
+            ids.sort_unstable();
+            let expected: Vec<u32> = (pushes.saturating_sub(CAP) as u32..pushes as u32).collect();
+            assert_eq!(ids, expected, "FIFO survivors, {} pushes", pushes);
+        }
+    }
+
+    /// Invariant (corruption): against a shadow-`VecDeque` oracle driven by a
+    /// seeded RNG through thousands of interleaved push / push_batch / sample
+    /// ops, every sampled row must bit-equal a LIVE transition — stale-slot
+    /// reads of evicted data, index aliasing, and partial writes all fail.
+    #[test]
+    fn test_hybrid_oracle_fidelity_interleaved_push_sample() {
+        use rand::RngExt;
+
+        let device = Device::flex().autodiff();
+        const CAP: usize = 64;
+        const BATCH: usize = 8;
+        let mut buffer = HybridRingBuffer::new(CAP, 4);
+        let mut oracle: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+        let mut rng = StdRng::seed_from_u64(2026_1111);
+        let mut next_id: u32 = 0;
+
+        for op in 0..2000u64 {
+            let choice: u32 = rng.random_range(0..100);
+            if choice < 72 {
+                push_by_id(&mut buffer, next_id);
+                if oracle.len() == CAP {
+                    oracle.pop_front();
+                }
+                oracle.push_back(next_id);
+                next_id += 1;
+            } else if choice < 84 {
+                let ids = [next_id, next_id + 1, next_id + 2];
+                next_id += 3;
+                let mut states = Vec::with_capacity(3);
+                let mut actions = Vec::with_capacity(3);
+                let mut rewards = Vec::with_capacity(3);
+                let mut next_states = Vec::with_capacity(3);
+                let mut dones = Vec::with_capacity(3);
+                for &id in &ids {
+                    let (s, a, r, ns, d) = make_transition(id);
+                    states.push(s);
+                    actions.push(a);
+                    rewards.push(r);
+                    next_states.push(ns);
+                    dones.push(d);
+                }
+                buffer.push_batch(states, actions, rewards, next_states, dones);
+                for &id in &ids {
+                    if oracle.len() == CAP {
+                        oracle.pop_front();
+                    }
+                    oracle.push_back(id);
+                }
+            } else {
+                let batch = buffer.sample_batch_with_seed(BATCH, &device, Some(op));
+                if oracle.len() < BATCH {
+                    // Documented failure mode: None — never a panic or short batch.
+                    assert!(
+                        batch.is_none(),
+                        "sample must be None while len ({}) < batch_size ({})",
+                        oracle.len(),
+                        BATCH
+                    );
+                    continue;
+                }
+                let decoded = decode_batch(batch.expect("oracle len >= batch_size"));
+                assert_eq!(decoded.states.len(), BATCH);
+                let live: std::collections::HashSet<_> = oracle.iter().copied().collect();
+                for row in 0..BATCH {
+                    let id = f32::from_bits(decoded.states[row][0]) as u32;
+                    assert!(live.contains(&id), "id {} is not live (stale slot?)", id);
+                    assert_row_is_live_transition(&decoded, row, id);
+                }
+            }
+            assert_eq!(buffer.len(), oracle.len(), "len mirror at op {}", op);
+            assert_eq!(
+                buffer.can_sample(BATCH),
+                oracle.len() >= BATCH,
+                "can_sample mirror at op {}",
+                op
+            );
+        }
+        assert!(next_id > 1000, "the interleaved drive must be substantial");
+    }
+
+    /// Invariant (sampling contract): `sample_batch` draws WITHOUT
+    /// replacement — indices within one batch are distinct — and over enough
+    /// seeded draws every stored transition is covered at least once.
+    #[test]
+    fn test_hybrid_sample_batch_is_without_replacement_and_covers() {
+        let device = Device::flex().autodiff();
+        const N: usize = 32;
+        let mut buffer = HybridRingBuffer::new(N, 4);
+        for id in 0..N as u32 {
+            push_by_id(&mut buffer, id);
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..80u64 {
+            let batch = buffer
+                .sample_batch_with_seed(N / 2, &device, Some(seed))
+                .expect("len >= batch_size");
+            let decoded = decode_batch(batch);
+            let mut batch_ids: Vec<u32> = decoded
+                .states
+                .iter()
+                .map(|s| f32::from_bits(s[0]) as u32)
+                .collect();
+            let distinct: std::collections::HashSet<_> = batch_ids.iter().collect();
+            assert_eq!(distinct.len(), N / 2, "seed {} drew duplicates", seed);
+            for (row, &id) in batch_ids.iter().enumerate() {
+                assert_row_is_live_transition(&decoded, row, id);
+            }
+            seen.extend(batch_ids.drain(..));
+        }
+        assert_eq!(
+            seen.len(),
+            N,
+            "every transition must be drawn at least once"
+        );
+    }
+
+    /// Invariant (hybrid core): pushed CPU transitions survive the CPU→tensor
+    /// →decode round-trip bit-exactly — including -0.0, the smallest
+    /// subnormal, boundary actions 0 / 9, zero / negative / negative-zero
+    /// rewards, and done=true — at an odd state_dim.
+    #[test]
+    fn test_hybrid_cpu_gpu_round_trip_bit_fidelity() {
+        let device = Device::flex().autodiff();
+        let specials: Vec<TestTransition> = vec![
+            (vec![-0.0, 1.0, 2.0], 0, 0.0, vec![0.5, -0.0, 1.5], false),
+            (
+                vec![f32::from_bits(1), -1.5, 3.25],
+                9,
+                -0.0,
+                vec![-2.5, 0.0, 0.25],
+                true,
+            ),
+            (
+                vec![16777216.0, 0.5, -3.5],
+                5,
+                -7.125,
+                vec![0.0, -0.0, 2.0],
+                false,
+            ),
+            (vec![7.0, -0.0, 9.5], 3, 3.5, vec![0.25, 1.25, 2.0], true),
+            (
+                vec![100.0, -1000.0, 0.0],
+                1,
+                -2.75,
+                vec![3.0, -0.0, 0.5],
+                false,
+            ),
+            (vec![0.0, 0.0, 0.0], 8, 0.0, vec![0.0, 0.0, 0.0], false),
+            (
+                vec![-1.0, -2.0, -3.0],
+                2,
+                -0.0,
+                vec![-0.5, -1.5, -2.5],
+                true,
+            ),
+            (vec![5.0, 2.25, 0.75], 7, 2.5, vec![1.0, 2.0, 3.0], false),
+        ];
+        let mut buffer = HybridRingBuffer::new(8, 3); // odd state_dim
+        for (s, a, r, ns, d) in specials.clone() {
+            buffer.push(s, a, r, ns, d);
+        }
+
+        // batch == len: deterministic full read in storage (push) order.
+        let decoded = full_read(&buffer, &device);
+        for (row, (s, a, r, ns, d)) in specials.iter().enumerate() {
+            assert_eq!(decoded.states[row], bits(s), "state bits row {}", row);
+            assert_eq!(decoded.actions[row], *a as i32, "action row {}", row);
+            assert_eq!(decoded.rewards[row], r.to_bits(), "reward bits row {}", row);
+            assert_eq!(
+                decoded.next_states[row],
+                bits(ns),
+                "nstate bits row {}",
+                row
+            );
+            let expected_done = if *d { 1.0f32 } else { 0.0f32 };
+            assert_eq!(
+                decoded.dones[row],
+                expected_done.to_bits(),
+                "done row {}",
+                row
+            );
+        }
+    }
+
+    /// Invariant (loss): clear() wipes all live data — after clear + refill
+    /// (including a further wrap past capacity) only the new transitions are
+    /// ever observable; pre-clear data must not resurface.
+    #[test]
+    fn test_hybrid_clear_reuse_never_resurfaces_old_data() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(8, 4);
+        for id in 0..8u32 {
+            push_by_id(&mut buffer, id);
+        }
+        buffer.clear();
+        assert_eq!(buffer.len(), 0);
+        assert!(buffer.is_empty());
+        let batch = buffer.sample_batch_with_seed(1, &device, Some(0));
+        assert!(batch.is_none(), "cleared buffer must not sample");
+
+        // 12 pushes into capacity 8: the last 8 survive, all from the new era.
+        for id in 100..112u32 {
+            push_by_id(&mut buffer, id);
+        }
+        assert_eq!(buffer.len(), 8);
+        assert!(buffer.is_full());
+        let decoded = full_read(&buffer, &device);
+        let mut ids: Vec<u32> = decoded
+            .states
+            .iter()
+            .map(|s| f32::from_bits(s[0]) as u32)
+            .collect();
+        for (row, &id) in ids.iter().enumerate() {
+            assert!((104..112).contains(&id), "stale id {} resurfaced", id);
+            assert_row_is_live_transition(&decoded, row, id);
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, (104..112).collect::<Vec<u32>>());
+    }
+
+    /// Invariant (edges): capacity 1 and 2 keep exactly the newest
+    /// transition(s); the oldest is evicted as soon as the buffer is full.
+    #[test]
+    fn test_hybrid_capacity_one_and_two() {
+        let device = Device::flex().autodiff();
+
+        let mut one = HybridRingBuffer::new(1, 4);
+        assert!(one.is_empty());
+        push_by_id(&mut one, 0);
+        push_by_id(&mut one, 1);
+        assert_eq!(one.len(), 1);
+        assert!(one.is_full());
+        let decoded = full_read(&one, &device);
+        assert_row_is_live_transition(&decoded, 0, 1); // id 0 must be gone
+
+        let mut two = HybridRingBuffer::new(2, 4);
+        for id in 0..3u32 {
+            push_by_id(&mut two, id);
+        }
+        assert_eq!(two.len(), 2);
+        assert!(two.is_full());
+        let decoded = full_read(&two, &device);
+        let mut ids: Vec<u32> = decoded
+            .states
+            .iter()
+            .map(|s| f32::from_bits(s[0]) as u32)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2], "oldest id 0 must be evicted");
+    }
+
+    /// Invariant: the manual `Clone` impl copies every storage vector — a
+    /// clone's contents (not just its len) match the original bit-exactly.
+    #[test]
+    fn test_hybrid_clone_preserves_contents() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(6, 4);
+        for id in 0..7u32 {
+            push_by_id(&mut buffer, id); // wraps once
+        }
+        let clone = buffer.clone();
+        assert_eq!(clone.len(), buffer.len());
+        let original = full_read(&buffer, &device);
+        let copied = full_read(&clone, &device);
+        assert_eq!(original.states, copied.states);
+        assert_eq!(original.actions, copied.actions);
+        assert_eq!(original.rewards, copied.rewards);
+        assert_eq!(original.next_states, copied.next_states);
+        assert_eq!(original.dones, copied.dones);
+    }
+
+    /// Invariant (warmup): `fill_random_seeded(Some(seed))` produces exactly N
+    /// deterministic, valid transitions — states/next_states within [-1, 1],
+    /// action < action_dim, reward == 0.0, done == false.
+    #[test]
+    fn test_hybrid_fill_random_seeded_contents_valid() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(64, 4);
+        buffer.fill_random_seeded(48, 10, 4, Some(777));
+        assert_eq!(buffer.len(), 48);
+        assert!(buffer.can_sample(48));
+        assert!(!buffer.can_sample(49));
+
+        let decoded = full_read(&buffer, &device);
+        for row in 0..48 {
+            for &v in &decoded.states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "state out of range: {}",
+                    value
+                );
+            }
+            for &v in &decoded.next_states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "nstate out of range: {}",
+                    value
+                );
+            }
+            assert!(
+                (0..10).contains(&(decoded.actions[row] as usize)),
+                "action out of range: {}",
+                decoded.actions[row]
+            );
+            assert_eq!(decoded.rewards[row], 0.0f32.to_bits(), "warmup reward");
+            assert_eq!(decoded.dones[row], 0.0f32.to_bits(), "warmup done");
+        }
+    }
+
+    /// Invariant (warmup): prefill never evicts transitions pushed before the
+    /// fill, and caps at the remaining capacity.
+    #[test]
+    fn test_hybrid_fill_preserves_existing_transitions() {
+        let device = Device::flex().autodiff();
+        let mut buffer = HybridRingBuffer::new(16, 4);
+        for id in 0..5u32 {
+            push_by_id(&mut buffer, id);
+        }
+        buffer.fill_random_seeded(10, 8, 4, Some(321));
+        assert_eq!(buffer.len(), 15);
+
+        let decoded = full_read(&buffer, &device);
+        // Storage order: the pre-pushed transitions occupy the first 5 slots.
+        for row in 0..5u32 {
+            assert_row_is_live_transition(&decoded, row as usize, row);
+        }
+        for row in 5..15 {
+            assert_eq!(decoded.rewards[row], 0.0f32.to_bits(), "warmup reward");
+            assert_eq!(decoded.dones[row], 0.0f32.to_bits(), "warmup done");
+        }
+
+        // An overfill request (10) caps at the single remaining slot.
+        buffer.fill_random_seeded(10, 8, 4, Some(999));
+        assert_eq!(buffer.len(), 16);
+        let decoded = full_read(&buffer, &device);
+        for row in 0..5u32 {
+            assert_row_is_live_transition(&decoded, row as usize, row);
+        }
+        assert!(
+            decoded.rewards[5..].iter().all(|&r| r == 0.0f32.to_bits()),
+            "rows after the pre-pushed block must be warmup fills"
+        );
+    }
+
+    /// Invariant (production warmup path): `fill_with_strategy` with a seeded
+    /// Stratified strategy pushes exactly 8 strata × samples_per_stratum
+    /// valid transitions (action < action_dim, done == false, reward ±1.0,
+    /// values clamped into [-1, 1]); the default PureRandom strategy is a
+    /// documented no-op (its `num_transitions()` is 0).
+    #[test]
+    fn test_hybrid_fill_with_strategy_contents_valid() {
+        let device = Device::flex().autodiff();
+        let config = burnme_rly::warmup::WarmupConfig::new(10, 4)
+            .with_strategy(burnme_rly::warmup::WarmupStrategy::stratified(6))
+            .with_seed(99);
+        let mut buffer = HybridRingBuffer::new(64, 4);
+        buffer.fill_with_strategy(&config);
+        assert_eq!(buffer.len(), 6 * 8);
+
+        let decoded = full_read(&buffer, &device);
+        for row in 0..48 {
+            assert!(
+                (0..10).contains(&(decoded.actions[row] as usize)),
+                "stratified action out of range: {}",
+                decoded.actions[row]
+            );
+            assert_eq!(decoded.dones[row], 0.0f32.to_bits(), "stratified done");
+            let reward_bits = decoded.rewards[row];
+            assert!(
+                reward_bits == 1.0f32.to_bits() || reward_bits == (-1.0f32).to_bits(),
+                "stratified reward must be ±1.0, bits {:x}",
+                reward_bits
+            );
+            for &v in &decoded.states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "state out of range: {}",
+                    value
+                );
+            }
+            for &v in &decoded.next_states[row] {
+                let value = f32::from_bits(v);
+                assert!(
+                    (-1.0..=1.0).contains(&value),
+                    "nstate out of range: {}",
+                    value
+                );
+            }
+        }
+
+        // Documented quirk: PureRandom's num_transitions() == 0 → no-op fill.
+        let pure_random = burnme_rly::warmup::WarmupConfig::new(10, 4);
+        let mut untouched = HybridRingBuffer::new(64, 4);
+        untouched.fill_with_strategy(&pure_random);
+        assert_eq!(untouched.len(), 0, "PureRandom fill must be a no-op");
+    }
+
+    /// Invariant (cross-crate seed lockstep — review finding B4): eris's
+    /// public `set_sampling_seed` must ALSO configure burnme-rly's sampling
+    /// machinery; the two crates' RNGs are kept in lockstep by convention
+    /// only (the eris setter calls burnme's setter). After seeding via the
+    /// eris entrypoint, a fill on an eris buffer and a fill on a burnme
+    /// buffer must produce bit-identical transitions (same seed value + both
+    /// per-thread draw counters reset ⇒ identical StdRng streams feeding
+    /// the identical fill generators). If either side's seed plumbing
+    /// diverges, this fails.
+    #[test]
+    fn test_eris_seed_setter_locksteps_burnme_seed_machinery() {
+        let device = Device::flex().autodiff();
+        let mut eris_buffer = HybridRingBuffer::new(64, 4);
+        let mut burnme_buffer = burnme_rly::buffer::HybridRingBuffer::new(64, 4);
+
+        set_sampling_seed(0x5EED_BEEF);
+        // Both fills run on this thread: eris's setter reset BOTH crates'
+        // thread-local draw counters to 0, so each fill consumes seed+0.
+        // (Concurrent tests re-seed through the same synced path, keeping the
+        // two fills in lockstep; only a seed change landing between the two
+        // fills could race it — the same window the existing fill tests accept.)
+        eris_buffer.fill_random(32, 10, 4);
+        burnme_buffer.fill_random(32, 10, 4);
+        // Restore the default seed for other tests (also restores burnme's).
+        set_sampling_seed(0);
+
+        let eris_fill = full_read(&eris_buffer, &device);
+        let burnme_fill = burnme_buffer
+            .sample_batch(32, &device)
+            .expect("batch == len must always sample");
+        let burnme_fill = decode_batch(burnme_fill);
+        assert!(
+            eris_fill.states.iter().flatten().any(|&v| v != 0),
+            "fills must produce data (vacuous-pass guard)"
+        );
+        assert_eq!(
+            eris_fill.states, burnme_fill.states,
+            "eris's seed setter must also configure burnme's fill RNG"
+        );
+        assert_eq!(eris_fill.actions, burnme_fill.actions);
+        assert_eq!(eris_fill.rewards, burnme_fill.rewards);
+        assert_eq!(eris_fill.next_states, burnme_fill.next_states);
+        assert_eq!(eris_fill.dones, burnme_fill.dones);
+
+        // The lockstep fill must be seed-dependent (guards the vacuous case
+        // where both crates would ignore the seed entirely).
+        let mut other_seed = HybridRingBuffer::new(64, 4);
+        other_seed.fill_random_seeded(32, 10, 4, Some(0x5EED_BEEF ^ 0xFFFF));
+        let other_fill = full_read(&other_seed, &device);
+        assert_ne!(
+            eris_fill.states, other_fill.states,
+            "different seeds must produce different fills"
+        );
+    }
+
+    /// Invariant (seed machinery): the sampling seed is process-global — a
+    /// fresh thread does NOT re-seed; its first draw replays the same
+    /// seed+counter(=0) stream as the setter thread's first draw, pinning
+    /// that the seed is global while the draw counter is thread-local.
+    #[test]
+    fn test_sampling_rng_seed_global_counter_thread_local() {
+        use rand::RngExt;
+
+        set_sampling_seed(0x0DD_BA11);
+        let main_draws: Vec<u64> = {
+            let mut rng = sampling_rng();
+            (0..2).map(|_| rng.random_range(0..1_000_000u64)).collect()
+        };
+        let other_thread_draws = std::thread::spawn(|| {
+            let mut rng = sampling_rng();
+            (0..2)
+                .map(|_| rng.random_range(0..1_000_000u64))
+                .collect::<Vec<u64>>()
+        })
+        .join()
+        .expect("sampling thread must not panic");
+        // Restore the default seed for other tests.
+        set_sampling_seed(0);
+
+        assert_eq!(
+            main_draws, other_thread_draws,
+            "seed must be process-global; fresh-thread counter starts at 0"
+        );
+    }
+
+    // Invariant-suite finding 1 (2026-11-11): now guards at construction.
+    #[test]
+    #[should_panic(expected = "HybridRingBuffer capacity must be > 0")]
+    fn test_hybrid_buffer_zero_capacity_push_panics() {
+        let _ = HybridRingBuffer::new(0, 4);
     }
 }

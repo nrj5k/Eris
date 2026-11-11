@@ -352,4 +352,117 @@ mod tests {
         assert_eq!(tracker.get_frequency("blob1"), 0);
         assert!(tracker.get_recency("blob1", 5000).is_infinite());
     }
+
+    // ==================== Data-integrity tests (audit 2026-11-11) ====================
+    //
+    // These pin the hotness pipeline's accounting under eviction: which
+    // structures survive window eviction, which are window-scoped, and that
+    // re-inserting an evicted blob keeps every statistic consistent.
+
+    fn record_access(tracker: &mut AccessTracker, blob: &str, timestamp_ms: u64) {
+        tracker.record(AccessRecord {
+            blob_id: blob.into(),
+            timestamp_ms,
+            access_type: IoOp::Read,
+            size: 1024.0,
+        });
+    }
+
+    /// Invariant (hotness-pipeline integrity): eviction from the sliding
+    /// window never corrupts accounting — frequency counts and reuse
+    /// distance are backed by eviction-proof structures, recency reflects
+    /// the latest access even for window-evicted blobs, window-scoped
+    /// queries (history, access times) see only in-window records, and
+    /// re-inserting an evicted blob starts fresh window state while
+    /// preserving its total access count.
+    #[test]
+    fn test_evicted_blob_reinsertion_integrity() {
+        let mut tracker = AccessTracker::new(4);
+        record_access(&mut tracker, "A", 1000);
+        record_access(&mut tracker, "B", 2000);
+        record_access(&mut tracker, "C", 3000);
+        record_access(&mut tracker, "D", 4000);
+        // Window full: [A, B, C, D].
+        record_access(&mut tracker, "E", 5000);
+        record_access(&mut tracker, "F", 6000);
+        record_access(&mut tracker, "G", 7000);
+        record_access(&mut tracker, "H", 8000);
+        // Window now [E, F, G, H]; A was evicted.
+        assert_eq!(tracker.len(), 4);
+        assert_eq!(
+            tracker.sequence_len(),
+            8,
+            "sequence is unbounded by the window"
+        );
+        assert_eq!(
+            tracker.get_frequency("A"),
+            1,
+            "counts survive window eviction"
+        );
+        assert_eq!(
+            tracker.get_recency("A", 8500),
+            7500.0,
+            "recency survives eviction (last_access_time map)"
+        );
+        assert_eq!(
+            tracker.get_reuse_distance("E"),
+            Some(3),
+            "reuse distance is sequence-based"
+        );
+
+        // Re-insert the evicted blob with a newer timestamp.
+        record_access(&mut tracker, "A", 9000);
+        assert_eq!(
+            tracker.get_frequency("A"),
+            2,
+            "re-insertion increments the surviving count"
+        );
+        assert_eq!(
+            tracker.get_recency("A", 9500),
+            500.0,
+            "recency follows the NEW access"
+        );
+        assert_eq!(tracker.get_reuse_distance("A"), Some(0));
+        // Window-scoped queries see only the re-access, not the evicted original.
+        assert_eq!(tracker.get_access_times("A"), vec![9000]);
+        assert_eq!(tracker.get_blob_history("A", 10).len(), 1);
+        assert_eq!(tracker.get_blob_history("A", 10)[0].timestamp_ms, 9000);
+    }
+
+    /// Invariant: clear() wipes every backing structure — a re-recorded blob
+    /// starts fresh (count 1, reuse distance 0) and pre-clear blobs read as
+    /// never-accessed; no old data resurfaces.
+    #[test]
+    fn test_clear_then_reinsert_starts_fresh() {
+        let mut tracker = AccessTracker::new(8);
+        record_access(&mut tracker, "X", 1000);
+        record_access(&mut tracker, "Y", 2000);
+        tracker.clear();
+        assert_eq!(tracker.sequence_len(), 0, "sequence must be cleared");
+        assert_eq!(
+            tracker.get_reuse_distance("X"),
+            None,
+            "reuse distance cleared"
+        );
+        assert_eq!(
+            tracker.get_reuse_distance("Y"),
+            None,
+            "reuse distance cleared"
+        );
+
+        record_access(&mut tracker, "Y", 3000);
+        assert_eq!(
+            tracker.get_frequency("Y"),
+            1,
+            "count restarts at 1 after clear"
+        );
+        assert_eq!(
+            tracker.get_frequency("X"),
+            0,
+            "pre-clear counts must not resurface"
+        );
+        assert_eq!(tracker.get_reuse_distance("Y"), Some(0));
+        assert_eq!(tracker.get_access_times("Y"), vec![3000]);
+        assert_eq!(tracker.get_blob_history("Y", 10).len(), 1);
+    }
 }
