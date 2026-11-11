@@ -14,11 +14,6 @@ use std::sync::Arc;
 
 /// Vectorized environment wrapper
 pub struct VecEnv {
-    /// Mirror of `action_space` in burnme-rly's type, so the burnme
-    /// `VecEnvironment` trait can return a reference without the UB
-    /// transmute the pre-review code used (review WP-1.3: repr(Rust)
-    /// layout equality across types/crates is not guaranteed).
-    burnme_action_space: burnme_rly::space::DiscreteSpace,
     envs: Vec<IOBufferEnv>,
     num_envs: usize,
     action_space: DiscreteSpace,
@@ -84,14 +79,12 @@ impl VecEnv {
 
         // Get spaces from first env
         let action_space = envs[0].action_space();
-        let burnme_action_space = burnme_rly::space::DiscreteSpace { n: action_space.n };
         let observation_dim = envs[0].observation_space().dim();
 
         Ok(Self {
             envs,
             num_envs,
             action_space,
-            burnme_action_space,
             observation_dim,
             live_metrics,
         })
@@ -418,13 +411,8 @@ impl BurnmeRlyVecEnvironment for VecEnv {
         self.num_envs
     }
 
-    // D2 made both space fields the same type, so clippy now suggests returning
-    // `&self.action_space` here (misnamed_getters). The burnme mirror field is
-    // the pre-unification type bridge and is scheduled to die with it in P05a;
-    // until then keep returning the mirror and allow the lint.
-    #[allow(clippy::misnamed_getters)]
     fn action_space(&self) -> &burnme_rly::space::DiscreteSpace {
-        &self.burnme_action_space
+        &self.action_space
     }
 
     fn observation_dim(&self) -> usize {
@@ -439,18 +427,7 @@ impl BurnmeRlyVecEnvironment for VecEnv {
         &mut self,
         actions: Vec<usize>,
     ) -> Result<Vec<burnme_rly::env::StepResult>, Box<dyn Error>> {
-        // Convert StepResult types
-        let results = self.step_all(actions)?;
-        Ok(results
-            .into_iter()
-            .map(|r| burnme_rly::env::StepResult {
-                action: r.action,
-                observation: r.observation,
-                reward: r.reward,
-                done: r.done,
-                info: burnme_rly::env::Info::default(),
-            })
-            .collect())
+        self.step_all(actions)
     }
 
     fn step_all_parallel(
@@ -459,31 +436,11 @@ impl BurnmeRlyVecEnvironment for VecEnv {
     ) -> Result<Vec<burnme_rly::env::StepResult>, Box<dyn Error>> {
         #[cfg(feature = "parallel")]
         {
-            let results = self.step_all_parallel(actions)?;
-            Ok(results
-                .into_iter()
-                .map(|r| burnme_rly::env::StepResult {
-                    action: r.action,
-                    observation: r.observation,
-                    reward: r.reward,
-                    done: r.done,
-                    info: burnme_rly::env::Info::default(),
-                })
-                .collect())
+            self.step_all_parallel(actions)
         }
         #[cfg(not(feature = "parallel"))]
         {
-            let results = self.step_all(actions)?;
-            Ok(results
-                .into_iter()
-                .map(|r| burnme_rly::env::StepResult {
-                    action: r.action,
-                    observation: r.observation,
-                    reward: r.reward,
-                    done: r.done,
-                    info: burnme_rly::env::Info::default(),
-                })
-                .collect())
+            self.step_all(actions)
         }
     }
 
@@ -491,18 +448,7 @@ impl BurnmeRlyVecEnvironment for VecEnv {
         &mut self,
         results: &[burnme_rly::env::StepResult],
     ) -> Result<Vec<Option<Vec<f64>>>, Box<dyn Error>> {
-        // Convert back to eris StepResult for internal use
-        let eris_results: Vec<StepResult> = results
-            .iter()
-            .map(|r| StepResult {
-                action: r.action,
-                observation: r.observation.clone(),
-                reward: r.reward,
-                done: r.done,
-                info: crate::env::Info::default(),
-            })
-            .collect();
-        Ok(self.reset_done_environments(&eris_results))
+        Ok(self.reset_done_environments(results))
     }
 
     fn get_current_observations(
@@ -510,18 +456,7 @@ impl BurnmeRlyVecEnvironment for VecEnv {
         results: &[burnme_rly::env::StepResult],
         reset_obs: &[Option<Vec<f64>>],
     ) -> Result<Vec<Vec<f64>>, Box<dyn Error>> {
-        // Convert back to eris StepResult for internal use
-        let eris_results: Vec<StepResult> = results
-            .iter()
-            .map(|r| StepResult {
-                action: r.action,
-                observation: r.observation.clone(),
-                reward: r.reward,
-                done: r.done,
-                info: crate::env::Info::default(),
-            })
-            .collect();
-        Ok(VecEnv::get_current_observations(&eris_results, reset_obs))
+        Ok(VecEnv::get_current_observations(results, reset_obs))
     }
 }
 

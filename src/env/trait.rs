@@ -1,118 +1,5 @@
 use crate::space::{BoxSpace, DiscreteSpace};
-use std::collections::HashMap;
-
-/// Result of a step in the environment.
-///
-/// Contains the outcome of taking an action in the environment,
-/// similar to OpenAI Gym's step result format.
-///
-/// # Fields
-///
-/// * `observation` - The new state after taking the action
-/// * `action` - The action taken in this step
-/// * `reward` - The reward received for the transition
-/// * `done` - Whether the episode has ended
-/// * `info` - Additional diagnostic information
-///
-/// # Example
-///
-/// ```
-/// use eris::env::{StepResult, Info};
-///
-/// let result = StepResult {
-///     observation: vec![1.0, 2.0, 3.0],
-///     action: 0,
-///     reward: 10.0,
-///     done: false,
-///     info: Info::new().with_metric("step", 10.0),
-/// };
-///
-/// assert_eq!(result.observation.len(), 3);
-/// assert_eq!(result.reward, 10.0);
-/// assert!(!result.done);
-/// ```
-#[derive(Debug, Clone)]
-pub struct StepResult {
-    /// The observation after taking the action
-    pub observation: Vec<f64>,
-    /// The action taken in this step
-    pub action: usize,
-    /// The reward for taking the action
-    pub reward: f64,
-    /// Whether the episode is done
-    pub done: bool,
-    /// Additional information (metrics, diagnostics, etc.)
-    pub info: Info,
-}
-
-/// Additional information returned by environment step.
-///
-/// Contains key-value pairs of metrics and diagnostic information
-/// that don't fit in the standard observation/reward/done interface.
-///
-/// # Example
-///
-/// ```
-/// use eris::env::Info;
-///
-/// // Create empty info
-/// let info = Info::new();
-///
-/// // Add metrics using builder pattern
-/// let info = Info::new()
-///     .with_metric("latency_ms", 15.5)
-///     .with_metric("throughput", 100.0);
-///
-/// assert_eq!(info.metrics.len(), 2);
-/// ```
-#[derive(Debug, Clone, Default)]
-pub struct Info {
-    /// Key-value metrics from the environment
-    pub metrics: HashMap<String, f64>,
-}
-
-impl Info {
-    /// Create an empty Info struct
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use eris::env::Info;
-    /// let info = Info::new();
-    /// assert!(info.metrics.is_empty());
-    /// ```
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Add a metric to the info
-    ///
-    /// # Arguments
-    ///
-    /// * `key` - The metric name
-    /// * `value` - The metric value
-    ///
-    /// # Returns
-    ///
-    /// Self for method chaining
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use eris::env::Info;
-    ///
-    /// let info = Info::new()
-    ///     .with_metric("latency", 10.5)
-    ///     .with_metric("throughput", 100.0);
-    ///
-    /// assert!(info.metrics.contains_key("latency"));
-    /// assert_eq!(info.metrics.get("throughput"), Some(&100.0));
-    /// ```
-    pub fn with_metric(mut self, key: impl Into<String>, value: f64) -> Self {
-        self.metrics.insert(key.into(), value);
-        self
-    }
-}
+pub use burnme_rly::env::{Info, StepResult};
 
 /// Trait for RL environments.
 ///
@@ -157,7 +44,7 @@ impl Info {
 ///
 /// fn get_environment_dims<E: Environment>(env: &E) -> (usize, usize) {
 ///     let obs_dim = env.observation_space().dim();
-/// let action_dim = env.action_space().n;
+///     let action_dim = env.action_space().n;
 ///     (obs_dim, action_dim)
 /// }
 /// ```
