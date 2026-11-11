@@ -2042,6 +2042,10 @@ impl std::fmt::Debug for GpuRingBuffer {
 mod tests {
     use super::*;
 
+    /// Serializes tests that mutate the process-global sampling seed/counter
+    /// (they otherwise race on parallel test threads; each passes in isolation).
+    static SEED_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_transition() {
         let transition = Transition::new(vec![1.0, 2.0, 3.0], 1, 0.5, vec![1.1, 2.1, 3.1], false);
@@ -2585,6 +2589,8 @@ mod tests {
 
     #[test]
     fn test_sampled_batches_differ_across_calls_when_seeded() {
+        let _guard = SEED_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+
         // Assert the counter-advance mechanism directly instead of relying on
         // the process-global seed, which other tests race in parallel mode.
         // Two RNGs seeded from the same global seed but with different counter
@@ -4442,6 +4448,8 @@ mod tests {
     /// previous sequence bit-exactly; a different seed yields different data.
     #[test]
     fn test_seed_reset_reproduces_fill_sequence() {
+        let _guard = SEED_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+
         let device = Device::flex().autodiff();
         const S: u64 = 0x5EED_BEEF;
 
@@ -4508,6 +4516,8 @@ mod tests {
     /// that the seed is global while the draw counter is thread-local.
     #[test]
     fn test_sampling_rng_seed_global_counter_thread_local() {
+        let _guard = SEED_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+
         use rand::RngExt;
 
         set_sampling_seed(0x0DD_BA11);
