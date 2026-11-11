@@ -10,7 +10,7 @@ Optimized GPU training pipeline for Burn-based reinforcement learning.
 
 - **DQNTrainer**: Double DQN with target network, gradient clipping, and async loss reporting
 - **MetisTrainer**: Combined DQN + Contextual Bandit for cache tiering decisions
-- **CombinedModel**: Dual-head architecture (Bandit + DQN) with importance-weighted action selection
+- ~~**CombinedModel**~~ *(removed 2026-11-11, D4)*: Dual-head architecture (Bandit + DQN) with importance-weighted action selection
 - **GPU-Native Buffers**: CpuRingBuffer and GpuRingBuffer with batch operations
 - **Builder Pattern**: Ergonomic configuration with `.with_*()` methods
 - **Checkpointing**: Atomic save/load with metadata

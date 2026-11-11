@@ -17,7 +17,7 @@
 
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::ModuleOptimizer;
-use burn::optim::{AdamConfig, GradientsAccumulator, GradientsParams};
+use burn::optim::{AdamConfig, GradientsParams};
 use burn::tensor::Device;
 use burn::tensor::{Int, Tensor, TensorData};
 use std::path::Path;
@@ -109,10 +109,6 @@ pub struct CombinedAgent {
     pub step_count: usize,
     /// Device
     pub device: Device,
-    /// Accumulated gradients for gradient accumulation
-    accumulated_grads: GradientsAccumulator<CombinedModel>,
-    /// Current accumulation step counter
-    accumulation_counter: usize,
     /// Accumulated loss on GPU for async reporting
     accumulated_loss: Tensor<1>,
     /// Number of losses accumulated
@@ -173,8 +169,6 @@ impl CombinedAgent {
             epsilon: config.epsilon_start,
             step_count: 0,
             device: device.clone(),
-            accumulated_grads: GradientsAccumulator::new(),
-            accumulation_counter: 0,
             accumulated_loss: Tensor::zeros([1], &device),
             accumulated_loss_count: 0,
             loss_sync_freq: 500, // Sync every 500 steps
@@ -541,170 +535,7 @@ impl CombinedAgent {
         loss.into_data().convert::<f32>().as_slice().unwrap()[0]
     }
 
-    /// Compute loss without applying gradients (for accumulation)
-    fn compute_loss(&self, batch: TransitionBatch) -> Tensor<1> {
-        if batch.states.is_empty() {
-            tracing::warn!("compute_loss called with empty batch");
-            return Tensor::zeros([1], &self.device);
-        }
-
-        let batch_size = batch.states.len();
-        let state_dim = batch.states[0].len();
-
-        // Data preparation
-        let (states, actions, rewards, next_states, dones) = {
-            // Convert states: Vec<Vec<f32>> -> Tensor<2>
-            let states_flat: Vec<f32> = batch.states.iter().flatten().copied().collect();
-            let states_data = TensorData::new(states_flat, [batch_size, state_dim]);
-            let states: Tensor<2> = Tensor::from_data(states_data.convert::<f32>(), &self.device);
-
-            // Convert actions: Vec<usize> -> Tensor<1, Int>
-            let actions_data: Vec<i32> = batch.actions.iter().map(|&a| a as i32).collect();
-            let actions: Tensor<1, Int> = Tensor::from_data(
-                TensorData::new(actions_data, [batch_size]).convert::<i32>(),
-                &self.device,
-            );
-
-            // Convert rewards: Vec<f32> -> Tensor<1>
-            let rewards_data = TensorData::new(batch.rewards.clone(), [batch_size]);
-            let rewards: Tensor<1> = Tensor::from_data(rewards_data.convert::<f32>(), &self.device);
-
-            // Convert next_states
-            let next_states_flat: Vec<f32> = batch.next_states.iter().flatten().copied().collect();
-            let next_states_data = TensorData::new(next_states_flat, [batch_size, state_dim]);
-            let next_states: Tensor<2> =
-                Tensor::from_data(next_states_data.convert::<f32>(), &self.device);
-
-            // Convert dones: Vec<bool> -> Tensor<1>
-            let dones_float: Vec<f32> = batch
-                .dones
-                .iter()
-                .map(|&d| if d { 1.0 } else { 0.0 })
-                .collect();
-            let dones_data = TensorData::new(dones_float, [batch_size]);
-            let dones: Tensor<1> = Tensor::from_data(dones_data.convert::<f32>(), &self.device);
-
-            (states, actions, rewards, next_states, dones)
-        };
-
-        // Consolidated TD target + loss (Double-DQN variant)
-        self.td_update(
-            states,
-            actions,
-            rewards,
-            next_states,
-            dones,
-            TdUpdateOpts { double_dqn: true },
-        )
-    }
-
-    /// Train with gradient accumulation over multiple mini-batches
-    ///
-    /// # Arguments
-    /// * `batches` - Vector of transition batches to accumulate over
-    /// * `accumulation_steps` - Number of steps to accumulate (effective batch = batch_size × accumulation_steps)
-    ///
-    /// # Returns
-    /// Average loss over all accumulation steps
-    pub fn train_step_accumulated(
-        &mut self,
-        batches: Vec<TransitionBatch>,
-        accumulation_steps: usize,
-    ) -> f32 {
-        if batches.len() != accumulation_steps {
-            tracing::warn!(
-                "Batch count {} doesn't match accumulation_steps {}",
-                batches.len(),
-                accumulation_steps
-            );
-        }
-
-        if accumulation_steps == 0 {
-            tracing::error!("accumulation_steps must be greater than 0");
-            return 0.0;
-        }
-
-        let mut total_loss = 0.0;
-
-        // Zero gradients at start of accumulation cycle
-        self.accumulation_counter = 0;
-        self.accumulated_grads = GradientsAccumulator::new();
-
-        for (step, batch) in batches.into_iter().enumerate() {
-            self.accumulation_counter = step + 1;
-
-            // Compute loss
-            let loss = self.compute_loss(batch);
-
-            // Get scalar loss value BEFORE scaling
-            let loss_value: f32 = loss
-                .clone()
-                .into_data()
-                .convert::<f32>()
-                .as_slice()
-                .expect("Failed to get loss value")[0];
-            total_loss += loss_value;
-
-            // Scale loss by accumulation_steps for proper gradient averaging
-            // Create a scalar tensor with the scale value for division
-            let scale_value = accumulation_steps as f32;
-            let scale_tensor: Tensor<1> = Tensor::from_data(
-                TensorData::new(vec![scale_value], [1]).convert::<f32>(),
-                &loss.device(),
-            );
-            let scaled_loss = loss.div(scale_tensor);
-
-            // Compute gradients on SCALED loss
-            let grads = scaled_loss.backward();
-            let grads_params = GradientsParams::from_grads(grads, &self.model);
-
-            // Accumulate scaled gradients
-            self.accumulated_grads.accumulate(&self.model, grads_params);
-        }
-
-        // Apply accumulated gradients
-        let grads = self.accumulated_grads.grads();
-
-        // Update model with CACHED optimizer (massive speedup!)
-        // Gradients were already scaled by 1/accumulation_steps during backward,
-        // so use the original learning rate
-        self.model = self
-            .optimizer
-            .step(self.config.learning_rate, self.model.clone(), grads);
-
-        // Update target network and epsilon (like regular train_step)
-        self.step_count += 1;
-        if self.config.target_update_freq > 0
-            && self
-                .step_count
-                .is_multiple_of(self.config.target_update_freq)
-        {
-            self.hard_update_target();
-        }
-
-        self.epsilon = (self.epsilon * self.config.epsilon_decay).max(self.config.epsilon_end);
-
-        // Average loss over accumulation steps
-        total_loss / accumulation_steps as f32
-    }
-
-    /// Clip gradients by global norm
-    ///
-    /// # Arguments
-    /// * `grads` - Parameter gradients to clip
-    /// * `max_norm` - Maximum gradient norm (from config)
-    ///
-    /// # Returns
-    /// Gradients (as-is, clipping is handled by optimizer config)
-    ///
-    /// # Note
-    /// Gradient clipping is now handled by optimizer configuration via `with_grad_clipping()`.
-    /// This method exists for compatibility but returns gradients unchanged.
-    fn clip_gradients(&self, grads: GradientsParams, _max_norm: f32) -> GradientsParams {
-        // Gradient clipping is handled by Adam's with_grad_clipping() configuration
-        // Applied during optimizer.step() automatically
-        grads
-    }
+    // Removed 2026-11-11 (plan P02, review B1-followup/dead-code round 2): compute_loss + train_step_accumulated + clip_gradients had zero callers; accumulated-grad fields died with them.
 
     /// Hard update: Copy all weights from model to target_model
     pub fn hard_update_target(&mut self) {
@@ -873,8 +704,6 @@ impl CombinedAgent {
             epsilon: metadata.epsilon,
             step_count: metadata.step_count,
             device: device.clone(),
-            accumulated_grads: GradientsAccumulator::new(),
-            accumulation_counter: 0,
             accumulated_loss: Tensor::zeros([1], &device),
             accumulated_loss_count: 0,
             loss_sync_freq: 500, // Sync every 500 steps
