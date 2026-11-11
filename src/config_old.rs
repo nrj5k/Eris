@@ -1,10 +1,10 @@
 use crate::env::NUM_CACHE_TIERS;
 use crate::error::{EnvError, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Configuration for a storage tier
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct TierConfig {
     /// Tier name (e.g., "Memory", "NVMe")
     pub name: String,

@@ -6,6 +6,9 @@ use std::path::Path;
 use crate::error::{EnvError, Result};
 use burnme_rly::trainers::base::DEFAULT_TARGET_UPDATE_FREQ;
 
+// KISS/DRY review finding C3 (plan P03b, 2026-11-11): config::TierConfig is now config_old::TierConfig (re-export); the duplicated From-bridges and the copied 5-tier ladder deleted.
+pub use crate::config_old::TierConfig;
+
 /// Model architecture types
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
 pub enum ModelArchitecture {
@@ -196,47 +199,6 @@ pub struct BackendConfig {
     pub device_id: usize,
 }
 
-/// Tier configuration
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
-pub struct TierConfig {
-    /// Tier name (e.g., "Memory", "NVMe")
-    pub name: String,
-    /// Unique tier identifier
-    pub tier_id: u32,
-    /// Storage capacity in bytes
-    pub capacity: f64,
-    /// Access latency in milliseconds
-    pub access_latency: f32,
-    /// Human-readable description
-    #[serde(default)]
-    pub description: String,
-}
-
-// Implement conversion from old TierConfig to new TierConfig
-impl From<crate::config_old::TierConfig> for TierConfig {
-    fn from(old: crate::config_old::TierConfig) -> Self {
-        Self {
-            name: old.name,
-            tier_id: old.tier_id,
-            capacity: old.capacity,
-            access_latency: old.access_latency,
-            description: old.description,
-        }
-    }
-}
-
-impl From<&crate::config_old::TierConfig> for TierConfig {
-    fn from(old: &crate::config_old::TierConfig) -> Self {
-        Self {
-            name: old.name.clone(),
-            tier_id: old.tier_id,
-            capacity: old.capacity,
-            access_latency: old.access_latency,
-            description: old.description.clone(),
-        }
-    }
-}
-
 /// Complete training configuration (supports both old and new formats)
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TrainingConfig {
@@ -260,52 +222,12 @@ pub struct TrainingConfig {
 impl Default for TrainingConfig {
     fn default() -> Self {
         Self {
-            tiers: create_default_tiers(),
+            tiers: crate::config_old::Config::default_tiers().tier,
             model: ModelConfig::default(),
             training: TrainingParams::default(),
             backend: BackendConfig::default(),
         }
     }
-}
-
-fn create_default_tiers() -> Vec<TierConfig> {
-    vec![
-        TierConfig {
-            name: "Memory".into(),
-            tier_id: 0,
-            capacity: 800_000.0,
-            access_latency: 0.01,
-            description: "Fastest tier - RAM".into(),
-        },
-        TierConfig {
-            name: "NVMe".into(),
-            tier_id: 1,
-            capacity: 2_000_000.0,
-            access_latency: 1.0,
-            description: "NVMe SSD tier".into(),
-        },
-        TierConfig {
-            name: "SSD".into(),
-            tier_id: 2,
-            capacity: 4_000_000.0,
-            access_latency: 10.0,
-            description: "Standard SSD tier".into(),
-        },
-        TierConfig {
-            name: "HDD".into(),
-            tier_id: 3,
-            capacity: 20_000_000.0,
-            access_latency: 10_000.0,
-            description: "Hard disk drive tier".into(),
-        },
-        TierConfig {
-            name: "Tapes".into(),
-            tier_id: 4,
-            capacity: 999_999_999_999.0,
-            access_latency: 1_000_000.0,
-            description: "Cold storage - tape archive".into(),
-        },
-    ]
 }
 
 impl TrainingConfig {
@@ -417,6 +339,28 @@ mod tests {
         assert_eq!(config.training.episodes, 100);
         assert_eq!(config.model.feature_dim, 20);
         assert_eq!(config.tiers.len(), 5);
+    }
+
+    #[test]
+    fn test_default_tiers_matches_config_old_ladder() {
+        let tiers = TrainingConfig::default().tiers;
+        let ladder = crate::config_old::Config::default_tiers().tier;
+        assert_eq!(tiers, ladder);
+        assert_eq!(tiers.len(), 5);
+
+        // First tier (Memory)
+        assert_eq!(tiers[0].name, "Memory");
+        assert_eq!(tiers[0].tier_id, 0);
+        assert_eq!(tiers[0].capacity, 800_000.0);
+        assert_eq!(tiers[0].access_latency, 0.01);
+        assert_eq!(tiers[0].description, "Fastest tier - RAM");
+
+        // Last tier (Tapes)
+        assert_eq!(tiers[4].name, "Tapes");
+        assert_eq!(tiers[4].tier_id, 4);
+        assert_eq!(tiers[4].capacity, 999_999_999_999.0);
+        assert_eq!(tiers[4].access_latency, 1_000_000.0);
+        assert_eq!(tiers[4].description, "Cold storage - tape archive");
     }
 
     #[test]

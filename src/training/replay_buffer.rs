@@ -7,14 +7,8 @@ use std::collections::VecDeque;
 // not a drop-in for this path. The earlier #[deprecated] attributes
 // generated ~130 warnings inside live code, making the deprecation
 // noise rather than signal.
-#[derive(Debug, Clone)]
-pub struct Transition {
-    pub state: Vec<f32>, // [32] - warp-aligned (5 tier sizes + 10 features + 17 padding)
-    pub action: usize,   // 0-9
-    pub reward: f32,
-    pub next_state: Vec<f32>, // [32]
-    pub done: bool,
-}
+// KISS/DRY review finding D5 (plan P03c, 2026-11-11): Transition aliased to burnme_rly::buffer::Transition (field-for-field identical); ReplayBuffer + TransitionBatch stay per R6 (pinned contract differences).
+pub use burnme_rly::buffer::Transition;
 
 /// Experience replay buffer for DQN training
 // NOT deprecated (review P3): the replay-buffer types are the LIVE data

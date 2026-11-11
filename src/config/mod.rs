@@ -84,4 +84,4 @@ pub use training_config::{
 
 // Re-export the original config module for backwards compatibility
 // but update references internally
-pub use crate::config_old::{Config, TierConfig as OldTierConfig};
+pub use crate::config_old::Config;
