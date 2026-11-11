@@ -20,8 +20,8 @@
 //! use burn::backend::Cuda;
 //!
 //! // Implement traits for your policy
-//! impl GpuTrainable<B> for MyPolicy<B> { ... }
-//! impl BatchedActionSelector<B> for MyPolicy<B> { ... }
+//! impl GpuTrainable for MyPolicy { ... }
+//! impl BatchedActionSelector for MyPolicy { ... }
 //!
 //! // Configure and run training
 //! let config = TrainingConfig::new(1000, 500, 512)

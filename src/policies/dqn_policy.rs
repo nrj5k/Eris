@@ -691,7 +691,7 @@ impl ReplayPolicy for DQNPolicy {
 // burnme_rly::traits::GpuTrainable Implementation
 // ============================================================================
 
-impl burnme_rly::traits::GpuTrainable<HybridRingBuffer> for DQNPolicy {
+impl burnme_rly::traits::GpuTrainable for DQNPolicy {
     fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }

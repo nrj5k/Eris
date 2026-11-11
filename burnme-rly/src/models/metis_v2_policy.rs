@@ -301,7 +301,7 @@ impl MetisV2Policy {
 // GpuTrainable Trait Implementation
 // ============================================================================
 
-impl crate::traits::GpuTrainable<HybridRingBuffer> for MetisV2Policy {
+impl crate::traits::GpuTrainable for MetisV2Policy {
     fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.buffer
     }

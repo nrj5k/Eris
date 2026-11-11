@@ -3,7 +3,7 @@
 //! This module provides utility functions for managing warmup phases
 //! and training frequency in GPU-native reinforcement learning training.
 
-use crate::buffer::{BufferOps, Transition};
+use crate::buffer::Transition;
 use crate::traits::GpuTrainable;
 use burn::tensor::Device;
 use rand::prelude::*;
@@ -230,8 +230,8 @@ pub fn should_train(
     }
 }
 
-pub fn train_step_with_warmup<Buf: BufferOps>(
-    agent: &mut impl GpuTrainable<Buf>,
+pub fn train_step_with_warmup(
+    agent: &mut impl GpuTrainable,
     steps_since_last_train: usize,
     device: &Device,
 ) -> Option<f32> {
@@ -246,8 +246,8 @@ pub fn train_step_with_warmup<Buf: BufferOps>(
     )
 }
 
-pub fn train_step_with_warmup_config<Buf: BufferOps>(
-    agent: &mut impl GpuTrainable<Buf>,
+pub fn train_step_with_warmup_config(
+    agent: &mut impl GpuTrainable,
     full_batch_size: usize,
     warmup_batch_size: usize,
     steps_since_last_train: usize,

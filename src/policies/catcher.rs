@@ -806,7 +806,7 @@ impl ReplayPolicy for CatcherPolicy {
 // burnme_rly::traits::GpuTrainable Implementation
 // ============================================================================
 
-impl burnme_rly::traits::GpuTrainable<HybridRingBuffer> for CatcherPolicy {
+impl burnme_rly::traits::GpuTrainable for CatcherPolicy {
     fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }

@@ -214,7 +214,8 @@ impl GpuTrainingCoordinator {
     ///
     /// # Returns
     /// Training metrics on success
-    pub fn run_training<A, E, Buf>(
+    #[allow(clippy::manual_is_multiple_of)]
+    pub fn run_training<A, E>(
         &self,
         agent: &mut A,
         env: &mut E,
@@ -222,9 +223,8 @@ impl GpuTrainingCoordinator {
         checkpoint_prefix: &str,
     ) -> Result<TrainingMetrics, Box<dyn Error>>
     where
-        A: GpuTrainable<Buf> + BatchedActionSelector,
+        A: GpuTrainable + BatchedActionSelector,
         E: VecEnvironment,
-        Buf: BufferOps,
     {
         // Validate config first
         self.config.validate().map_err(|e| {
@@ -344,7 +344,7 @@ impl GpuTrainingCoordinator {
                 });
             }
             if !self.config.frozen {
-                agent.buffer_mut().push_batch(transitions);
+                agent.buffer_mut().push_batch_transitions(transitions);
             }
 
             // Update observations for next step - get fresh observations after resets
@@ -382,6 +382,8 @@ impl GpuTrainingCoordinator {
                     agent.decay_exploration();
 
                     // Update target network periodically for Double DQN
+                    // modulo kept deliberately: % 0 panics (loud misconfig signal) vs
+                    // is_multiple_of(0) silently false — zero-freq contract TBD (backlog, P06a gate r3)
                     if agent.step_count() % agent.target_update_freq() == 0 {
                         agent.update_target_network();
                     }
@@ -483,7 +485,7 @@ impl GpuTrainingCoordinator {
     ///
     /// # Returns
     /// Training metrics with timing information populated.
-    pub fn run_training_timed<A, E, Buf>(
+    pub fn run_training_timed<A, E>(
         &self,
         agent: &mut A,
         env: &mut E,
@@ -491,9 +493,8 @@ impl GpuTrainingCoordinator {
         checkpoint_prefix: &str,
     ) -> Result<TrainingMetrics, Box<dyn Error>>
     where
-        A: GpuTrainable<Buf> + BatchedActionSelector,
+        A: GpuTrainable + BatchedActionSelector,
         E: VecEnvironment,
-        Buf: BufferOps,
     {
         let start = std::time::Instant::now();
         let mut metrics = self.run_training(agent, env, device, checkpoint_prefix)?;
@@ -649,14 +650,14 @@ mod tests {
 #[cfg(test)]
 mod integration_tests {
     use super::*;
-    use crate::buffer::CpuRingBuffer;
+    use crate::buffer::HybridRingBuffer;
     use crate::env::{Info, StepResult};
     use crate::space::DiscreteSpace;
     use crate::traits::{BatchedActionSelector, GpuTrainable, VecEnvironment};
 
     // Simple toy agent for testing
     struct ToyAgent {
-        buffer: CpuRingBuffer,
+        buffer: HybridRingBuffer,
         warmup_complete: bool,
         step_count: usize,
         epsilon: f32,
@@ -669,7 +670,7 @@ mod integration_tests {
     impl ToyAgent {
         fn new() -> Self {
             Self {
-                buffer: CpuRingBuffer::new(1000),
+                buffer: HybridRingBuffer::new(1000, 4),
                 warmup_complete: false,
                 step_count: 0,
                 epsilon: 1.0,
@@ -681,12 +682,12 @@ mod integration_tests {
         }
     }
 
-    impl GpuTrainable<CpuRingBuffer> for ToyAgent {
-        fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
+    impl GpuTrainable for ToyAgent {
+        fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
             &mut self.buffer
         }
 
-        fn buffer(&self) -> &CpuRingBuffer {
+        fn buffer(&self) -> &HybridRingBuffer {
             &self.buffer
         }
 
@@ -943,7 +944,7 @@ mod integration_tests {
     /// update_target_network ONLY counts calls; it must NOT touch step_count
     /// (contrast with ToyAgent, which conflates the two).
     struct TargetTrackingAgent {
-        buffer: CpuRingBuffer,
+        buffer: HybridRingBuffer,
         warmup_complete: bool,
         step_count: usize,
         train_calls: usize,
@@ -961,7 +962,7 @@ mod integration_tests {
     impl TargetTrackingAgent {
         fn new(auto_increment: bool) -> Self {
             Self {
-                buffer: CpuRingBuffer::new(1000),
+                buffer: HybridRingBuffer::new(1000, 4),
                 warmup_complete: false,
                 step_count: 0,
                 train_calls: 0,
@@ -986,12 +987,12 @@ mod integration_tests {
         }
     }
 
-    impl GpuTrainable<CpuRingBuffer> for TargetTrackingAgent {
-        fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
+    impl GpuTrainable for TargetTrackingAgent {
+        fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
             &mut self.buffer
         }
 
-        fn buffer(&self) -> &CpuRingBuffer {
+        fn buffer(&self) -> &HybridRingBuffer {
             &self.buffer
         }
 

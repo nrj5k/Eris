@@ -1395,7 +1395,7 @@ fn run_catcher_training(args: &Args, device: Device) -> Result<(), String> {
         },
         |coordinator, policy, vec_env, training_device, checkpoint_prefix| {
             coordinator
-                .run_training::<eris::policies::CatcherPolicy, eris::env::VecEnv, _>(
+                .run_training::<eris::policies::CatcherPolicy, eris::env::VecEnv>(
                     policy,
                     vec_env,
                     training_device,
@@ -1456,7 +1456,7 @@ fn run_dqn_training(
         },
         |coordinator, policy, vec_env, training_device, checkpoint_prefix| {
             coordinator
-                .run_training::<eris::policies::DQNPolicy, eris::env::VecEnv, _>(
+                .run_training::<eris::policies::DQNPolicy, eris::env::VecEnv>(
                     policy,
                     vec_env,
                     training_device,
@@ -1520,7 +1520,7 @@ fn run_bandit_coordinator_training(
         },
         |coordinator, policy, vec_env, training_device, checkpoint_prefix| {
             coordinator
-                .run_training::<eris::policies::BanditPolicy, eris::env::VecEnv, _>(
+                .run_training::<eris::policies::BanditPolicy, eris::env::VecEnv>(
                     policy,
                     vec_env,
                     training_device,

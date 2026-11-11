@@ -504,7 +504,7 @@ impl BanditPolicy {
 // burnme_rly::traits::GpuTrainable Implementation
 // ============================================================================
 
-impl burnme_rly::traits::GpuTrainable<HybridRingBuffer> for BanditPolicy {
+impl burnme_rly::traits::GpuTrainable for BanditPolicy {
     fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
         &mut self.gpu_buffer
     }

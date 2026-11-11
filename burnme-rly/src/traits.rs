@@ -5,12 +5,17 @@
 
 #![allow(unexpected_cfgs)]
 
+use crate::buffer::HybridRingBuffer;
 use crate::env::StepResult;
 use crate::space::DiscreteSpace;
 use burn::tensor::Device;
 use std::error::Error;
 
-/// Trait for agents that support GPU-native training with configurable buffer type.
+// Unification P06a (2026-11-11): <Buf> dropped — every production impl binds
+// HybridRingBuffer (post-B4); CpuRingBuffer impls were test-only, GpuRingBuffer
+// lives only in swept files.
+
+/// Trait for agents that support GPU-native training with HybridRingBuffer.
 ///
 /// This trait abstracts GPU-native training operations that work
 /// across different policy types (DQN, Bandit, Catcher, Metis, etc.).
@@ -18,22 +23,22 @@ use std::error::Error;
 /// # Example
 /// ```ignore
 /// use burnme_rly::traits::GpuTrainable;
-/// use burnme_rly::buffer::CpuRingBuffer;
+/// use burnme_rly::buffer::HybridRingBuffer;
 /// ///
 /// // Implement for your policy
 /// struct MyPolicy {
-///     buffer: CpuRingBuffer,
+///     buffer: HybridRingBuffer,
 ///     warmup_complete: bool,
 ///     step_count: usize,
 ///     // ... other fields
 /// }
 ///
-/// impl GpuTrainable<B, CpuRingBuffer> for MyPolicy<B> {
-///     fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
+/// impl GpuTrainable for MyPolicy {
+///     fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
 ///         &mut self.buffer
 ///     }
 ///     
-///     fn buffer(&self) -> &CpuRingBuffer {
+///     fn buffer(&self) -> &HybridRingBuffer {
 ///         &self.buffer
 ///     }
 ///     
@@ -54,12 +59,12 @@ use std::error::Error;
 ///     fn gamma(&self) -> f32 { 0.99 }
 /// }
 /// ```
-pub trait GpuTrainable<Buf> {
+pub trait GpuTrainable {
     /// Get mutable reference to the replay buffer.
-    fn buffer_mut(&mut self) -> &mut Buf;
+    fn buffer_mut(&mut self) -> &mut HybridRingBuffer;
 
     /// Get immutable reference to the replay buffer.
-    fn buffer(&self) -> &Buf;
+    fn buffer(&self) -> &HybridRingBuffer;
 
     /// Perform a GPU-native training step with warmup support.
     ///
@@ -244,7 +249,10 @@ pub trait GpuTrainable<Buf> {
 
     /// Update target network if step count is a multiple of target_update_freq.
     /// Convenience method that combines step_count() and update_target_network().
+    #[allow(clippy::manual_is_multiple_of)]
     fn maybe_update_target(&mut self) {
+        // modulo kept deliberately: % 0 panics (loud misconfig signal) vs
+        // is_multiple_of(0) silently false — zero-freq contract TBD (backlog, P06a gate r3)
         if self.step_count() % self.target_update_freq() == 0 {
             self.update_target_network();
         }
@@ -272,7 +280,7 @@ pub trait GpuTrainable<Buf> {
 }
 
 /// Helper methods for GpuTrainable (default implementations)
-pub trait GpuTrainableExt<Buf>: GpuTrainable<Buf> {
+pub trait GpuTrainableExt: GpuTrainable {
     /// Get effective batch size based on warmup state.
     ///
     /// During warmup: uses warmup_batch_size
@@ -323,7 +331,7 @@ pub trait GpuTrainableExt<Buf>: GpuTrainable<Buf> {
 }
 
 // Blanket implementation
-impl<Buf, T: GpuTrainable<Buf>> GpuTrainableExt<Buf> for T {}
+impl<T: GpuTrainable> GpuTrainableExt for T {}
 
 /// Trait for agents that can select actions in batches.
 ///
@@ -420,14 +428,14 @@ pub trait VecEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buffer::CpuRingBuffer;
+    use crate::buffer::HybridRingBuffer;
 
     // Type alias for test backend
 
     // Mock implementations for testing
     struct MockAgent {
         warmup_complete: bool,
-        buffer: CpuRingBuffer,
+        buffer: HybridRingBuffer,
         state_dim: usize,
         device: Device,
     }
@@ -436,19 +444,19 @@ mod tests {
         fn new() -> Self {
             Self {
                 warmup_complete: false,
-                buffer: CpuRingBuffer::new(1000),
+                buffer: HybridRingBuffer::new(1000, 4),
                 state_dim: 4,
                 device: Device::flex().autodiff(),
             }
         }
     }
 
-    impl GpuTrainable<CpuRingBuffer> for MockAgent {
-        fn buffer_mut(&mut self) -> &mut CpuRingBuffer {
+    impl GpuTrainable for MockAgent {
+        fn buffer_mut(&mut self) -> &mut HybridRingBuffer {
             &mut self.buffer
         }
 
-        fn buffer(&self) -> &CpuRingBuffer {
+        fn buffer(&self) -> &HybridRingBuffer {
             &self.buffer
         }
 
