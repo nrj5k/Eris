@@ -29,6 +29,7 @@ pub fn set_sampling_seed_for_run(seed: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burnme_rly::buffer::SAMPLING_SEED_TEST_MUTEX;
 
     /// Invariant (A1): the surviving eris-specific seed derivation maps
     /// run-seed 0 to the nonzero entropy sentinel, and nonzero run seeds to
@@ -39,6 +40,9 @@ mod tests {
     /// derivation is pinned against run-seed 2 (2·C != C) instead.
     #[test]
     fn test_seed_zero_guard() {
+        let _guard = SAMPLING_SEED_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_sampling_seed_for_run(0);
         assert_ne!(
             burnme_rly::buffer::sampling_seed(),

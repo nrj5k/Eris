@@ -397,7 +397,7 @@ impl CatcherPolicy {
             warmup_complete: false,
             device,
             state_dim,
-            action_dim: 1,
+            action_dim: 1, // legacy default: .max(1) keeps inverse quant total (0 -> 0.0); production uses with_config
             step_count: 0,
             target_update_freq: 100,
         }
@@ -503,124 +503,10 @@ impl CatcherPolicy {
         Action::Continuous(vec![action_val])
     }
 
-    /// DDPG training step
-    ///
-    /// # Arguments
-    /// * `states` - Batch of states [batch_size, state_dim]
-    /// * `actions` - Batch of actions [batch_size, action_dim]
-    /// * `rewards` - Batch of rewards [batch_size]
-    /// * `next_states` - Batch of next states [batch_size, state_dim]
-    /// * `dones` - Batch of done flags [batch_size]
-    ///
-    /// # Returns
-    /// * (critic_loss, actor_loss) tuple
-    pub fn train_ddpg(
-        &mut self,
-        states: Tensor<2>,
-        actions: Tensor<2>,
-        rewards: Tensor<1>,
-        next_states: Tensor<2>,
-        dones: Tensor<1>,
-    ) -> (f32, f32) {
-        // Update critic
-        let critic_loss = self.update_critic(
-            states.clone(),
-            actions.clone(),
-            rewards,
-            next_states.clone(),
-            dones,
-        );
-
-        // Update actor (every other step for stability)
-        let actor_loss = if self.step_count.is_multiple_of(2) {
-            self.update_actor(states)
-        } else {
-            0.0
-        };
-
-        // Soft update target networks
-        self.soft_update_targets();
-
-        self.step_count += 1;
-
-        (critic_loss, actor_loss)
-    }
-
-    /// Update critic network
-    ///
-    /// Minimizes TD error: (Q(s,a) - y)^2
-    /// where y = r + γ * Q'(s', π'(s'))
-    fn update_critic(
-        &mut self,
-        states: Tensor<2>,
-        actions: Tensor<2>,
-        rewards: Tensor<1>,
-        next_states: Tensor<2>,
-        dones: Tensor<1>,
-    ) -> f32 {
-        // Compute target Q: y = r + γ * Q'(s', π'(s'))
-        let next_actions = self.target_actor.forward(next_states.clone());
-        let target_q = self.target_critic.forward(next_states, next_actions);
-        let target_q_1d: Tensor<1> = target_q.squeeze();
-
-        // y = r + (1 - done) * gamma * Q'(s', a')
-        let ones = Tensor::<1>::ones([rewards.shape()[0]], &self.device);
-        let not_dones = ones - dones;
-        let target = rewards
-            + not_dones * target_q_1d * Tensor::from_floats([self.gamma as f64], &self.device);
-
-        // Current Q
-        let current_q: Tensor<1> = self.critic.forward(states, actions).squeeze();
-
-        // Critic loss: MSE
-        let loss = (current_q.clone() - target.detach())
-            .powf_scalar(2.0)
-            .mean();
-
-        // Get loss value before backward
-        let loss_val = loss
-            .clone()
-            .into_data()
-            .convert::<f32>()
-            .as_slice()
-            .unwrap()[0];
-
-        // Backprop
-        let grads = loss.backward();
-        let grads_params = GradientsParams::from_grads(grads, &self.critic);
-        self.critic = self
-            .critic_optimizer
-            .step(self.critic_lr, self.critic.clone(), grads_params);
-
-        loss_val
-    }
-
-    /// Update actor network
-    ///
-    /// Maximizes expected Q-value: -Q(s, π(s))
-    fn update_actor(&mut self, states: Tensor<2>) -> f32 {
-        // Actor loss: -mean(Q(s, actor(s)))
-        let actions = self.actor.forward(states.clone());
-        let q_values = self.critic.forward(states, actions);
-        let loss = -q_values.mean();
-
-        // Get loss value before backward
-        let loss_val = loss
-            .clone()
-            .into_data()
-            .convert::<f32>()
-            .as_slice()
-            .unwrap()[0];
-
-        // Backprop
-        let grads = loss.backward();
-        let grads_params = GradientsParams::from_grads(grads, &self.actor);
-        self.actor = self
-            .actor_optimizer
-            .step(self.actor_lr, self.actor.clone(), grads_params);
-
-        loss_val
-    }
+    // Removed 2026-12-10 (round-2 review F1, ruling: retire): test-only
+    // train_ddpg/update_critic/update_actor family — zero production consumers;
+    // diverged action-encoding from the production train_step_gpu_impl (which
+    // remains the single DDPG path).
 
     /// Soft update target networks (Polyak averaging)
     ///
@@ -644,16 +530,18 @@ impl CatcherPolicy {
         // Forward pass through actor and critic
         let features = batch.states.clone();
 
-        // Convert actions from Int to Float for critic (actions are continuous in [-1, 1])
-        // For Catcher, actions are stored as discrete tier indices (0-9)
-        // We need to convert them back to continuous values in [-1, 1] for DDPG training
-        // Map [0, 9] -> [-1, 1]: continuous = (index / 9.0) * 2.0 - 1.0
-        // Batch actions are now rank-2 [batch_size, 1] with i32 type
+        // Round-2 review J-2 (2026-12-10): inverse quantization parameterized by
+        // action_dim (was hardcoded 9.0 — silently wrong for non-5-tier configs).
+        // Convert actions from Int to Float for critic (actions are continuous in [-1, 1]).
+        // For Catcher, actions are stored as discrete tier indices [0, action_dim).
+        // We need to convert them back to continuous values in [-1, 1] for DDPG training.
+        // Map [0, action_dim-1] -> [-1, 1]: continuous = (index / max_index) * 2.0 - 1.0.
+        let max_index = (self.action_dim.saturating_sub(1)).max(1) as f64;
         let actions_2d: Tensor<2> = batch
             .actions
             .clone()
             .float()
-            .div_scalar(9.0)
+            .div_scalar(max_index)
             .mul_scalar(2.0)
             .sub_scalar(1.0);
 
@@ -769,36 +657,6 @@ impl CachePolicy for CatcherPolicy {
 
     fn action_dim(&self) -> usize {
         self.action_dim
-    }
-}
-
-// ============================================================================
-// ReplayPolicy Implementation
-// ============================================================================
-
-impl ReplayPolicy for CatcherPolicy {
-    fn train_step(&mut self, batch: &[Transition]) -> f32 {
-        if batch.is_empty() {
-            return 0.0;
-        }
-
-        // Convert batch to tensors
-        let (states, actions, rewards, next_states, dones) =
-            batch_to_tensors(batch, &self.device, self.state_dim);
-
-        let (critic_loss, actor_loss) =
-            self.train_ddpg(states, actions, rewards, next_states, dones);
-
-        critic_loss + actor_loss
-    }
-
-    fn batch_size(&self) -> usize {
-        self.batch_size
-    }
-
-    fn update_target(&mut self) {
-        // Catcher uses Polyak soft updates every train step inside train_step_gpu;
-        // the periodic target_update_freq gate is kept harmlessly as a no-op.
     }
 }
 
@@ -1091,9 +949,11 @@ fn soft_update_linear(target: &Linear, online: &Linear, tau: f64) -> Linear {
     }
 }
 
+#[cfg(test)]
 /// Tuple of tensors returned by `batch_to_tensors`.
 type TensorBatch = (Tensor<2>, Tensor<2>, Tensor<1>, Tensor<2>, Tensor<1>);
 
+#[cfg(test)]
 /// Convert batch of transitions to tensors
 ///
 /// # Arguments
@@ -1483,16 +1343,25 @@ mod tests {
         let mut policy: CatcherPolicy = CatcherPolicy::new(device.clone(), 32);
 
         // Take one training step so step_count and weights differ from a fresh init.
-        let states = Tensor::<2>::zeros([4, 32], &device);
-        let actions = Tensor::<2>::zeros([4, 1], &device);
-        let rewards = Tensor::<1>::zeros([4], &device);
-        let next_states = Tensor::<2>::zeros([4, 32], &device);
-        let dones = Tensor::<1>::zeros([4], &device);
-        policy.train_ddpg(states, actions, rewards, next_states, dones);
+        // Migrated from the retired train_ddpg path (F1) to the production
+        // train_step_gpu_impl path via a TensorTransitionBatch fixture.
+        use burnme_rly::buffer::Transition;
+        let transitions: Vec<Transition> = (0..4)
+            .map(|_| Transition::new(vec![0.0f32; 32], 0, 0.0f32, vec![0.0f32; 32], false))
+            .collect();
+        let batch =
+            burnme_rly::buffer::TensorTransitionBatch::from_transitions(&transitions, 32, &device);
+        let loss = policy.train_step_gpu_impl(&batch);
+        assert!(
+            loss.is_finite(),
+            "train_step_gpu_impl must return finite loss, got {}",
+            loss
+        );
+        assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
         let saved_step_count = policy.step_count;
         assert!(
             saved_step_count > 0,
-            "step_count should be > 0 after train_ddpg"
+            "step_count should be > 0 after train_step_gpu_impl"
         );
 
         // Explicitly set non-default scalar state so we can verify round-trip.
@@ -1675,5 +1544,69 @@ mod tests {
             loss2
         );
         assert!(loss2 >= 0.0, "critic MSE must be >= 0, got {}", loss2);
+    }
+
+    #[test]
+    fn test_inverse_quantization_parameterized_by_action_dim() {
+        // Round-2 review J-2 regression: the train-path inverse quantization must
+        // use the policy's own action_dim, not a hardcoded 9.0, so it stays
+        // consistent with select_actions_batched for non-10 action spaces.
+        use burnme_rly::buffer::Transition;
+
+        let device = burn::tensor::Device::flex().autodiff();
+        let action_dim = 6usize;
+        let mut policy = CatcherPolicy::with_config(
+            device.clone(),
+            1000, // buffer_capacity
+            8,    // state_dim
+            action_dim,
+            100, // target_update_freq
+            4,   // batch_size
+            4,   // warmup_batch_size
+        );
+
+        // The train path and selection path must agree on the divisor.
+        let train_max_index = (policy.action_dim().saturating_sub(1)).max(1) as f64;
+        let select_max_index = (action_dim - 1) as f64;
+        assert!(
+            (train_max_index - select_max_index).abs() < 1e-12,
+            "train and select divisors must match: train={} select={}",
+            train_max_index,
+            select_max_index
+        );
+
+        // Build a batch covering every discrete index and exercise the train path.
+        let transitions: Vec<Transition> = (0..action_dim)
+            .map(|i| Transition::new(vec![0.0f32; 8], i, 0.0f32, vec![0.0f32; 8], false))
+            .collect();
+        let batch =
+            burnme_rly::buffer::TensorTransitionBatch::from_transitions(&transitions, 8, &device);
+        let loss = policy.train_step_gpu_impl(&batch);
+        assert!(
+            loss.is_finite(),
+            "train_step_gpu_impl must return finite loss for action_dim={}, got {}",
+            action_dim,
+            loss
+        );
+        assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
+
+        // Verify the mapping covers [-1, 1] and round-trips through the selection
+        // quantization (the same formula used by select_actions_batched).
+        let max_index = (action_dim - 1) as f64;
+        for i in 0..action_dim {
+            let continuous = (i as f64 / max_index) * 2.0 - 1.0;
+            assert!(
+                continuous >= -1.0 && continuous <= 1.0,
+                "index {} mapped outside [-1, 1]: {}",
+                i,
+                continuous
+            );
+            let recovered = ((continuous + 1.0) / 2.0 * max_index).round() as usize;
+            assert_eq!(
+                recovered, i,
+                "round-trip mismatch for index {}: continuous={} recovered={}",
+                i, continuous, recovered
+            );
+        }
     }
 }

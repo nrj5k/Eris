@@ -18,14 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// A single transition stored in the replay buffer
-struct Transition {
-    state: Vec<f32>,
-    action: usize,
-    reward: f32,
-    next_state: Vec<f32>,
-    done: bool,
-}
+use burnme_rly::buffer::Transition; // Round-2 m8: Transition re-exported (was a field-for-field local redefinition).
 
 /// Type alias for the autodiff backend
 

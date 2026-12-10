@@ -1,14 +1,14 @@
 //! Temporal Difference (TD) loss computation utilities for reinforcement learning.
 //!
-//! This module provides shared TD loss computation functions used by various
-//! policy implementations (DQN, Metis, etc.). TD loss is the core learning
-//! signal in value-based reinforcement learning methods.
+//! This module provides the shared standard DQN TD loss computation used by
+//! various policy implementations (DQN, Metis, etc.). TD loss is the core
+//! learning signal in value-based reinforcement learning methods.
 //!
 //! # Overview
 //!
-//! The module implements two primary TD loss variants:
-//! - **Standard DQN loss**: Uses target network for both action selection and evaluation
-//! - **Double DQN loss**: Uses policy network for action selection, target for evaluation
+//! The module implements the standard DQN loss:
+//! - **Standard DQN loss**: Uses the target network to evaluate the greedy
+//!   next action and produce the TD target.
 //!
 //! # Background: TD Learning
 //!
@@ -22,43 +22,19 @@
 //! In deep Q-learning, we use neural networks to approximate Q(s, a):
 //!
 //! ```text
-//! TD_error = r + γ * max_a' Q(s', a') - Q(s, a)
+//! TD_error = r + γ * max_a' Q_target(s', a') - Q(s, a)
 //! ```
-//!
-//! # Standard DQN vs Double DQN
-//!
-//! **Standard DQN** tends to overestimate Q-values because the same network
-//! is used for both selecting and evaluating actions. The max operation
-//! introduces an upward bias.
-//!
-//! **Double DQN** decouples selection and evaluation:
-//! - Policy network selects: argmax_a' Q_policy(s', a')
-//! - Target network evaluates: Q_target(s', argmax_a' Q_policy(s', a'))
-//!
-//! This reduces overestimation bias while maintaining the benefits of using
-//! separate target networks.
 //!
 //! # Usage Example
 //!
 //! ```rust,ignore
-//! use eris::policies::td_loss::{compute_td_loss, compute_double_dqn_loss};
-//! //! use burn::tensor::{Tensor, Int};
+//! use eris::policies::td_loss::compute_td_loss;
+//! use burn::tensor::{Tensor, Int};
 //!
 //! // Standard DQN loss
 //! let loss = compute_td_loss(
 //!     q_values,           // [batch_size, action_dim]
 //!     target_q_values,    // [batch_size, action_dim]
-//!     &actions,           // [batch_size, 1]
-//!     &rewards,           // [batch_size, 1]
-//!     &dones,             // [batch_size, 1]
-//!     0.99,               // gamma
-//! );
-//!
-//! // Double DQN loss (Metis policy)
-//! let loss = compute_double_dqn_loss(
-//!     q_values,           // [batch_size, action_dim]
-//!     next_q_policy,      // [batch_size, action_dim]
-//!     next_q_target,      // [batch_size, action_dim]
 //!     &actions,           // [batch_size, 1]
 //!     &rewards,           // [batch_size, 1]
 //!     &dones,             // [batch_size, 1]
@@ -145,127 +121,7 @@ pub fn compute_td_loss(
     burnme_rly::compute_td_loss(q_values, target_q_values, actions, rewards, dones, gamma)
 }
 
-/// Compute Double DQN temporal difference loss.
-///
-/// This function computes the Double DQN loss, which reduces overestimation
-/// bias by using different networks for action selection and evaluation:
-///
-/// ```text
-/// Loss = mean((r + γ * Q_target(s', argmax_a' Q_policy(s', a')) * (1 - done) - Q(s, a))^2)
-/// ```
-///
-/// The key insight is to use:
-/// - Policy network to SELECT the best action: argmax_a' Q_policy(s', a')
-/// - Target network to EVALUATE that action: Q_target(s', selected_action)
-///
-/// This decoupling reduces the overestimation bias inherent in standard DQN.
-///
-/// # Arguments
-///
-/// * `q_values` - Current Q-values from policy network [batch_size, action_dim]
-/// * `next_q_policy` - Next state Q-values from policy network [batch_size, action_dim]
-/// * `next_q_target` - Next state Q-values from target network [batch_size, action_dim]
-/// * `actions` - Actions taken [batch_size, 1]
-/// * `rewards` - Rewards received [batch_size, 1]
-/// * `dones` - Episode termination flags [batch_size, 1]
-/// * `gamma` - Discount factor for future rewards (typically 0.99)
-///
-/// # Returns
-///
-/// Scalar loss value (mean of squared TD errors) as a [1]-shaped tensor suitable for backpropagation.
-///
-/// # Type Parameters
-///
-/// * `B` - Autodiff backend (requires gradients for loss computation)
-///
-/// # Implementation Details
-///
-/// 1. Gather Q-values for taken actions from policy network
-/// 2. Select best actions using policy network: argmax(next_q_policy)
-/// 3. Evaluate those actions using target network: gather(next_q_target, best_actions)
-/// 4. Compute TD target: reward + gamma * evaluated_q * (1 - done)
-/// 5. Compute squared error and return mean
-///
-/// Both the policy and target Q-values for next states are detached from
-/// the computation graph to prevent unwanted gradient flow.
-///
-/// # Example
-///
-/// ```rust,ignore
-/// /// use burn::tensor::{Tensor, Int, TensorData};
-/// use burn::prelude::Backend;
-///
-///
-/// let device = Device::flex().autodiff();
-///
-/// // Batch of 4 samples, 10 actions
-/// let q_values: Tensor<2> = Tensor::zeros([4, 10], &device);
-/// let next_q_policy: Tensor<2> = Tensor::zeros([4, 10], &device);
-/// let next_q_target: Tensor<2> = Tensor::zeros([4, 10], &device);
-/// let actions: Tensor<2, Int> = Tensor::zeros([4, 1], &device);
-/// let rewards: Tensor<2> = Tensor::zeros([4, 1], &device);
-/// let dones: Tensor<2> = Tensor::zeros([4, 1], &device);
-///
-/// let loss = compute_double_dqn_loss(
-///     q_values,
-///     next_q_policy,
-///     next_q_target,
-///     &actions,
-///     &rewards,
-///     &dones,
-///     0.99,
-/// );
-/// ```
-///
-/// # Panics
-///
-/// Panics if batch_size is 0 (empty tensors). Callers should check batch size
-/// before calling this function.
-///
-/// # Comparison with Standard DQN
-///
-/// | Aspect          | Standard DQN            | Double DQN              |
-/// |-----------------|-------------------------|-------------------------|
-/// | Action Select   | Target network          | Policy network          |
-/// | Action Evaluate  | Target network          | Target network          |
-/// | Overestimation   | High bias               | Reduced bias            |
-/// | Computation      | Simpler                 | Requires 2 forward pass |
-///
-/// # References
-///
-/// - [Hasselt et al., 2016] "Deep reinforcement learning with double Q-learning"
-/// - [van Hasselt et al., 2016] Shows Double DQN reduces overestimation
-pub fn compute_double_dqn_loss(
-    q_values: Tensor<2>,
-    next_q_policy: Tensor<2>,
-    next_q_target: Tensor<2>,
-    actions: &Tensor<2, Int>,
-    rewards: &Tensor<2>,
-    dones: &Tensor<2>,
-    gamma: f32,
-) -> Tensor<1> {
-    let device = q_values.device();
-    let batch_size = rewards.shape()[0];
-
-    // Gather Q-values for taken actions
-    let current_q = q_values.gather(1, actions.clone());
-
-    // Policy selects best actions
-    let best_actions = next_q_policy.argmax(1);
-
-    // Target evaluates selected actions
-    let max_next_q = next_q_target.gather(1, best_actions);
-
-    // TD target
-    let target_q = rewards.clone()
-        + Tensor::full([batch_size, 1], gamma, &device)
-            * max_next_q
-            * (Tensor::ones_like(dones) - dones.clone());
-
-    // MSE loss
-    let diff = current_q - target_q.detach();
-    diff.powf_scalar(2.0).mean()
-}
+// Removed 2026-12-10 (round-2 F3): compute_double_dqn_loss retired — zero production consumers since B1 (double_dqn never enabled); the canonical TD loss is compute_td_loss → burnme.
 
 #[cfg(test)]
 mod tests {
@@ -440,250 +296,6 @@ mod tests {
             "Loss with gamma=0.5 should be ~{}, got {}",
             expected,
             loss_val
-        );
-    }
-
-    #[test]
-    fn test_compute_double_dqn_loss_returns_scalar() {
-        let device = Device::flex().autodiff();
-        let batch_size = 4;
-        let action_dim = 10;
-
-        let (q_values, next_q, actions, rewards, dones) =
-            create_test_tensors(&device, batch_size, action_dim);
-
-        let loss = compute_double_dqn_loss(
-            q_values,
-            next_q.clone(),
-            next_q,
-            &actions,
-            &rewards,
-            &dones,
-            0.99,
-        );
-
-        // Loss should be extractable
-        let loss_val = loss
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap()[0];
-        assert!(loss_val.is_finite(), "Loss should be finite");
-    }
-
-    #[test]
-    fn test_compute_double_dqn_loss_positive() {
-        let device = Device::flex().autodiff();
-        let batch_size = 4;
-        let action_dim = 10;
-
-        let (q_values, next_q, actions, rewards, dones) =
-            create_test_tensors(&device, batch_size, action_dim);
-
-        let loss = compute_double_dqn_loss(
-            q_values,
-            next_q.clone(),
-            next_q,
-            &actions,
-            &rewards,
-            &dones,
-            0.99,
-        );
-
-        let loss_val = loss
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap()[0];
-        assert!(
-            loss_val >= 0.0,
-            "Loss should be non-negative, got {}",
-            loss_val
-        );
-    }
-
-    #[test]
-    fn test_compute_double_dqn_action_selection() {
-        let device = Device::flex().autodiff();
-        let batch_size = 2;
-        let action_dim = 3;
-
-        // Set up a test case where policy and target networks disagree:
-        // Policy: selects action 1 (Q-policy: [0, 10, 5])
-        // Target: evaluates action 1 (Q-target: [0, 3, 6])
-        // So max from policy view is 10 (action 1), but target view is 3
-
-        let q_values = Tensor::ones([batch_size, action_dim], &device); // current Q
-
-        let next_q_policy_data: Vec<f32> = vec![
-            0.0, 10.0, 5.0, // batch 0: policy wants action 1 (Q=10)
-            0.0, 10.0, 5.0, // batch 1: same
-        ];
-        let next_q_policy = Tensor::from_data(
-            TensorData::new(next_q_policy_data, [batch_size, action_dim]),
-            &device,
-        );
-
-        let next_q_target_data: Vec<f32> = vec![
-            0.0, 3.0, 6.0, // batch 0: target evaluates action 1 (Q=3)
-            0.0, 3.0, 6.0, // batch 1: same
-        ];
-        let next_q_target = Tensor::from_data(
-            TensorData::new(next_q_target_data, [batch_size, action_dim]),
-            &device,
-        );
-
-        let actions = Tensor::<2, Int>::zeros([batch_size, 1], &device);
-        let rewards = Tensor::zeros([batch_size, 1], &device);
-        let dones = Tensor::zeros([batch_size, 1], &device);
-
-        // Double DQN should use policy to select (action 1) and target to evaluate (value 3)
-        // TD target = 0 + 0.99 * 3 * (1 - 0) = 2.97
-        // Current Q = 1 (from q_values)
-        // Loss = (1 - 2.97)^2 = (-1.97)^2 = 3.88
-
-        let loss = compute_double_dqn_loss(
-            q_values,
-            next_q_policy,
-            next_q_target,
-            &actions,
-            &rewards,
-            &dones,
-            0.99,
-        );
-
-        let loss_val = loss
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap()[0];
-
-        // Verify the loss is reasonable
-        assert!(
-            loss_val > 0.0,
-            "Loss should be positive for mismatch between policy and target"
-        );
-        assert!(loss_val < 10.0, "Loss should be reasonable (not exploding)");
-    }
-
-    #[test]
-    fn test_double_dqn_vs_standard_dqn() {
-        // This test demonstrates the difference between standard DQN and Double DQN
-        // Standard DQN would use max(target) = 6
-        // Double DQN uses target.gather(argmax(policy)) = 3
-
-        let device = Device::flex().autodiff();
-        let batch_size = 1;
-        let action_dim = 3;
-
-        let q_values = Tensor::ones([batch_size, action_dim], &device);
-
-        let next_q_policy_data: Vec<f32> = vec![0.0, 10.0, 5.0];
-        let next_q_policy = Tensor::from_data(
-            TensorData::new(next_q_policy_data, [batch_size, action_dim]),
-            &device,
-        );
-
-        let next_q_target_data: Vec<f32> = vec![0.0, 3.0, 6.0];
-        let next_q_target = Tensor::from_data(
-            TensorData::new(next_q_target_data, [batch_size, action_dim]),
-            &device,
-        );
-
-        let actions = Tensor::<2, Int>::zeros([batch_size, 1], &device);
-        let rewards = Tensor::zeros([batch_size, 1], &device);
-        let dones = Tensor::zeros([batch_size, 1], &device);
-
-        // Standard DQN would use max of target (6.0)
-        // TD target = 0 + 0.99 * 6 = 5.94
-        let std_loss = compute_td_loss(
-            q_values.clone(),
-            next_q_target.clone(),
-            &actions,
-            &rewards,
-            &dones,
-            0.99,
-        );
-        let std_loss_val = std_loss
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap()[0];
-
-        // Double DQN uses policy to select (action 1 -> value 3.0)
-        // TD target = 0 + 0.99 * 3 = 2.97
-        let double_loss = compute_double_dqn_loss(
-            q_values,
-            next_q_policy,
-            next_q_target,
-            &actions,
-            &rewards,
-            &dones,
-            0.99,
-        );
-        let double_loss_val = double_loss
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap()[0];
-
-        // Double DQN loss should be smaller (less overestimation)
-        // Standard: (1 - 5.94)^2 = 24.4
-        // Double: (1 - 2.97)^2 = 3.88
-        assert!(
-            double_loss_val < std_loss_val,
-            "Double DQN loss ({}) should be less than standard DQN loss ({})",
-            double_loss_val,
-            std_loss_val
-        );
-    }
-
-    #[test]
-    fn test_batch_computation() {
-        let device = Device::flex().autodiff();
-        let batch_size = 8;
-        let action_dim = 5;
-
-        let (q_values, target_q, actions, rewards, dones) =
-            create_test_tensors(&device, batch_size, action_dim);
-
-        // Test standard DQN
-        let std_loss = compute_td_loss(
-            q_values.clone(),
-            target_q.clone(),
-            &actions,
-            &rewards,
-            &dones,
-            0.99,
-        );
-        let std_loss_val = std_loss
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap()[0];
-        assert!(
-            std_loss_val.is_finite(),
-            "Standard DQN loss should be finite for batch"
-        );
-
-        // Test Double DQN
-        let double_loss = compute_double_dqn_loss(
-            q_values,
-            target_q.clone(),
-            target_q,
-            &actions,
-            &rewards,
-            &dones,
-            0.99,
-        );
-        let double_loss_val = double_loss
-            .into_data()
-            .convert::<f32>()
-            .try_to_vec::<f32>()
-            .unwrap()[0];
-        assert!(
-            double_loss_val.is_finite(),
-            "Double DQN loss should be finite for batch"
         );
     }
 

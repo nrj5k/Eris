@@ -70,11 +70,6 @@ impl DiscreteSpace {
         Self { n }
     }
 
-    /// Get number of actions.
-    pub fn n(&self) -> usize {
-        self.n
-    }
-
     /// Samples a random action and returns the action index.
     ///
     /// This method is more convenient when working with discrete actions
@@ -139,7 +134,7 @@ mod tests {
     #[test]
     fn test_discrete_space() {
         let space = DiscreteSpace::new(5);
-        assert_eq!(space.n(), 5);
+        assert_eq!(space.n, 5);
 
         // A3 resolution: burnme's inherent sample() -> usize is removed; its
         // only caller now uses the eris-compatible sample_action().

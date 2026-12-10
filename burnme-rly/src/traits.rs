@@ -73,10 +73,10 @@ pub trait GpuTrainable {
     /// This method should implement the complete Double DQN training pipeline:
     ///
     /// ```ignore
-    /// use burnme_rly::buffer::{CpuRingBuffer, TensorTransitionBatch};
+    /// use burnme_rly::{GpuTrainable, HybridRingBuffer};
     /// use burn::tensor::{backend::AutodiffBackend, Tensor, Int};
     ///
-    /// impl MyPolicy<B> {
+    /// impl GpuTrainable for MyPolicy {
     ///     fn train_step_gpu_native(&mut self, _steps: usize, device: &Device) -> Option<f32> {
     ///         let batch_size = self.effective_batch_size();
     ///         
@@ -220,8 +220,7 @@ pub trait GpuTrainable {
     /// Convenience method that combines step_count() and update_target_network().
     #[allow(clippy::manual_is_multiple_of)]
     fn maybe_update_target(&mut self) {
-        // modulo kept deliberately: % 0 panics (loud misconfig signal) vs
-        // is_multiple_of(0) silently false — zero-freq contract TBD (backlog, P06a gate r3)
+        // Loud-panic contract (resolved 2026-12-10, round-2 audit + SPEC.md): % 0 panics by design — a zero frequency must never silently disable target updates; pinned by test_maybe_update_target_freq_zero_panics.
         if self.step_count() % self.target_update_freq() == 0 {
             self.update_target_network();
         }
@@ -516,6 +515,56 @@ mod tests {
             // Mock implementation: just succeed
             Ok(())
         }
+    }
+
+    // Zero-frequency agent: uses the default maybe_update_target, so % 0 panics.
+    struct ZeroFreqMockAgent {
+        warmup_complete: bool,
+        buffer: HybridRingBuffer,
+        state_dim: usize,
+        device: Device,
+    }
+
+    impl ZeroFreqMockAgent {
+        fn new() -> Self {
+            Self {
+                warmup_complete: false,
+                buffer: HybridRingBuffer::new(1000, 4),
+                state_dim: 4,
+                device: Device::flex().autodiff(),
+            }
+        }
+    }
+
+    impl GpuTrainable for ZeroFreqMockAgent {
+        fn buffer_mut(&mut self) -> &mut HybridRingBuffer { &mut self.buffer }
+        fn buffer(&self) -> &HybridRingBuffer { &self.buffer }
+        fn train_step_gpu_native(&mut self, _: usize, _device: &Device) -> Option<f32> { None }
+        fn train_step_gpu(&mut self, _batch: &crate::buffer::TensorTransitionBatch) -> f32 { 0.0 }
+        fn device(&self) -> &Device { &self.device }
+        fn state_dim(&self) -> usize { self.state_dim }
+        fn buffer_len(&self) -> usize { self.buffer.len() }
+        fn warmup_batch_size(&self) -> usize { 256 }
+        fn is_warmup_complete(&self) -> bool { self.warmup_complete }
+        fn set_warmup_complete(&mut self, complete: bool) { self.warmup_complete = complete; }
+        fn epsilon(&self) -> f32 { 1.0 }
+        fn step_count(&self) -> usize { 0 }
+        fn increment_step_count(&mut self) {}
+        fn batch_size(&self) -> usize { 512 }
+        fn target_update_freq(&self) -> usize { 0 }
+        fn learning_rate(&self) -> f32 { 0.001 }
+        fn gamma(&self) -> f32 { 0.99 }
+        fn decay_exploration(&mut self) {}
+        fn update_target_network(&mut self) {}
+        fn save_checkpoint(&self, _path: &str) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }
+        fn load_checkpoint(&mut self, _path: &str) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }
+    }
+
+    #[test]
+    #[should_panic(expected = "divisor of zero")]
+    fn test_maybe_update_target_freq_zero_panics() {
+        let mut agent = ZeroFreqMockAgent::new();
+        agent.maybe_update_target();
     }
 
     #[test]

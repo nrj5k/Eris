@@ -565,3 +565,50 @@ rebuild aggregates rather than reuse older ones.
 | VALID_POLICIES registers rlcm + light-loop family comment | ab5df08 |
 | parse_logs accepts rlcm and cacheus policies | 8ade801 |
 | Figure rows for RLCM and CACHEUS-insp | cf7c0e1 |
+
+## 8. v7 era note
+
+**v7 era identity is the unified post-unification tree (2026-12-03 migration
+note).** Collections on commit `d1bd7b1` (the nine-commit unification wave
+`7c783ad`..`d1bd7b1`) constitute a new era because the VecEnv / training
+wrapper plumbing was consolidated and the sampling-seed machinery became a
+single shared stream (the A4 disclosure). The 65-identity matrix collected
+on 2026-12-03 (`scripts/collect_v7.sh`) finished with zero failures.
+
+**v7 is behavior-identical to v6 at seed 42.** Every coordinator seed-42 row
+(`dqn`, `metis-v2`, `bandit`, `catcher`) matches its v6 counterpart
+bit-for-bit in all training fields (`cache_hit_rate`, `avg_reward`, per-tier
+shares, tier hit/write counts, `final_loss`). Only wall-time and
+`steps_per_second` differ. Therefore v6↔v7 point-value comparisons are exact;
+the ±20% soft-sanity rule still governs time fields. The light-loop trio
+(`tiered-lru`, `cacheus`, `rlcm`) are bit-exact to v5 across all three eras
+(v5, v6, v7) at seed 42, and `tiered-lru` is bit-exact across all five seeds.
+
+**Noise rows are mostly flat but show a v7-specific change for two policies.**
+`bandit`, `rlcm`, and `cacheus` are bit-flat across σ and bit-identical to
+v5. `dqn` varies with σ, as it did in v5. However, `metis-v2` and `catcher`
+show small σ-sensitivity in v7 that v5 did not: `metis-v2` drifts from
+`0.22551` to `0.21733` at σ=0.05 and `0.23278` at σ=0.50; `catcher` drops
+from `0.22060` to `0.19912` at σ=0.50. A code-traced review shows the cause is
+not sampling-plumbing: `--noise-std` is drawn from the env-local `Pcg64` at
+`src/env/io_buffer_env.rs:610`, seeded per-env at `:915`, with a single
+consumer and σ-invariant draw counts; it never touches the shared seed
+machinery that is consumed only by buffer sampling
+(`burnme-rly/src/buffer.rs:48-91`). The three seed-derived streams (env noise,
+buffer sampling, and burn exploration via `device.seed()`) are independent.
+σ>0 perturbs latency rewards by ULP-scale amounts (σ=0.5 → ≤5×10⁻⁷ of the
+normalized reward ≈ ~4 ULPs at f32), which per-batch min-max normalization
+amplifies to O(1) target differences for near-constant batches, and
+argmax-over-near-tied-Q / DDPG chaotic dynamics amplify further, while
+`bandit`, `rlcm`, and `cacheus` absorb the ULP shifts through their
+quantized/argmax tier selection. The v5-flat vs v7-sensitive contrast is due
+to the **model change** — v7's honest multi-layer nets versus v5's truncated
+single-layer era — not the sampling plumbing. The σ-sensitivity is therefore
+**genuine (tiny-amplified) reward sensitivity of the v7 models — explained,
+not a bug**; the follow-up ruling is closed. See
+`docs/benchmark-v7-summary.md` for the full verified table and caveats.
+
+**Record of record.** The full v7 collection record, including the v6
+throughput and hit-rate columns needed for cross-era comparison, is now the
+git-tracked `docs/benchmark-v7-summary.md`. It supersedes the untracked
+`results-cuda-v6/README.md` as the authoritative v6-number record.

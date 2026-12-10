@@ -66,6 +66,11 @@ pub fn sampling_seed() -> u64 {
     SAMPLING_SEED.load(Ordering::Relaxed)
 }
 
+/// Serializes tests that mutate the process-global sampling seed; shared with eris's shim test.
+// M-3 (2026-12-10): public test-only mutex shared with eris's seed-zero guard.
+#[cfg(test)]
+pub static SAMPLING_SEED_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Advance the draw counter and return an RNG seeded for THIS draw.
 ///
 /// Replaces the per-call `seed_from_u64(sampling_seed())` reseed that
@@ -486,7 +491,10 @@ impl CpuRingBuffer {
     /// assert_eq!(buffer.len(), 0);
     /// ```
     pub fn new(capacity: usize) -> Self {
-        assert!(capacity > 0, "CpuRingBuffer capacity must be > 0");
+        assert!(
+            capacity > 0,
+            "CpuRingBuffer capacity must be > 0 (got {capacity})"
+        );
         Self {
             storage: Vec::with_capacity(capacity),
             core: RingBufferCore::new(capacity),
@@ -959,6 +967,11 @@ impl HybridRingBuffer {
         assert!(
             capacity > 0,
             "HybridRingBuffer capacity must be > 0 (got {capacity})"
+        );
+        // Round-2 review M-10 (2026-12-10): fail-fast parity with GpuRingBuffer.
+        assert!(
+            state_dim > 0,
+            "HybridRingBuffer state_dim must be > 0 (got {state_dim})"
         );
         Self {
             states: Vec::with_capacity(capacity),
@@ -2042,9 +2055,9 @@ impl std::fmt::Debug for GpuRingBuffer {
 mod tests {
     use super::*;
 
-    /// Serializes tests that mutate the process-global sampling seed/counter
-    /// (they otherwise race on parallel test threads; each passes in isolation).
-    static SEED_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Local alias for the shared test mutex that serializes tests mutating the
+    /// process-global sampling seed/counter.
+    use super::SAMPLING_SEED_TEST_MUTEX as SEED_TEST_MUTEX;
 
     #[test]
     fn test_transition() {

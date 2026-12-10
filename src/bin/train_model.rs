@@ -122,6 +122,9 @@ fn validate_cache_fraction(s: &str) -> Result<f64, String> {
 #[derive(Parser, Clone)]
 #[command(name = "train_model")]
 #[command(about = "Train cache policy: metis, cacheus, or catcher")]
+// M-7 (round-2, 2026-12-10): --warmup-steps and --num-workers are deprecated.
+// docs/dataloader_tuning.md still shows --num-workers in example commands, so
+// both flags are kept as hidden no-ops rather than removed outright.
 struct Args {
     /// Which policy to train
     #[arg(short, long, value_enum, default_value = "metis")]
@@ -146,10 +149,9 @@ struct Args {
     #[arg(long, default_value = "256", value_parser = validate_batch_size)]
     warmup_batch_size: usize,
 
-    /// Number of warmup steps before using full batch size
-    /// During warmup, training uses warmup_batch_size and runs every step.
-    /// After warmup, uses full batch_size and runs every train_freq steps.
-    #[arg(long, default_value = "1000")]
+    /// DEPRECATED: accepted but ignored (no effect).
+    /// Warmup is buffer-fill-based (warmup_batch_size samples), not step-based.
+    #[arg(long, hide = true, default_value = "1000")]
     warmup_steps: usize,
 
     /// Learning rate
@@ -237,15 +239,10 @@ struct Args {
     #[arg(long, default_value = "0.0")]
     thompson_mean: f32,
 
-    /// Number of DataLoader worker threads (0 = single-threaded)
-    ///
-    /// For GPU training with VecEnv (16 parallel environments), the optimal
-    /// value is 2 workers to minimize threading contention while maintaining
-    /// some batching parallelism. Data is already GPU-resident via TensorRingBuffer.
-    ///
-    /// CPU-only training or single-env training may benefit from more workers.
-    /// Use CLI override: --num_workers 4 for CPU-heavy preprocessing.
-    #[arg(long, default_value = "2")]
+    /// DEPRECATED: accepted but ignored (no effect).
+    /// The training path does not use a DataLoader; this flag is retained for
+    /// backward compatibility with old example commands only.
+    #[arg(long, hide = true, default_value = "2")]
     num_workers: usize,
 
     /// Logging verbosity level

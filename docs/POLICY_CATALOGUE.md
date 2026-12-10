@@ -466,11 +466,9 @@ replacement) (make_figures_data.py:21-23; ENV_SEMANTICS §10); color
 
 ## 10. Appendix: legacy Metis (NOT a paper row)
 
-**Files.** src/policies/metis.rs (MetisPolicy wrapping the CombinedModel
-era, src/models/combined.rs); dispatch: `train_model_generic` falls
-through to `run_training_vecenv` (train_model.rs:455-461, :477) for
-num_envs > 1, else `run_training` (:464) — ModelType::Metis is the
-un-handled case after the explicit branches (:405-453).
+**Files.** `burnme-rly/src/models/metis_v2_policy.rs` (MetisV2Policy
+wrapping the fused MetisV2Model, `burnme-rly/src/models/metis_v2_model.rs`);
+dispatch: `run_metis_v2_training` (`src/bin/train_model.rs:1299-1336`).
 
 **Status.** Not a paper row: POLICY_ORDER in make_figures_data.py (:26-
 34) contains metis-v2, dqn, catcher, bandit, lru, rlcm, cacheus — no
@@ -482,7 +480,7 @@ SPEC_DUAL_TIMESCALE.md DEV-10: hygiene flag, Phase X retirement
 candidate). It remains registered in the experiment script's
 VALID_POLICIES (run_experiments.sh:77).
 
-**MetisConfig::default, for the record (metis.rs:85-109).** state_dim
+**MetisV2Config::default, for the record (burnme-rly/src/models/metis_v2_policy.rs:MetisV2Config::default).** state_dim
 32, feature_dim 20, action_dim 10, learning_rate 0.0001, gamma 0.99,
 epsilon 1.0 -> 0.01 x0.995, target_update_freq 1000, batch_size 2048,
 buffer_capacity 100,000, bandit_loss_weight 0.5, max_gradient_norm 1.0,

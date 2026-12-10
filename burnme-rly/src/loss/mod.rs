@@ -109,11 +109,7 @@ pub fn compute_td_target(
     rewards.clone() + gamma_t * max_next_q.clone() * not_done
 }
 
-/// Compute Double DQN loss with MSE
-pub fn compute_double_dqn_loss(current_q: &Tensor<1>, target_q: &Tensor<1>) -> Tensor<1> {
-    let diff = current_q.clone() - target_q.clone();
-    diff.powf_scalar(2.0).mean()
-}
+// Removed 2026-12-10 (round-2 F3): mislabeled compute_double_dqn_loss removed (a plain MSE of pre-gathered vectors, not Double-DQN; only consumers were the disabled trainer husks).
 
 /// Gather Q-values for taken actions using gather
 pub fn gather_q_values(q_values: &Tensor<2>, actions: &Tensor<1, Int>) -> Tensor<1> {
@@ -192,20 +188,6 @@ mod tests {
             (target_val - 1.495).abs() < 1e-3,
             "Expected ~1.495, got {}",
             target_val
-        );
-    }
-
-    #[test]
-    fn test_compute_double_dqn_loss() {
-        let device = Device::flex().autodiff();
-        let current_q = Tensor::<1>::from_floats([1.0], &device);
-        let target_q = Tensor::<1>::from_floats([0.5], &device);
-        let loss = compute_double_dqn_loss(&current_q, &target_q);
-        let loss_val: f32 = loss.into_data().convert::<f32>().as_slice().unwrap()[0];
-        assert!(
-            (loss_val - 0.25).abs() < 1e-3,
-            "Expected ~0.25, got {}",
-            loss_val
         );
     }
 

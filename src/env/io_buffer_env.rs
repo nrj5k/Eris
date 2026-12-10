@@ -1,6 +1,7 @@
 use crate::config_old::TierConfig;
 use crate::env::{Environment, Info, StepResult};
 use crate::error::{EnvError, Result};
+use crate::features::obs_layout::STATE_DIM;
 use crate::features::{AccessRecord, AccessTracker, BlobFeatures, HotnessConfig};
 use crate::models::decode_action;
 use crate::space::{BoxSpace, DiscreteSpace};
@@ -321,7 +322,7 @@ impl IOBufferEnv {
 
     /// Get observation dimension (warp-aligned for GPU optimization)
     pub fn observation_dim(&self) -> usize {
-        32 // Warp-aligned dimension (5 tier sizes + 10 features + 17 padding)
+        STATE_DIM // Warp-aligned dimension (5 tier sizes + 10 features + 17 padding)
     }
 
     /// Get action dimension
@@ -900,8 +901,8 @@ impl Environment for IOBufferEnv {
     fn observation_space(&self) -> BoxSpace {
         // Observation is normalized tier sizes + normalized blob features
         // All values in [0, 1]
-        // Phase 01: Warp-aligned to 32 for GPU optimization
-        let dim = 32; // tier_configs.len() + 10 padded to warp size
+        // Phase 01: Warp-aligned to STATE_DIM for GPU optimization
+        let dim = STATE_DIM; // tier_configs.len() + 10 padded to warp size
         BoxSpace::uniform(dim, 0.0, 1.0)
     }
 

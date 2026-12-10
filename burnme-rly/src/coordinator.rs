@@ -204,7 +204,6 @@ impl GpuTrainingCoordinator {
     /// # Type Parameters
     /// * `A` - Agent type implementing GpuTrainable and BatchedActionSelector
     /// * `E` - Environment type implementing VecEnvironment
-    /// * `B` - Burn backend (CUDA, WGPU, etc.)
     ///
     /// # Arguments
     /// * `agent` - The learning agent
@@ -298,7 +297,7 @@ impl GpuTrainingCoordinator {
 
         // Episode loop
         while episode_count < self.config.episodes && total_steps < self.config.max_steps {
-            let action_dim = env.action_space().n();
+            let action_dim = env.action_space().n;
 
             // Batched action selection (single forward pass). Frozen-eval
             // contract (review §3.9/C5): a frozen run evaluates — selection
@@ -382,8 +381,7 @@ impl GpuTrainingCoordinator {
                     agent.decay_exploration();
 
                     // Update target network periodically for Double DQN
-                    // modulo kept deliberately: % 0 panics (loud misconfig signal) vs
-                    // is_multiple_of(0) silently false — zero-freq contract TBD (backlog, P06a gate r3)
+                    // Loud-panic contract (resolved 2026-12-10, round-2 audit + SPEC.md): % 0 panics by design — a zero frequency must never silently disable target updates; pinned by test_maybe_update_target_freq_zero_panics.
                     if agent.step_count() % agent.target_update_freq() == 0 {
                         agent.update_target_network();
                     }

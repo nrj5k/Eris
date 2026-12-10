@@ -4,16 +4,13 @@
 //! The `train_step()` method in this module is deprecated. Use the
 //! coordinator-regime policies (burnme-rly) for production training.
 //!
-//! NOTE (review P3/R6): the former `burn_trainer.rs` Burn-`TrainStep`
-//! implementation was REMOVED — its loss was a placeholder that regressed
-//! Q toward the immediate reward (no gamma, no bootstrap, no target net),
-//! i.e. a silently-wrong learner. This module's manual `train_step()`
-//! implements the real TD update and remains the legacy path.
-//!
-//! **Why both exist:**
-//! - Manual version: Complete DQN with target network, replay buffer
-//! - Burn version: Simpler, automatic gradients, but lacks target network
-//! - Keep both during transition period
+//! NOTE: this module now contains a single TD-learning core (`td_update`).
+//! The former `burn_trainer.rs` Burn-`TrainStep` implementation was a
+//! silently-wrong learner that regressed Q toward the immediate reward
+//! (no gamma, no bootstrap, no target net) and was removed in the 2026-11
+//! remediation. The manual `train_step()` paths remain only for backward
+//! compatibility and delegate to the real TD target/loss computation in
+//! `td_update`.
 
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::ModuleOptimizer;
@@ -123,11 +120,7 @@ pub struct CombinedAgent {
     optimizer: ModuleOptimizer,
 }
 
-/// Options for the consolidated DQN TD-update core.
-struct TdUpdateOpts {
-    /// Use Double-DQN target selection (online policy selects action, target evaluates).
-    double_dqn: bool,
-}
+// Removed 2026-12-10 (round-2 F3, ruling: no Double-DQN consumer): TdUpdateOpts/double_dqn branch deleted — all call sites passed false since B1.
 
 impl CombinedAgent {
     /// Create new agent
@@ -178,12 +171,12 @@ impl CombinedAgent {
         }
     }
 
-    // KISS/DRY review (2026-11) finding B1: four TD-update copies consolidated; live-legacy per R6 — signatures and log behavior preserved.
+    // KISS/DRY review (2026-11) finding B1: three TD-update copies consolidated; live-legacy per R6 — signatures and log behavior preserved.
 
     /// Consolidated DQN TD target and loss computation.
     ///
     /// Implements the shared forward→gather→target-forward→max→Bellman→MSE
-    /// skeleton for the four legacy training entry points.
+    /// skeleton for the three legacy training entry points.
     fn td_update(
         &self,
         states: Tensor<2>,
@@ -191,7 +184,6 @@ impl CombinedAgent {
         rewards: Tensor<1>,
         next_states: Tensor<2>,
         dones: Tensor<1>,
-        opts: TdUpdateOpts,
     ) -> Tensor<1> {
         let batch_size = states.dims()[0];
 
@@ -202,21 +194,11 @@ impl CombinedAgent {
         let actions_2d = actions.reshape([batch_size, 1]);
         let q_selected: Tensor<1> = q_values.gather(1, actions_2d).squeeze();
 
-        // Compute max Q for next states
-        let max_next_q = if opts.double_dqn {
-            // Double DQN: use policy network to select action, target network to evaluate
-            let next_q_policy = self.model.forward(next_states.clone()).2;
-            let best_actions = next_q_policy.argmax(1);
-            let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
-            target_q_values
-                .gather(1, best_actions.reshape([batch_size, 1]))
-                .squeeze()
-                .detach()
-        } else {
-            // Standard DQN: max over target network (NO gradients)
-            let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
-            target_q_values.max_dim(1).squeeze()
-        };
+        // Round-2 M-1: .detach() added to the standard branch's target path
+        // (dead target-net gradients were computed then filtered; numerics unchanged).
+        // Standard DQN: max over target network with explicit graph barrier (detached)
+        let (_, _, target_q_values) = self.target_model.forward(next_states.detach());
+        let max_next_q = target_q_values.max_dim(1).squeeze().detach();
 
         // Compute TD target: r + gamma * max(Q') * (1 - done)
         let ones = Tensor::<1>::ones([batch_size], &self.device);
@@ -257,14 +239,7 @@ impl CombinedAgent {
         let dones: Tensor<1> = batch.dones.clone().squeeze(); // squeeze() creates new tensor
 
         // Consolidated TD target + loss
-        let loss = self.td_update(
-            states,
-            actions,
-            rewards,
-            next_states,
-            dones,
-            TdUpdateOpts { double_dqn: false },
-        );
+        let loss = self.td_update(states, actions, rewards, next_states, dones);
 
         // Backpropagation
         let grads = loss.backward();
@@ -342,14 +317,7 @@ impl CombinedAgent {
             let dones: Tensor<1> = batch.dones.squeeze();
 
             // Consolidated TD target + loss
-            let loss = self.td_update(
-                states,
-                actions,
-                rewards,
-                next_states,
-                dones,
-                TdUpdateOpts { double_dqn: false },
-            );
+            let loss = self.td_update(states, actions, rewards, next_states, dones);
 
             // Backpropagation
             let grads = loss.backward();
@@ -406,25 +374,23 @@ impl CombinedAgent {
         }
     }
 
-    /// Perform one DQN training step (DEPRECATED - use Burn Trainer)
+    /// Perform one DQN training step (DEPRECATED - use coordinator-regime policies)
     ///
     /// **[STAGE:WARN] DEPRECATION NOTICE:**
-    /// This manual implementation is deprecated. Use the Burn `TrainStep` implementation
-    /// in `burn_trainer.rs` with Burn's training pipeline instead.
+    /// This manual implementation is deprecated. Use the production training
+    /// policies (e.g., burnme-rly) instead.
     ///
     /// **Migration Guide:**
-    /// - See `src/training/burn_trainer.rs` for Burn TrainStep implementation
-    /// - Use Burn's `LearnerBuilder` for proper training loop
-    /// - The `TrainStep` trait provides automatic gradient handling
+    /// - See `td_update` in this module for the live TD target/loss core.
+    /// - The legacy paths (`train_step_gpu`, `train_step_gpu_native`, and
+    ///   `train_step`) all delegate to `td_update` for the actual learning step.
     ///
     /// **Why keep this?**
     /// This method remains for backward compatibility and provides complete DQN training with:
-    /// - Target network updates (hard/soft)
+    /// - Target network updates (hard)
     /// - Experience replay integration
     /// - Gradient clipping
     /// - Full TD learning with Bellman equation
-    ///
-    /// The Burn `TrainStep` is simpler but lacks target network support currently.
     ///
     /// # Arguments
     /// * `batch` - Batch of transitions from replay buffer
@@ -433,7 +399,7 @@ impl CombinedAgent {
     /// * MSE loss value (non-negative, finite)
     #[deprecated(
         since = "0.2.0",
-        note = "Use Burn TrainStep implementation with LearnerBuilder. See burn_trainer.rs for details."
+        note = "Use coordinator-regime policies (burnme-rly) for production training. The live TD core is td_update in this module."
     )]
     #[allow(deprecated)]
     pub fn train_step(&mut self, batch: TransitionBatch) -> f32 {
@@ -492,14 +458,7 @@ impl CombinedAgent {
         let _forward_span = span!("forward_pass", 0);
 
         // Consolidated TD target + loss
-        let loss = self.td_update(
-            states,
-            actions,
-            rewards,
-            next_states,
-            dones,
-            TdUpdateOpts { double_dqn: false },
-        );
+        let loss = self.td_update(states, actions, rewards, next_states, dones);
 
         // Backward pass section
         {

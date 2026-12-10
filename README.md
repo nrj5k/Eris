@@ -67,7 +67,7 @@ Eris learns to optimize data placement by:
 | Status | Details |
 |--------|---------|
 | **Phase** | ✅ COMPLETED - All 7 phases done |
-| **Tests** | ✅ 658 tests (466 eris + 192 burnme-rly), CI-gated |
+| **Tests** | ✅ <!-- TODO(gate): replace with live cargo test totals --> |
 | **Training** | ✅ End-to-end training working |
 | **Bugs** | ✅ All 6 critical + 8 medium issues fixed; 2026-11 code-review remediation landed (see docs/REVIEW_REMEDIATION_PLAN.md) |
 | **Mock Env** | ✅ Deterministic testing environment |
@@ -87,7 +87,7 @@ Eris learns to optimize data placement by:
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-org/eris.git
+git clone https://github.com/<org>/eris.git
 cd eris
 
 # Build the project
@@ -227,8 +227,9 @@ eris/
 ```
 
 **Units retired/disabled by the 2026-11-10 decision-#5 sweep:** `gymnasia`
-dependency; eris `src/rl/` husk; eris `src/trainers/` shim (except
-`trainers/base.rs`, which keeps `TrainerConfigBase` live); `transition_batcher`;
+dependency; eris `src/rl/` husk; eris `src/trainers/` shim (the live
+`TrainerConfigBase` is in `burnme-rly/src/trainers/base.rs`, consumed via
+`burnme_rly::trainers::base`); `transition_batcher`;
 `burn_metrics.rs`; test-only `BufferEnv`; profiling macros except `init_tracy`;
 `device::is_backend_available`; burnme-rly stratified-warmup fillers plus their
 test; burnme-rly bench-only trainers (`DQNTrainer`, `MetisTrainer`,
@@ -296,13 +297,14 @@ description = "Cold storage - tape archive"
 | Training convergence | 500 episodes | ✅ Working |
 | Memory usage | < 2GB | ✅ OK |
 | Training speed | > 100 steps/sec | ✅ OK |
-| Test suite | unit + integration + doctests | ✅ 658 tests, green in CI |
+| Test suite | unit + integration + doctests | ✅ <!-- TODO(gate): replace with live cargo test totals --> |
 
 ## Documentation
 
 | Document | Description |
 |----------|-------------|
 | [README.md](README.md) | This file - project overview |
+| [SPEC.md](docs/SPEC.md) | System specification — canonical types, contracts, eras |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System architecture deep dive |
 | [TRAINING_REGIMES.md](docs/TRAINING_REGIMES.md) | Coordinator vs. light-loop training contract |
 | [ENV_SEMANTICS.md](docs/ENV_SEMANTICS.md) | Environment, reward, and feature semantics |
@@ -328,7 +330,7 @@ Eris now supports multiple RL policies for cache tier optimization:
 | **METIS** | Combined DQN + Bandit | Recommended for production - best overall performance |
 | **DQN** | Standalone Deep Q-Network | Simple baseline, pure Q-learning without bandit features |
 | **BANDIT** | Standalone Contextual Bandit | Fast decisions, online learning without replay buffer |
-| **Catcher** | LRU/AR-like cache eviction | Traditional cache policies for comparison |
+| **Catcher** | DDPG actor-critic baseline | Continuous-action actor-critic for comparison |
 | **Cacheus** | Adaptive cache policy | Combines multiple heuristic strategies |
 
 ### Policy Overview
@@ -339,18 +341,20 @@ Eris now supports multiple RL policies for cache tier optimization:
 - **Recommended for**: Production deployments requiring optimal tier placement
 
 ```rust
-use eris::policies::{MetisPolicy, MetisConfig};
-use eris::policies::exploration::ExplorationConfig;
+use burnme_rly::models::metis_v2_model::MetisV2Model;
+use burnme_rly::models::metis_v2_policy::{MetisV2Config, MetisV2Policy};
+use burn::tensor::Device;
 
-let config = MetisConfig::builder()
-    .dqn_config(dqn_config)
-    .bandit_config(bandit_config)
-    .exploration(ExplorationConfig::EpsilonGreedy {
-        epsilon_start: 1.0,
-        epsilon_end: 0.01,
-        epsilon_decay: 0.995,
-    })
-    .build()?;
+let state_dim = 15;
+let feature_dim = 20;
+let action_dim = 10;
+let device = Device::flex();
+let model = MetisV2Model::new(state_dim, feature_dim, action_dim, &device);
+let config = MetisV2Config::default()
+    .with_batch_size(2048)
+    .with_warmup_batch_size(256)
+    .with_buffer_capacity(100_000);
+let policy = MetisV2Policy::new(model, config, device)?;
 ```
 
 #### Standalone DQN
@@ -409,7 +413,7 @@ let policy = BanditPolicy::new(config, &device);
 
 | Feature | METIS | DQN | Bandit | Catcher | Cacheus |
 |---------|-------|-----|--------|---------|---------|
-| Neural Network | ✓ | ✓ | ✓ | ✗ | ✗ |
+| Neural Network | ✓ | ✓ | ✓ | ✓ | ✗ |
 | Replay Buffer | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Target Network | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Feature Extraction | ✓ (Bandit) | ✗ | ✓ | ✗ | ✗ |
@@ -605,11 +609,10 @@ chmod +x compare_policies.sh
 use eris::policies::{
     DQNPolicy, DQNExplorerConfig,
     BanditPolicy, BanditPolicyConfig,
-    MetisPolicy, MetisConfig,
 };
 use eris::policies::exploration::ExplorationConfig;
 use eris::config::{DQNConfig, BanditConfig};
-use burn::backend::{Autodiff, NdArray};
+use burn::tensor::Device;
 
 // Create DQN with UCB exploration
 let dqn_config = DQNConfig::builder()
@@ -623,8 +626,8 @@ let config = DQNExplorerConfig::new(dqn_config, exploration)
     .with_learning_rate(0.001)
     .with_gamma(0.99);
 
-let device = <NdArray as Backend>::Device::default();
-let policy = DQNPolicy::<Autodiff<NdArray>>::new(config, device);
+let device = Device::flex();
+let policy = DQNPolicy::new(config, device);
 ```
 
 #### Switching Exploration Strategies
@@ -647,21 +650,20 @@ policy.set_exploration_param(0.1);  // Decrease exploration
 #### Using Different Backends
 
 ```rust
-use burn::backend::NdArray;
-use burn::backend::Wgpu;
+use burn::tensor::Device;
 
 // CPU backend (slower, but portable)
-let device = NdArray::Device::default();
-let policy = DQNPolicy::<Autodiff<NdArray>>::new(config, device);
+let device = Device::flex();
+let policy = DQNPolicy::new(config.clone(), device);
 
 // GPU backend (faster, requires GPU)
-let device = Wgpu::Device::default();
-let policy = DQNPolicy::<Autodiff<Wgpu>>::new(config, device);
+let device = Device::wgpu(Default::default());
+let policy = DQNPolicy::new(config, device);
 ```
 
 ## License
 
-MIT License - see LICENSE file for details.
+GPL-3.0-or-later - see LICENSE file for details.
 
 ## Contributing
 

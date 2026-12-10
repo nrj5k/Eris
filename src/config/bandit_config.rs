@@ -54,8 +54,13 @@ pub struct BanditConfig {
     /// Must match DQN's input_dim
     pub feature_dim: usize,
 
-    /// Activation function for hidden layers
-    /// Sigmoid is recommended for importance score to constrain to [0, 1]
+    /// RESERVED / IGNORED.
+    ///
+    /// The underlying `ContextualBandit` model hardcodes a ReLU trunk and a
+    /// Sigmoid score head (`models/bandit.rs:85-86`), so this field is never
+    /// threaded through `init()`. It is retained for API compatibility only.
+    // Round-2 review J-3 (2026-12-10): documented as ignored (wiring it would
+    // change model semantics — needs an era note).
     pub activation: Activation,
 
     /// Whether to include bias in linear layers
@@ -106,6 +111,8 @@ impl BanditConfig {
         // DECISION (2026-11-10, #3): real multi-layer support (review finding C2).
         // All entries in hidden_layers now define the feature-extraction trunk
         // widths instead of being silently truncated to the first element.
+        // Round-2 review J-3 (2026-12-10): `self.activation` is intentionally
+        // not consumed here — the model uses ReLU hidden + Sigmoid score regardless.
         let old_config = crate::models::ContextualBanditConfig::new(
             self.input_dim,
             self.hidden_layers.clone(),

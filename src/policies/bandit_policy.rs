@@ -715,38 +715,13 @@ impl CachePolicy for BanditPolicy {
     }
 
     fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        // For now, save configuration only
-        // ContextualBandit doesn't have a direct save method, so we use serde
-        let config_json = serde_json::to_string_pretty(&self.config)?;
-        fs::write(path.with_extension("json"), config_json)?;
-
-        // Note: Full model save would require using burn's Recorder trait
-        // For now, we save the configuration and reinitialize the model on load
-        log::info!("BanditPolicy configuration saved to {:?}", path);
-        Ok(())
+        // Round-2 review J-4b (2026-12-10): delegates to the weight-preserving checkpoint path (was config-only — a weight-destroying save).
+        BanditPolicy::save_checkpoint(self, path.to_str().unwrap_or(""))
     }
 
     fn load(&mut self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        // Load configuration
-        let config_path = path.with_extension("json");
-        if config_path.exists() {
-            let config_json = fs::read_to_string(&config_path)?;
-            let loaded_config: BanditPolicyConfig = serde_json::from_str(&config_json)?;
-            self.config = loaded_config.clone();
-
-            // Reinitialize bandit with loaded config
-            self.bandit = self.config.bandit_config.init(&self.device);
-            self.explorer = self.config.exploration.build(self.config.num_tiers);
-
-            log::info!("BanditPolicy configuration loaded from {:?}", path);
-        } else {
-            log::warn!(
-                "BanditPolicy config file not found at {:?}, using current config",
-                config_path
-            );
-        }
-
-        Ok(())
+        // Round-2 review J-4b (2026-12-10): delegates to the weight-preserving checkpoint path (was config-only — a weight-destroying load).
+        BanditPolicy::load_checkpoint(self, path.to_str().unwrap_or(""))
     }
 
     fn policy_type(&self) -> PolicyType {
@@ -1137,9 +1112,10 @@ mod tests {
 
     #[test]
     fn test_train_step_persistent_adam_canary() {
-        // After TWO training steps on the SAME batch, the second loss must
-        // differ from the first — proving the optimizer state PERSISTED (the
-        // old per-step re-init would produce the same trajectory).
+        // After TWO training steps on the SAME batch, both losses must be
+        // finite and the second must differ from the first — i.e., the single
+        // persistent optimizer steps repeatedly without re-initialization between
+        // calls (the old per-step re-init would replay the same trajectory).
         let device = Device::flex().autodiff();
         let mut policy = BanditPolicy::new(create_test_config(), &device);
 
@@ -1152,6 +1128,10 @@ mod tests {
 
         assert!(loss1.is_finite(), "first loss must be finite");
         assert!(loss2.is_finite(), "second loss must be finite");
+        assert!(
+            loss2 != loss1,
+            "second loss must differ from first loss when the persistent optimizer takes two steps on the same batch"
+        );
 
         // Prove step_count incremented
         assert_eq!(policy.step_count, 2);
@@ -1169,6 +1149,133 @@ mod tests {
         let loss = policy.train_step_gpu_impl(&batch);
         assert!(loss.is_finite(), "loss must be finite on constant batch");
         assert_eq!(policy.step_count, 1);
+    }
+
+    fn create_multilayer_test_config() -> BanditPolicyConfig {
+        let bandit_config = BanditConfig::builder()
+            .input_dim(15)
+            .hidden_layers(vec![32, 64, 32])
+            .feature_dim(20)
+            .activation(Activation::Sigmoid)
+            .build()
+            .expect("Valid multi-layer bandit config");
+
+        BanditPolicyConfig::new(
+            bandit_config,
+            ExplorationConfig::EpsilonGreedy {
+                epsilon_start: 0.5,
+                epsilon_end: 0.01,
+                epsilon_decay: 0.995,
+            },
+            0.001,
+            5, // num_tiers
+        )
+    }
+
+    #[test]
+    fn test_bandit_save_load_checkpoint_roundtrip() {
+        let device = Device::flex().autodiff();
+        let mut policy = BanditPolicy::new(create_multilayer_test_config(), &device);
+
+        // Take one training step so step_count and weights differ from a fresh init.
+        let batch = make_batch_with_rewards(&[0.0, 1.0, 0.5, -0.5], &device);
+        let _loss = policy.train_step_gpu_impl(&batch);
+        let saved_step_count = policy.step_count;
+        assert!(
+            saved_step_count > 0,
+            "step_count should be > 0 after training"
+        );
+
+        // Capture deterministic outputs for a fixed observation batch.
+        let observations: Vec<Vec<f64>> = (0..8).map(|i| vec![0.1 * i as f64; 15]).collect();
+        let action_dim = policy.action_dim();
+        let saved_actions = policy.select_actions_batched(&observations, &device, action_dim, 0.0);
+
+        let checkpoint_dir = tempfile::tempdir().expect("tempdir should succeed");
+        let checkpoint_path = checkpoint_dir.path().join("bandit_checkpoint");
+
+        policy
+            .save_checkpoint(checkpoint_path.to_str().unwrap())
+            .expect("BanditPolicy::save_checkpoint should succeed");
+
+        assert!(checkpoint_path.join("model.bpk").exists());
+        assert!(checkpoint_path.join("metadata.json").exists());
+
+        let mut fresh_policy = BanditPolicy::new(create_multilayer_test_config(), &device);
+        fresh_policy
+            .load_checkpoint(checkpoint_path.to_str().unwrap())
+            .expect("BanditPolicy::load_checkpoint should succeed");
+
+        assert_eq!(
+            fresh_policy.step_count, saved_step_count,
+            "step_count should be restored"
+        );
+
+        let loaded_actions = fresh_policy.select_actions_batched(
+            &observations,
+            &device,
+            fresh_policy.action_dim(),
+            0.0,
+        );
+        assert_eq!(
+            loaded_actions, saved_actions,
+            "loaded policy must produce identical batched actions"
+        );
+
+        // Single-state importance check with tolerance matching catcher.
+        let state = State::Features(vec![0.5; 15]);
+        let saved_importance = policy.get_importance(&state);
+        let loaded_importance = fresh_policy.get_importance(&state);
+        assert!(
+            (saved_importance - loaded_importance).abs() < 1e-6,
+            "importance score must round-trip within 1e-6: saved={}, loaded={}",
+            saved_importance,
+            loaded_importance
+        );
+    }
+
+    #[test]
+    fn test_cache_policy_save_load_delegation() {
+        // Round-2 review J-4b: CachePolicy::save/load for BanditPolicy must
+        // delegate to the weight-preserving checkpoint path, not the old
+        // config-only save that reinitialized the model on load.
+        let device = Device::flex().autodiff();
+        let mut policy = BanditPolicy::new(create_multilayer_test_config(), &device);
+
+        // Train so the weights are not fresh-init weights.
+        let batch = make_batch_with_rewards(&[0.0, 1.0, 0.5, -0.5], &device);
+        let _loss = policy.train_step_gpu_impl(&batch);
+        assert!(policy.step_count > 0);
+
+        // Capture deterministic outputs for a fixed observation batch.
+        let observations: Vec<Vec<f64>> = (0..8).map(|i| vec![0.1 * i as f64; 15]).collect();
+        let action_dim = policy.action_dim();
+        let saved_actions = policy.select_actions_batched(&observations, &device, action_dim, 0.0);
+
+        let checkpoint_dir = tempfile::tempdir().expect("tempdir should succeed");
+        let checkpoint_path = checkpoint_dir.path().join("bandit_checkpoint");
+
+        CachePolicy::save(&policy, &checkpoint_path)
+            .expect("CachePolicy::save should delegate to save_checkpoint");
+
+        assert!(checkpoint_path.join("model.bpk").exists());
+        assert!(checkpoint_path.join("metadata.json").exists());
+
+        let mut fresh_policy = BanditPolicy::new(create_multilayer_test_config(), &device);
+        CachePolicy::load(&mut fresh_policy, &checkpoint_path)
+            .expect("CachePolicy::load should delegate to load_checkpoint");
+
+        let loaded_actions = fresh_policy.select_actions_batched(
+            &observations,
+            &device,
+            fresh_policy.action_dim(),
+            0.0,
+        );
+        assert_eq!(
+            loaded_actions, saved_actions,
+            "CachePolicy::load must restore weights, not reinitialize"
+        );
+        assert_eq!(fresh_policy.step_count, policy.step_count);
     }
 
     #[test]

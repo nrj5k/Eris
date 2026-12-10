@@ -99,29 +99,59 @@ mod tests {
 
     #[test]
     fn layout_matches_extractor_encoding() {
+        // Every meaningful slot gets a unique, non-zero value so the test
+        // proves the slot order matches BlobFeatures::to_vec() + encode_state.
         let features = BlobFeatures {
-            recency: 0.1,
-            frequency: 0.5,
-            mean_interval: 0.2,
-            std_interval: 0.3,
-            is_sequential: 0.6,
-            reuse_distance: 0.7,
-            last_access_type: 1.0,
-            size: 0.8,
-            next_access_pred: 0.9,
-            overwrite_amount: 0.4,
+            recency: 0.11,
+            frequency: 0.22,
+            mean_interval: 0.33,
+            std_interval: 0.44,
+            is_sequential: 0.55,
+            reuse_distance: 0.66,
+            last_access_type: 0.77,
+            size: 0.88,
+            next_access_pred: 0.99,
+            overwrite_amount: 0.05,
         };
-        let tier_sizes = vec![500.0, 1000.0, 2000.0, 10000.0, 50000.0];
+        let tier_sizes = vec![200.0, 600.0, 2000.0, 15000.0, 450000.0];
         let tier_configs = make_tier_configs();
 
         let state = encode_state(&tier_sizes, &features, &tier_configs);
 
         assert_eq!(state.len(), STATE_DIM);
+
+        // Tier utilization slots (indices 0..5).
+        let expected_utils: Vec<f32> = tier_sizes
+            .iter()
+            .zip(&tier_configs)
+            .map(|(&size, cfg)| (size / cfg.capacity).min(1.0) as f32)
+            .collect();
+        assert_relative_eq!(state[TIER_UTIL_0], expected_utils[0], epsilon = 1e-6);
+        assert_relative_eq!(state[TIER_UTIL_1], expected_utils[1], epsilon = 1e-6);
+        assert_relative_eq!(state[TIER_UTIL_2], expected_utils[2], epsilon = 1e-6);
+        assert_relative_eq!(state[TIER_UTIL_3], expected_utils[3], epsilon = 1e-6);
+        assert_relative_eq!(state[TIER_UTIL_4], expected_utils[4], epsilon = 1e-6);
+
+        // Blob feature slots in BlobFeatures::to_vec() order.
         assert_relative_eq!(state[RECENCY], features.recency, epsilon = 1e-6);
         assert_relative_eq!(state[FREQUENCY], features.frequency, epsilon = 1e-6);
+        assert_relative_eq!(state[MEAN_INTERVAL], features.mean_interval, epsilon = 1e-6);
+        assert_relative_eq!(state[STD_INTERVAL], features.std_interval, epsilon = 1e-6);
+        assert_relative_eq!(state[IS_SEQUENTIAL], features.is_sequential, epsilon = 1e-6);
+        assert_relative_eq!(
+            state[REUSE_DISTANCE],
+            features.reuse_distance,
+            epsilon = 1e-6
+        );
         assert_relative_eq!(
             state[LAST_ACCESS_TYPE],
             features.last_access_type,
+            epsilon = 1e-6
+        );
+        assert_relative_eq!(state[SIZE], features.size, epsilon = 1e-6);
+        assert_relative_eq!(
+            state[NEXT_ACCESS_PRED],
+            features.next_access_pred,
             epsilon = 1e-6
         );
         assert_relative_eq!(
@@ -129,6 +159,7 @@ mod tests {
             features.overwrite_amount,
             epsilon = 1e-6
         );
+
         // Padding after the 15 meaningful dimensions must be zero.
         for &v in &state[TIER_UTIL_COUNT + BLOB_FEATURE_COUNT..STATE_DIM] {
             assert_relative_eq!(v, 0.0, epsilon = 1e-6);

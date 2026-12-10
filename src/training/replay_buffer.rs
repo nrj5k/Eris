@@ -11,12 +11,6 @@ use std::collections::VecDeque;
 pub use burnme_rly::buffer::Transition;
 
 /// Experience replay buffer for DQN training
-// NOT deprecated (review P3): the replay-buffer types are the LIVE data
-// types of the legacy CombinedAgent path (--model metis) and of mock_env's
-// test helpers; burnme-rly's buffers are the production-path replacement,
-// not a drop-in for this path. The earlier #[deprecated] attributes
-// generated ~130 warnings inside live code, making the deprecation
-// noise rather than signal.
 pub struct ReplayBuffer {
     buffer: VecDeque<Transition>,
     capacity: usize,
@@ -92,12 +86,6 @@ impl ReplayBuffer {
 }
 
 /// Batch of transitions for training
-// NOT deprecated (review P3): the replay-buffer types are the LIVE data
-// types of the legacy CombinedAgent path (--model metis) and of mock_env's
-// test helpers; burnme-rly's buffers are the production-path replacement,
-// not a drop-in for this path. The earlier #[deprecated] attributes
-// generated ~130 warnings inside live code, making the deprecation
-// noise rather than signal.
 #[derive(Debug, Clone)]
 pub struct TransitionBatch {
     pub states: Vec<Vec<f32>>,
