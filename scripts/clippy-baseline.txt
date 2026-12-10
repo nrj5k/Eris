@@ -1,0 +1,2 @@
+32
+# update via scripts/check_clippy_baseline.sh --update — last verified: 2026-12-10

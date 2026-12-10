@@ -58,3 +58,20 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+
+  # Mechanical tripwires (spirit-promotion, 2026-12-10): blocking gates that
+  # guard the canonical-type register and prevent new clippy warnings.
+  tripwires:
+    name: Mechanical tripwires
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Canonical one-impl-per-type check
+        run: scripts/check_canonical.sh
+      - name: Clippy warning baseline
+        run: scripts/check_clippy_baseline.sh

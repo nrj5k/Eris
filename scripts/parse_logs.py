@@ -393,6 +393,13 @@ def main() -> int:
         help="Include files with the 'hitrates' label.",
     )
     parser.add_argument(
+        "--allow-era-mixing",
+        action="store_true",
+        help="Downgrade era-mixing detection from a fatal error to a warning "
+        "(records provenance and continues). Use only when you have verified "
+        "that the mixed rows are safe to aggregate.",
+    )
+    parser.add_argument(
         "-v", "--verbose", action="store_true", help="Verbose skip reasons."
     )
     args = parser.parse_args()
@@ -496,20 +503,23 @@ def main() -> int:
 
     unique_runs = [run for (_, _, run) in best.values()]
 
-    # Era-mixing guard: warn when the same identity has runs from different
-    # training methods (e.g. old-bandit light-loop vs new-bandit coordinator).
+    # Era-mixing guard (spirit-promotion, 2026-12-10): error by default per
+    # EVALUATION_PROTOCOL §5; --allow-era-mixing downgrades to warning.
     method_mismatches = []
     methods_by_identity: dict[tuple[str, str, int, float, float | None], set[str]] = {}
+    labels_by_identity: dict[tuple[str, str, int, float, float | None], set[str]] = {}
     for _, _, run in parsed_files:
         identity_key = _identity_key(run)
         method = run.get("training_method")
         if method is not None:
             methods_by_identity.setdefault(identity_key, set()).add(method)
+        labels_by_identity.setdefault(identity_key, set()).add(run.get("label", "?"))
     for identity_key, methods in methods_by_identity.items():
         if len(methods) > 1:
             mismatch_info = {
                 "identity": str(identity_key),
                 "methods": sorted(methods),
+                "labels": sorted(labels_by_identity.get(identity_key, [])),
                 "runs": [
                     r.get("source_log", "?")
                     for _, _, r in parsed_files
@@ -522,6 +532,21 @@ def main() -> int:
                 f"training methods {sorted(methods)} — check collection directories",
                 file=sys.stderr,
             )
+
+    if method_mismatches and not args.allow_era_mixing:
+        # Caveat: rows from pre-marker eras have training_method=None, so this
+        # guard cannot see them; the following list reports only what was detected.
+        mismatch_summary = "; ".join(
+            f"{mm['identity']} (methods {mm['methods']}, labels {mm['labels']})"
+            for mm in method_mismatches
+        )
+        print(
+            f"ERROR: era mixing guard blocked aggregation. Detected mismatches: "
+            f"{mismatch_summary}. Rows from pre-marker eras are invisible to "
+            f"this guard. Use --allow-era-mixing to acknowledge and continue.",
+            file=sys.stderr,
+        )
+        return 1
 
     # Write per-run JSONs.
     for run in unique_runs:
