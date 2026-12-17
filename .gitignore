@@ -37,3 +37,5 @@ aneris_frozen_evals_*.tar.gz
 # OS
 .DS_Store
 
+.mypy_cache/
+.ruff_cache/

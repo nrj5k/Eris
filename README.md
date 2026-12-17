@@ -87,7 +87,7 @@ Eris learns to optimize data placement by:
 
 ```bash
 # Clone the repository
-git clone https://github.com/<org>/eris.git
+git clone https://github.com/nrj5k/Eris.git
 cd eris
 
 # Build the project
@@ -239,8 +239,6 @@ sweep is in flight; the listing above documents the intended live surface.
 
 ## Configuration
 
-Create a `config/tiers.toml` file:
-
 For policy-specific configuration examples, see:
 - [`config/dqn_example.toml`](config/dqn_example.toml) - DQN configuration template
 - [`config/bandit_example.toml`](config/bandit_example.toml) - Bandit configuration template
@@ -257,28 +255,28 @@ Create a `config/tiers.toml` file:
 [[tier]]
 name = "Memory"
 tier_id = 0
-capacity = 800000.0
+capacity = 4_000_000
 access_latency = 0.01
 description = "Fastest tier - RAM"
 
 [[tier]]
 name = "NVMe"
 tier_id = 1
-capacity = 2000000.0
+capacity = 40_000_000
 access_latency = 1.0
 description = "NVMe SSD tier"
 
 [[tier]]
 name = "SSD"
 tier_id = 2
-capacity = 4000000.0
+capacity = 400_000_000
 access_latency = 10.0
 description = "Standard SSD tier"
 
 [[tier]]
 name = "HDD"
 tier_id = 3
-capacity = 20000000.0
+capacity = 4_000_000_000
 access_latency = 10000.0
 description = "Hard disk drive tier"
 

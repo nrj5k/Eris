@@ -226,9 +226,9 @@ use burn::tensor::Device;
 use burn::tensor::{Distribution, Int, Tensor, TensorData};
 use burnme_rly::buffer::TensorTransitionBatch;
 use burnme_rly::traits::BatchedActionSelector;
+use burnme_rly::traits::GpuTrainable;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
-use std::fs;
 use std::path::Path;
 
 /// Configuration for BanditPolicy
