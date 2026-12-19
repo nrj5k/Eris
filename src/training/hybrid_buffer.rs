@@ -5,13 +5,13 @@
 //! `burnme_rly::buffer`; eris re-exports them unchanged. The two-global lockstep
 //! convention is retired — there is now one machinery for both crates.
 //!
-//! # Amendment A4 disclosure
+//! # Amendment A4 disclosure (corrected 2026-12-18)
 //!
-//! With a single counter, combined runs interleave epsilon-greedy and sampling
-//! draws differently than the pre-unification two-counter layout.
-//! Per-component determinism given a seed is preserved (pinned by burnme's
-//! `test_seed_reset_reproduces_fill_sequence`), but same-seed action streams
-//! are not bit-comparable across this commit's boundary.
+//! The unified machinery serves buffer sampling and fills only — exploration
+//! draws are seeded independently via `Device::seed`, so the retired
+//! two-global lockstep never actually interleaved distinct consumers.
+//! Per-seed determinism is preserved; the v6↔v7 seed-42 bit-identity confirmed
+//! no behavioral change (`docs/benchmark-v7-summary.md`).
 
 pub use burnme_rly::buffer::{sampling_rng, sampling_seed, set_sampling_seed, HybridRingBuffer};
 

@@ -41,7 +41,7 @@ The default feature set is `["wgpu", "cpu"]`.
 ### Training with `MetisV2Policy` directly
 
 ```rust
-use burnme_rly::{MetisV2Config, MetisV2Policy};
+use burnme_rly::{MetisV2Config, MetisV2Policy, GpuTrainable};
 use burnme_rly::models::metis_v2_model::MetisV2Model;
 
 let device = burn::tensor::Device::flex().autodiff();
@@ -135,7 +135,7 @@ The following items are not live in the current tree:
 
 `burnme-rly::buffer::set_sampling_seed(seed: u64)` is the single source of truth for deterministic buffer sampling and random fill. `eris::training::set_sampling_seed_for_run(seed: u64)` derives a run seed from the CLI argument and forwards it to `set_sampling_seed`.
 
-**A4 disclosure:** the unified single-counter seeding interleaves epsilon-greedy draws and sampling draws differently than the earlier two-counter layout. Per-seed determinism within a component is preserved, but same-seed action streams are not bit-comparable across that boundary.
+**A4 disclosure (corrected 2026-12-18):** the unified machinery serves buffer sampling and fills only — exploration draws are seeded independently via `Device::seed`, so the retired two-global lockstep never actually interleaved distinct consumers. Per-seed determinism is preserved; the v6↔v7 seed-42 bit-identity confirmed no behavioral change (`docs/benchmark-v7-summary.md`).
 
 ## Adding a policy
 
