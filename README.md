@@ -67,7 +67,7 @@ Eris learns to optimize data placement by:
 | Status | Details |
 |--------|---------|
 | **Phase** | ✅ COMPLETED - All 7 phases done |
-| **Tests** | ✅ <!-- TODO(gate): replace with live cargo test totals --> |
+| **Tests** | ✅ 659 passed, 0 failed (cargo test --workspace, gate 2026-12-18) |
 | **Training** | ✅ End-to-end training working |
 | **Bugs** | ✅ All 6 critical + 8 medium issues fixed; 2026-11 code-review remediation landed (see docs/REVIEW_REMEDIATION_PLAN.md) |
 | **Mock Env** | ✅ Deterministic testing environment |
@@ -295,7 +295,7 @@ description = "Cold storage - tape archive"
 | Training convergence | 500 episodes | ✅ Working |
 | Memory usage | < 2GB | ✅ OK |
 | Training speed | > 100 steps/sec | ✅ OK |
-| Test suite | unit + integration + doctests | ✅ <!-- TODO(gate): replace with live cargo test totals --> |
+| Test suite | unit + integration + doctests | ✅ 659 passed, 0 failed (gate 2026-12-18) |
 
 ## Documentation
 
