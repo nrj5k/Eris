@@ -1048,7 +1048,7 @@ fn batch_to_tensors(batch: &[Transition], device: &Device, state_dim: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burnme_rly::traits::BatchedActionSelector;
+    use burnme_rly::traits::{BatchedActionSelector, GpuTrainable};
 
     // Test backend with autodiff for policy tests
 
@@ -1358,6 +1358,12 @@ mod tests {
             loss
         );
         assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
+
+        // The coordinator/native wrapper owns step-count bookkeeping (audited :917-919);
+        // train_step_gpu_impl is the pure math core. Simulate the wrapper's increment so
+        // the checkpoint round-trip exercises a non-zero counter.
+        policy.increment_step_count();
+
         let saved_step_count = policy.step_count;
         assert!(
             saved_step_count > 0,

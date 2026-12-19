@@ -29,7 +29,12 @@ pub fn set_sampling_seed_for_run(seed: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burnme_rly::buffer::SAMPLING_SEED_TEST_MUTEX;
+
+    /// Serializes tests mutating the process-global sampling seed. NOTE: burnme's
+    /// seed-mutating tests run in a SEPARATE test binary (separate process) — they
+    /// have their own mutex (burnme-rly/src/buffer.rs) and cannot race this one.
+    /// This local guard serves future eris-side tests in THIS binary (M-3, round-2).
+    static SEED_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Invariant (A1): the surviving eris-specific seed derivation maps
     /// run-seed 0 to the nonzero entropy sentinel, and nonzero run seeds to
@@ -40,7 +45,7 @@ mod tests {
     /// derivation is pinned against run-seed 2 (2·C != C) instead.
     #[test]
     fn test_seed_zero_guard() {
-        let _guard = SAMPLING_SEED_TEST_MUTEX
+        let _guard = SEED_TEST_MUTEX
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         set_sampling_seed_for_run(0);

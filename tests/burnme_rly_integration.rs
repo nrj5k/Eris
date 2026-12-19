@@ -15,7 +15,7 @@ mod integration_tests {
 
         // Test DiscreteSpace
         let space = DiscreteSpace::new(10);
-        assert_eq!(space.n(), 10);
+        assert_eq!(space.n, 10);
 
         // Test warmup functions
         // During warmup: train every step
