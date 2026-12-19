@@ -20,44 +20,29 @@ Eris learns to optimize data placement by:
 
 ## Architecture Overview
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      Eris Training System                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐      │
-│  │ Trace Reader │───▶│ IOBufferEnv  │───▶│   Replay     │      │
-│  │  (CSV Input) │    │   (RL Env)   │    │   Buffer     │      │
-│  └──────────────┘    └──────────────┘    └──────┬───────┘      │
-│                                                  │              │
-│  ┌──────────────────────────────────────────────▼──────────┐   │
-│  │               CombinedAgent (DQN + Bandit)              │   │
-│  │  ┌─────────────────┐    ┌──────────────────────────┐    │   │
-│  │  │ ContextualBandit│───▶│   DQN (Dueling Arch.)    │    │   │
-│  │  │ - Feature extr  │    │   - Value stream V(s)    │    │   │
-│  │  │ - Importance    │    │   - Advantage stream A(s)│    │   │
-│  │  └─────────────────┘    └──────────────────────────┘    │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                           │                                       │
-│                           ▼                                       │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │                    Training Loop                          │   │
-│  │  - Adam optimizer                                         │   │
-│  │  - Target network (hard updates every 1000 steps)        │   │
-│  │  - Epsilon-greedy exploration (decay to 0.01)            │   │
-│  │  - Gradient clipping (max_norm=1.0)                      │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    trace["Trace Reader<br/>CSV / dftracer .pfw.gz"] --> vecenv["VecEnv (N × IOBufferEnv)<br/>per-env seeded Pcg64 reward noise"]
+    vecenv --> obs["Observation layout — STATE_DIM 32<br/>features::obs_layout (single source)"]
+    obs --> coord["GpuTrainingCoordinator (burnme-rly)"]
+    coord --> policy["GpuTrainable policies<br/>DQNPolicy · dueling Q<br/>BanditPolicy · importance head<br/>CatcherPolicy · DDPG actor-critic<br/>MetisV2Policy"]
+    policy --> buffer["HybridRingBuffer<br/>capacity 100k · warmup 256"]
+    buffer --> train["Train cores<br/>compute_td_loss (single source)<br/>catcher train_step_gpu_impl"]
+    train --> optim["Adam · target hard-update every 1000 steps<br/>epsilon-greedy decay 0.995 to 0.01"]
+    optim --> ckpt["Checkpoints — .bpk + metadata"]
+    optim --> results["Results JSON"]
+
+    vecenv -. "light-loop regime" .-> light["Tiered-LRU · RLCM · CACHEUS (host-side)"]
+    vecenv -. "legacy metis regime (R6)" .-> legacy["CombinedAgent + trainer.rs"]
 ```
 
 ## Key Features
 
 - **Dueling DQN Architecture**: Separates state value from action advantage for better value estimation
 - **Contextual Bandit Pre-processing**: Extracts importance scores to inform action selection
-- **10-Dimensional Feature Extraction**: Captures blob characteristics and tier states
+- **15-Slot Observation Layout**: 10 blob features + 5 tier-utilization slots, padded to STATE_DIM 32 (single source: features::obs_layout)
 - **5-Tier Storage Simulation**: Memory → NVMe → SSD → HDD → Tapes
-- **Experience Replay**: Buffer capacity of 10,000 transitions
+- **Experience Replay**: HybridRingBuffer (100k-transition capacity in production configs; seeded sampling machinery in burnme-rly)
 - **Target Network**: Stabilizes training with periodic hard updates
 - **Checkpointing**: Save/load model weights and training state
 - **Burn 0.22 Integration**: Modern Rust deep learning framework (runtime Device backends; burnpack .bpk checkpoints)
