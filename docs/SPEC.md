@@ -20,7 +20,7 @@ The workspace has two members:
 | `burnme-rly` | `burnme-rly/` | Lower crate: buffers, spaces, step types, loss, coordinator, traits |
 | `eris` | `.` (root) | Upper crate: environments, policies, features, training shims, `train_model` CLI |
 
-`eris` depends on `burnme-rly` via `Cargo.toml:71` (`burnme-rly = { path = "burnme-rly" }`).
+`eris` depends on `burnme-rly` via `Cargo.toml:79` (`burnme-rly = { path = "burnme-rly", default-features = false }`), with each backend feature explicitly forwarded to `burnme-rly` so the workspace compiles exactly one backend's runtime support.
 The lower crate owns the canonical types; `eris` re-exports them. The sibling
 `burn-itransformer/` directory is present in the tree but is **not** a workspace
 member and is out of scope for production training.
@@ -83,7 +83,7 @@ Flag definitions: `src/bin/train_model.rs:122-272`. Recognized `--model` values:
 `metis`, `metis-v2`, `dqn`, `bandit`, `catcher`, `cacheus`, `lru`, `rlcm`.
 
 - `--backend cpu|wgpu|cuda|rocm` selects the runtime `Device`. The corresponding
-  feature lists are in `Cargo.toml:18-59`. CUDA builds on the reference box set
+  feature lists are in `Cargo.toml:19-64`. CUDA builds on the reference box set
   `CUDARC_CUDA_VERSION=13040` (`cudarc` remains a transitive dependency in
   `Cargo.lock`, and its build script rejects the default CUDA toolkit; the override
   was used for the v7 collection build — see
@@ -230,7 +230,7 @@ verified numbers.
 ## Known issues and parked register
 
 - **burn-cubecl-fusion autotune OOB.** `burn/fusion` is removed from all backend
-  feature lists (`Cargo.toml:36-42`). Re-enable only after an upstream release
+  feature lists (`Cargo.toml:39-45`). Re-enable only after an upstream release
   fixes the fused-matmul autotune out-of-bounds read; see
   `docs/upstream-bugs.md`.
 

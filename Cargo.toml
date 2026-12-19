@@ -15,6 +15,7 @@ default = ["wgpu", "parallel", "spirv"]
 # --backend flag maps to Device::flex()/wgpu()/cuda()/rocm()). cpu maps to
 # burn's `flex` backend — burn's NdArray backend is deprecated in 0.22 and
 # `Device::flex()` is its recommended pure-Rust CPU replacement.
+# Each backend feature forwards to burnme-rly so the workspace compiles exactly one backend's runtime support (default-features = false on the dep keeps burnme's defaults out of the union).
 cpu = [
   "burn/flex",
   "burn/autodiff",
@@ -22,6 +23,7 @@ cpu = [
   "burn/std",
   "burn/train",
   "burn/dataset",
+  "burnme-rly/cpu",
 ]
 # GPU backends
 wgpu = [
@@ -31,6 +33,7 @@ wgpu = [
   "burn/std",
   "burn/train",
   "burn/dataset",
+  "burnme-rly/wgpu",
   # "burn/fusion" removed — see cuda list comment
 ]
 # "burn/fusion" REMOVED (2026-11-10): burn-cubecl-fusion 0.22.1's fused-matmul
@@ -47,6 +50,7 @@ cuda = [
   "burn/std",
   "burn/train",
   "burn/dataset",
+  "burnme-rly/cuda",
 ]
 rocm = [
   "burn/rocm",
@@ -55,6 +59,7 @@ rocm = [
   "burn/std",
   "burn/train",
   "burn/dataset",
+  "burnme-rly/rocm",
   # "burn/fusion" removed — see cuda list comment
 ]
 
@@ -68,7 +73,10 @@ parallel = ["rayon"]
 spirv = ["wgpu", "burn/ir"]
 
 [dependencies]
-burnme-rly = { path = "burnme-rly" }
+# Explicit feature wiring: eris selects the backend and forwards it to burnme-rly
+# (default-features = false stops burnme's defaults from adding extra burn
+# backends — previously the deprecated burn/ndarray + burn/wgpu — to every union).
+burnme-rly = { path = "burnme-rly", default-features = false }
 postcard = { version = "1.1", features = ["alloc", "use-crc"] }
 burn = { version = "0.22.1", default-features = false }
 chrono = "0.4.44"

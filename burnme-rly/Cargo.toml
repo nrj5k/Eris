@@ -22,7 +22,8 @@ default = ["wgpu", "cpu"]
 cuda = ["burn/cuda", "burn/autodiff", "burn/train"]
 rocm = ["burn/rocm", "burn/autodiff", "burn/train"]
 wgpu = ["burn/wgpu", "burn/autodiff", "burn/train"]
-cpu = ["burn/ndarray", "burn/train"]
+# cpu maps to burn's flex backend (NdArray deprecated in 0.22; aligns with eris).
+cpu = ["burn/flex", "burn/autodiff", "burn/train"]
 spirv = ["wgpu", "burn/ir"]
 
 [dev-dependencies]

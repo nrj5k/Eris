@@ -26,7 +26,7 @@ burnme-rly = { path = "burnme-rly" }
 
 ## Feature Flags
 
-- `cpu` / `ndarray`: CPU-only backend
+- `cpu`: CPU-only backend (burn's flex; NdArray is deprecated in 0.22)
 - `wgpu`: WebGPU backend
 - `cuda`: CUDA backend
 - `rocm`: ROCm/HIP backend
