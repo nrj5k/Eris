@@ -1115,7 +1115,9 @@ mod tests {
         // After TWO training steps on the SAME batch, both losses must be
         // finite and the second must differ from the first — i.e., the single
         // persistent optimizer steps repeatedly without re-initialization between
-        // calls (the old per-step re-init would replay the same trajectory).
+        // calls (a per-step re-init on these evolved weights could also produce a
+        // differing loss — this test proves the optimizer steps without re-construction,
+        // not that its moment estimates persisted).
         let device = Device::flex().autodiff();
         let mut policy = BanditPolicy::new(create_test_config(), &device);
 

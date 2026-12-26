@@ -17,13 +17,16 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = "0.4"
 
+# burn/optim is required unconditionally by the lib (ModuleOptimizer, AdamConfig, grad_clipping)
+# — previously only supplied via eris's feature union, so standalone builds of this crate
+# could not compile.
 [features]
 default = ["wgpu", "cpu"]
-cuda = ["burn/cuda", "burn/autodiff", "burn/train"]
-rocm = ["burn/rocm", "burn/autodiff", "burn/train"]
-wgpu = ["burn/wgpu", "burn/autodiff", "burn/train"]
+cuda = ["burn/cuda", "burn/autodiff", "burn/train", "burn/optim"]
+rocm = ["burn/rocm", "burn/autodiff", "burn/train", "burn/optim"]
+wgpu = ["burn/wgpu", "burn/autodiff", "burn/train", "burn/optim"]
 # cpu maps to burn's flex backend (NdArray deprecated in 0.22; aligns with eris).
-cpu = ["burn/flex", "burn/autodiff", "burn/train"]
+cpu = ["burn/flex", "burn/autodiff", "burn/train", "burn/optim"]
 spirv = ["wgpu", "burn/ir"]
 
 [dev-dependencies]

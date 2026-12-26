@@ -600,9 +600,11 @@ mod tests {
     fn test_train_step_finite_loss() {
         let device = Device::flex().autodiff();
         let model = MetisV2Model::new(8, 4, 3, &device);
-        let mut config = MetisV2Config::default();
-        config.batch_size = 4;
-        config.warmup_batch_size = 2;
+        let config = MetisV2Config {
+            batch_size: 4,
+            warmup_batch_size: 2,
+            ..Default::default()
+        };
 
         let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 
@@ -635,8 +637,10 @@ mod tests {
     fn test_invalid_config_rejected() {
         let device = Device::flex().autodiff();
         let model = MetisV2Model::new(8, 4, 3, &device);
-        let mut config = MetisV2Config::default();
-        config.bandit_loss_weight = -0.5;
+        let config = MetisV2Config {
+            bandit_loss_weight: -0.5,
+            ..Default::default()
+        };
 
         let result = MetisV2Policy::new(model, config, device.clone());
         assert!(result.is_err());
@@ -672,10 +676,12 @@ mod tests {
     fn test_warmup_completion_flips() {
         let device = Device::flex().autodiff();
         let model = MetisV2Model::new(8, 4, 3, &device);
-        let mut config = MetisV2Config::default();
-        config.batch_size = 4;
-        config.warmup_batch_size = 4;
-        config.buffer_capacity = 16;
+        let config = MetisV2Config {
+            batch_size: 4,
+            warmup_batch_size: 4,
+            buffer_capacity: 16,
+            ..Default::default()
+        };
 
         let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
         assert!(!policy.warmup_complete);
@@ -918,9 +924,11 @@ mod tests {
     fn test_train_step_returns_true_loss_every_step() {
         let device = Device::flex().autodiff();
         let model = MetisV2Model::new(8, 4, 3, &device);
-        let mut config = MetisV2Config::default();
-        config.batch_size = 4;
-        config.warmup_batch_size = 4;
+        let config = MetisV2Config {
+            batch_size: 4,
+            warmup_batch_size: 4,
+            ..Default::default()
+        };
 
         let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
         let batch = make_test_batch(&device.clone());
@@ -945,11 +953,13 @@ mod tests {
         // incremented. This test drives the REAL entry path.
         let device = Device::flex().autodiff();
         let model = MetisV2Model::new(8, 4, 3, &device);
-        let mut config = MetisV2Config::default();
-        config.batch_size = 4;
-        config.warmup_batch_size = 4;
-        config.buffer_capacity = 16;
-        config.target_update_freq = 4;
+        let config = MetisV2Config {
+            batch_size: 4,
+            warmup_batch_size: 4,
+            buffer_capacity: 16,
+            target_update_freq: 4,
+            ..Default::default()
+        };
 
         let mut policy = MetisV2Policy::new(model, config, device.clone()).unwrap();
 

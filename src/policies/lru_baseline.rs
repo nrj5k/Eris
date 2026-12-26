@@ -63,7 +63,7 @@ impl TieredLruPolicy {
     /// - Hot blob (age low, freq high) -> tier 0 (fastest)
     /// - Warm -> middle tier
     /// - Cold (age high, freq low) -> slowest cache tier (num_tiers - 2)
-    /// The LAST tier (tape) is reserved for the env's overflow fallback.
+    ///   The LAST tier (tape) is reserved for the env's overflow fallback.
     fn select_tier(&self, obs: &[f64]) -> usize {
         if obs.len() < obs_layout::HOTNESS_OBS_LEN || self.num_tiers < 2 {
             return 0;

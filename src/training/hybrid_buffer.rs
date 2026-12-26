@@ -7,11 +7,16 @@
 //!
 //! # Amendment A4 disclosure (corrected 2026-12-18)
 //!
-//! The unified machinery serves buffer sampling and fills only — exploration
-//! draws are seeded independently via `Device::seed`, so the retired
-//! two-global lockstep never actually interleaved distinct consumers.
-//! Per-seed determinism is preserved; the v6↔v7 seed-42 bit-identity confirmed
-//! no behavioral change (`docs/benchmark-v7-summary.md`).
+//! The unified machinery serves buffer sampling, fills, and the legacy metis
+//! path's CPU-side exploration draws (`train_model.rs`
+//! `select_actions_batched_gpu` / `select_action`); coordinator-path
+//! exploration is Device-seeded via `dispatch_training!` → `Device::seed`
+//! (`macros.rs:45-50`), so the retired two-global lockstep never interleaved
+//! distinct consumers on the coordinator regime. Per-seed determinism is
+//! preserved; the v6↔v7 seed-42 bit-identity confirmed no behavioral change
+//! for the four coordinator policies (`docs/benchmark-v7-summary.md`). The
+//! legacy path's draws predate the unification and are documented at the call
+//! sites.
 
 pub use burnme_rly::buffer::{sampling_rng, sampling_seed, set_sampling_seed, HybridRingBuffer};
 

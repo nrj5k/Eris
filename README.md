@@ -28,7 +28,7 @@ flowchart TB
     coord --> policy["GpuTrainable policies<br/>DQNPolicy · dueling Q<br/>BanditPolicy · importance head<br/>CatcherPolicy · DDPG actor-critic<br/>MetisV2Policy"]
     policy --> buffer["HybridRingBuffer<br/>capacity 100k · warmup 256"]
     buffer --> train["Train cores<br/>compute_td_loss (single source)<br/>catcher train_step_gpu_impl"]
-    train --> optim["Adam · target hard-update every 1000 steps<br/>epsilon-greedy decay 0.995 to 0.01"]
+    train --> optim["Adam · DQN-family target hard-update every 1000 steps<br/>(catcher: soft-update per step; bandit: none)<br/>epsilon-greedy decay 0.995 to 0.01"]
     optim --> ckpt["Checkpoints — .bpk + metadata"]
     optim --> results["Results JSON"]
 
@@ -72,8 +72,7 @@ flowchart TB
 
 ```bash
 # Clone the repository
-git clone https://github.com/nrj5k/Eris.git
-cd eris
+git clone https://github.com/nrj5k/Eris.git eris && cd eris
 
 # Build the project
 cargo build --release

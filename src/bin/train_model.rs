@@ -2438,12 +2438,12 @@ mod tests {
 
         // Labeled runs go into a per-label directory; unlabeled keep the
         // legacy flat root.
-        let args = Args::try_parse_from(&["train_model", "--label", "seeds"]).unwrap();
+        let args = Args::try_parse_from(["train_model", "--label", "seeds"]).unwrap();
         assert_eq!(
             results_dir_for(&args),
             std::path::PathBuf::from("results/experiments/seeds")
         );
-        let args = Args::try_parse_from(&["train_model"]).unwrap();
+        let args = Args::try_parse_from(["train_model"]).unwrap();
         assert_eq!(
             results_dir_for(&args),
             std::path::PathBuf::from("results/experiments")

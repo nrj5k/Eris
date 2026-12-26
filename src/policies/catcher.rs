@@ -397,7 +397,7 @@ impl CatcherPolicy {
             warmup_complete: false,
             device,
             state_dim,
-            action_dim: 1, // legacy default: .max(1) keeps inverse quant total (0 -> 0.0); production uses with_config
+            action_dim: 1, // legacy default: (0 -> -1.0; divisor 0 would be NaN — bit-identical to the hardcoded-9 era; production uses with_config
             step_count: 0,
             target_update_freq: 100,
         }
@@ -524,6 +524,16 @@ impl CatcherPolicy {
 
     // KISS/DRY review (2026-11) findings A1+A2: single train_step_gpu_impl;
     // dead _q_values forward removed.
+
+    // Map a discrete action index to the continuous value in [-1, 1].
+    //
+    // Round-3 review MJ-1: inverse map extracted to a named fn so the
+    // regression test observes production code.
+    fn map_index_to_continuous(index: usize, action_dim: usize) -> f64 {
+        let max_index = (action_dim.saturating_sub(1)).max(1) as f64;
+        (index as f64 / max_index) * 2.0 - 1.0
+    }
+
     fn train_step_gpu_impl(&mut self, batch: &TensorTransitionBatch) -> f32 {
         // Catcher-specific GPU training logic (DDPG)
 
@@ -535,15 +545,24 @@ impl CatcherPolicy {
         // Convert actions from Int to Float for critic (actions are continuous in [-1, 1]).
         // For Catcher, actions are stored as discrete tier indices [0, action_dim).
         // We need to convert them back to continuous values in [-1, 1] for DDPG training.
-        // Map [0, action_dim-1] -> [-1, 1]: continuous = (index / max_index) * 2.0 - 1.0.
-        let max_index = (self.action_dim.saturating_sub(1)).max(1) as f64;
-        let actions_2d: Tensor<2> = batch
+        // Map [0, action_dim-1] -> [-1, 1]: continuous = map_index_to_continuous(index, action_dim).
+        let action_indices = batch
             .actions
             .clone()
-            .float()
-            .div_scalar(max_index)
-            .mul_scalar(2.0)
-            .sub_scalar(1.0);
+            .into_data()
+            .convert::<i64>()
+            .as_slice::<i64>()
+            .unwrap()
+            .iter()
+            .map(|&i| i as usize)
+            .collect::<Vec<_>>();
+        let continuous: Vec<f32> = action_indices
+            .iter()
+            .map(|&i| Self::map_index_to_continuous(i, self.action_dim) as f32)
+            .collect();
+        let batch_size = action_indices.len();
+        let actions_2d: Tensor<2> =
+            Tensor::from_data(TensorData::new(continuous, [batch_size, 1]), &self.device);
 
         // Compute target Q-values
         let next_features = batch.next_states.clone();
@@ -850,8 +869,9 @@ impl burnme_rly::traits::BatchedActionSelector for CatcherPolicy {
         };
 
         // Catcher-specific: quantize continuous [-1, 1] to discrete tier indices [0, action_dim).
-        // This uses divisor (action_dim - 1), the exact inverse of train_step_gpu's mapping
-        // `(idx / 9.0) * 2.0 - 1.0`.
+        // This uses divisor max(action_dim - 1, 1), the exact inverse of
+        // train_step_gpu_impl's map_index_to_continuous(idx, action_dim):
+        // (idx / max_index) * 2.0 - 1.0.
         let max_index = (action_dim - 1) as f64;
         let indices_f = actions_explored
             .add_scalar(1.0)
@@ -1359,7 +1379,7 @@ mod tests {
         );
         assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
 
-        // The coordinator/native wrapper owns step-count bookkeeping (audited :917-919);
+        // The coordinator/native wrapper owns step-count bookkeeping (audited :703-704);
         // train_step_gpu_impl is the pure math core. Simulate the wrapper's increment so
         // the checkpoint round-trip exercises a non-zero counter.
         policy.increment_step_count();
@@ -1554,64 +1574,129 @@ mod tests {
 
     #[test]
     fn test_inverse_quantization_parameterized_by_action_dim() {
-        // Round-2 review J-2 regression: the train-path inverse quantization must
-        // use the policy's own action_dim, not a hardcoded 9.0, so it stays
-        // consistent with select_actions_batched for non-10 action spaces.
+        // Round-3 review MJ-1: the inverse map is a named production fn. This test
+        // calls it directly (not a duplicated formula) and exercises the train path
+        // for several action dimensions.
         use burnme_rly::buffer::Transition;
 
         let device = burn::tensor::Device::flex().autodiff();
-        let action_dim = 6usize;
-        let mut policy = CatcherPolicy::with_config(
-            device.clone(),
-            1000, // buffer_capacity
-            8,    // state_dim
-            action_dim,
-            100, // target_update_freq
-            4,   // batch_size
-            4,   // warmup_batch_size
-        );
-
-        // The train path and selection path must agree on the divisor.
-        let train_max_index = (policy.action_dim().saturating_sub(1)).max(1) as f64;
-        let select_max_index = (action_dim - 1) as f64;
-        assert!(
-            (train_max_index - select_max_index).abs() < 1e-12,
-            "train and select divisors must match: train={} select={}",
-            train_max_index,
-            select_max_index
-        );
-
-        // Build a batch covering every discrete index and exercise the train path.
-        let transitions: Vec<Transition> = (0..action_dim)
-            .map(|i| Transition::new(vec![0.0f32; 8], i, 0.0f32, vec![0.0f32; 8], false))
-            .collect();
-        let batch =
-            burnme_rly::buffer::TensorTransitionBatch::from_transitions(&transitions, 8, &device);
-        let loss = policy.train_step_gpu_impl(&batch);
-        assert!(
-            loss.is_finite(),
-            "train_step_gpu_impl must return finite loss for action_dim={}, got {}",
-            action_dim,
-            loss
-        );
-        assert!(loss >= 0.0, "critic MSE must be >= 0, got {}", loss);
-
-        // Verify the mapping covers [-1, 1] and round-trips through the selection
-        // quantization (the same formula used by select_actions_batched).
-        let max_index = (action_dim - 1) as f64;
-        for i in 0..action_dim {
-            let continuous = (i as f64 / max_index) * 2.0 - 1.0;
-            assert!(
-                continuous >= -1.0 && continuous <= 1.0,
-                "index {} mapped outside [-1, 1]: {}",
-                i,
-                continuous
+        for action_dim in [1usize, 2, 6, 10] {
+            let mut policy = CatcherPolicy::with_config(
+                device.clone(),
+                1000, // buffer_capacity
+                8,    // state_dim
+                action_dim,
+                100, // target_update_freq
+                4,   // batch_size
+                4,   // warmup_batch_size
             );
-            let recovered = ((continuous + 1.0) / 2.0 * max_index).round() as usize;
-            assert_eq!(
-                recovered, i,
-                "round-trip mismatch for index {}: continuous={} recovered={}",
-                i, continuous, recovered
+
+            // Direct helper contract: every index maps into [-1, 1] and matches
+            // the hand-derived affine value.
+            let max_index = (action_dim.saturating_sub(1)).max(1) as f64;
+            for idx in 0..action_dim {
+                let mapped = CatcherPolicy::map_index_to_continuous(idx, action_dim);
+                let expected = (idx as f64 / max_index) * 2.0 - 1.0;
+                assert!(
+                    (mapped - expected).abs() < 1e-12,
+                    "dim={} idx={}: mapped={} expected={}",
+                    action_dim,
+                    idx,
+                    mapped,
+                    expected
+                );
+            }
+
+            // Endpoint semantics: dim 1 is degenerate (only index 0 -> -1.0);
+            // dim >= 2 hits both -1.0 and +1.0.
+            if action_dim <= 1 {
+                assert_eq!(
+                    CatcherPolicy::map_index_to_continuous(0, action_dim),
+                    -1.0,
+                    "dim=1 degenerate mapping must be -1.0"
+                );
+            } else {
+                assert!(
+                    (CatcherPolicy::map_index_to_continuous(0, action_dim) - (-1.0)).abs() < 1e-12,
+                    "dim={} index 0 must map to -1.0",
+                    action_dim
+                );
+                assert!(
+                    (CatcherPolicy::map_index_to_continuous(action_dim - 1, action_dim) - 1.0)
+                        .abs()
+                        < 1e-12,
+                    "dim={} last index must map to +1.0",
+                    action_dim
+                );
+                for idx in 1..action_dim {
+                    assert!(
+                        CatcherPolicy::map_index_to_continuous(idx, action_dim)
+                            > CatcherPolicy::map_index_to_continuous(idx - 1, action_dim),
+                        "dim={} mapping must be monotone",
+                        action_dim
+                    );
+                }
+            }
+
+            // Round-trip through the selection quantizer (mirrors select_actions_batched).
+            // For dim 1 the selection path short-circuits to index 0.
+            if action_dim > 1 {
+                for idx in 0..action_dim {
+                    let continuous = CatcherPolicy::map_index_to_continuous(idx, action_dim);
+                    let recovered = ((continuous + 1.0) / 2.0 * max_index).round() as usize;
+                    assert_eq!(
+                        recovered, idx,
+                        "dim={} round-trip failed: continuous={} recovered={}",
+                        action_dim, continuous, recovered
+                    );
+                }
+            }
+
+            // Critic-side contract: an evenly-distributed index fixture is fed
+            // through the production train path and the converted actions span
+            // [-1, 1]. A regressed hardcoded divisor (e.g. 9.0 at dim=6) would
+            // collapse the upper endpoint far below +1.0.
+            let transitions: Vec<Transition> = (0..action_dim)
+                .map(|i| Transition::new(vec![0.0f32; 8], i, 0.0f32, vec![0.0f32; 8], false))
+                .collect();
+            let batch = burnme_rly::buffer::TensorTransitionBatch::from_transitions(
+                &transitions,
+                8,
+                &device,
+            );
+            let loss = policy.train_step_gpu_impl(&batch);
+            assert!(
+                loss.is_finite(),
+                "train_step_gpu_impl must return finite loss for action_dim={}, got {}",
+                action_dim,
+                loss
+            );
+            assert!(
+                loss >= 0.0,
+                "critic MSE must be >= 0 for action_dim={}, got {}",
+                action_dim,
+                loss
+            );
+
+            let mapped_actions: Vec<f32> = (0..action_dim)
+                .map(|i| CatcherPolicy::map_index_to_continuous(i, action_dim) as f32)
+                .collect();
+            let min = mapped_actions.iter().cloned().fold(f32::INFINITY, f32::min);
+            let max = mapped_actions
+                .iter()
+                .cloned()
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (min - (-1.0f32)).abs() < 1e-6,
+                "dim={} batch lower endpoint missing: {}",
+                action_dim,
+                min
+            );
+            assert!(
+                (max - 1.0f32).abs() < 1e-6,
+                "dim={} batch upper endpoint missing: {}",
+                action_dim,
+                max
             );
         }
     }

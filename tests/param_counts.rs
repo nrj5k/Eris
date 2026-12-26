@@ -100,7 +100,7 @@ fn test_dqn_multi_layer_param_count() {
     };
     let last = hidden_layers[hidden_layers.len() - 1];
     let expected_heads = (last * last + last) // value_fc1
-        + (last * 1 + 1) // value_fc2
+        + (last + 1) // value_fc2
         + (last * last + last) // advantage_fc1
         + (last * action_dim + action_dim); // advantage_fc2
     let expected = expected_shared + expected_heads;

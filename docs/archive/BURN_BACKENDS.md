@@ -1,4 +1,4 @@
-> **ARCHIVED (2026-12-10, round-2 m9):** this document describes burn 0.20-era behavior and predates the 0.22.1 runtime-Device migration; training runs on the selected runtime backend (cpu/wgpu/cuda/rocm). See docs/ARCHITECTURE.md and docs/benchmark-v7-summary.md for current reality. A follow-up should move this file to docs/archive/.
+> **ARCHIVED (2026-12-10, round-2 m9):** this document describes burn 0.20-era behavior and predates the 0.22.1 runtime-Device migration; training runs on the selected runtime backend (cpu/wgpu/cuda/rocm). See docs/ARCHITECTURE.md and docs/benchmark-v7-summary.md for current reality. A follow-up moved this file to docs/archive/ (2026-12-10).
 
 # Burn 0.20 Backends
 

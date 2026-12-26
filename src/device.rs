@@ -8,6 +8,13 @@
 
 pub use burn::tensor::Device;
 
+#[cfg(not(any(feature = "cpu", feature = "wgpu", feature = "cuda", feature = "rocm")))]
+compile_error!(
+    "eris requires exactly one backend feature: build with --features cpu|wgpu|cuda|rocm \
+     (default: wgpu). A zero-backend build is not supported — the burn compilation \
+     would have no execution backend at all."
+);
+
 /// Create a runtime device from a CLI backend string.
 pub fn device_from_backend(s: &str) -> Option<Device> {
     match s.to_lowercase().as_str() {

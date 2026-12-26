@@ -20,8 +20,6 @@ use std::time::Instant;
 
 use burnme_rly::buffer::Transition; // Round-2 m8: Transition re-exported (was a field-for-field local redefinition).
 
-/// Type alias for the autodiff backend
-
 /// Command-line arguments for online inference mode
 #[derive(Parser, Debug)]
 #[command(name = "online_inference")]

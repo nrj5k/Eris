@@ -3,18 +3,6 @@ use burn::tensor::Tensor;
 use eris::models::{
     decode_action, encode_action, CombinedModelConfig, ContextualBanditConfig, QNetworkConfig,
 };
-use eris::tier::Tier;
-use eris::TierConfig; // Old TierConfig from config_old
-
-fn create_test_tier(id: u32, capacity: f64, name: &str) -> Tier {
-    Tier::new(TierConfig {
-        name: name.into(),
-        tier_id: id,
-        capacity,
-        access_latency: 0.01,
-        description: String::new(),
-    })
-}
 
 #[test]
 fn test_qnetwork_forward() {

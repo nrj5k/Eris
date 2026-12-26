@@ -135,7 +135,7 @@ The following items are not live in the current tree:
 
 `burnme-rly::buffer::set_sampling_seed(seed: u64)` is the single source of truth for deterministic buffer sampling and random fill. `eris::training::set_sampling_seed_for_run(seed: u64)` derives a run seed from the CLI argument and forwards it to `set_sampling_seed`.
 
-**A4 disclosure (corrected 2026-12-18):** the unified machinery serves buffer sampling and fills only — exploration draws are seeded independently via `Device::seed`, so the retired two-global lockstep never actually interleaved distinct consumers. Per-seed determinism is preserved; the v6↔v7 seed-42 bit-identity confirmed no behavioral change (`docs/benchmark-v7-summary.md`).
+**A4 disclosure (corrected 2026-12-18):** the unified machinery serves buffer sampling, fills, and the legacy metis path's CPU-side exploration draws (`train_model.rs` `select_actions_batched_gpu` / `select_action`). Coordinator-path exploration is Device-seeded via `dispatch_training!` → `Device::seed` (`macros.rs:45-50`), so the retired two-global lockstep never interleaved distinct consumers on the coordinator regime. Per-seed determinism is preserved; the v6↔v7 seed-42 bit-identity confirmed no behavioral change for the four coordinator policies (`docs/benchmark-v7-summary.md`). The legacy path's draws predate the unification and are documented at the call sites.
 
 ## Adding a policy
 

@@ -66,8 +66,9 @@ pub fn sampling_seed() -> u64 {
     SAMPLING_SEED.load(Ordering::Relaxed)
 }
 
-/// Serializes tests that mutate the process-global sampling seed; shared with eris's shim test.
-// M-3 (2026-12-10): public test-only mutex shared with eris's seed-zero guard.
+/// Serializes burnme's own tests that mutate the process-global sampling seed.
+// M-3 (2026-12-10): public test-only mutex. (eris's shim test uses a local mutex — the crates'
+// test binaries are separate processes and cannot race; see eris src/training/hybrid_buffer.rs.)
 #[cfg(test)]
 pub static SAMPLING_SEED_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
